@@ -1590,10 +1590,10 @@ test("cross-device audit records preserve targetDevice, remoteTool, peerDeviceId
   const dirB = await temporary(t);
   const secretA = "audit-secret-a-81";
   const secretB = "audit-secret-b-81";
-  const bodyCanary = "SUPER_SECRET_BODY_81";
+  const bodyCanary = "SUPER_SECRET_BODY_81_\u4e2d";
   const writeCanary = "TOP_SECRET_WRITE_PAYLOAD_81";
   const cmdCanary = "TOP_SECRET_CMD_81";
-  const filePathCanary = "audit-secret-file.txt";
+  const filePathCanary = "audit-secret-file-\u4e2d.txt";
   const writePathCanary = "secret-write-81.txt";
 
   await writeFile(path.join(dirB, filePathCanary), bodyCanary, "utf8");
@@ -1804,6 +1804,13 @@ test("cross-device audit records preserve targetDevice, remoteTool, peerDeviceId
   assert.equal(httpOkRead.isError, undefined);
   assert.equal(httpOkRead.structuredContent.content, bodyCanary);
 
+  const listArgs = { device: "list" };
+  const deviceList = await regA.callTool(
+    { params: { name: "localmcp_info", arguments: listArgs } },
+    { kind: "secret-key", caller: { id: "codex:audit-caller-a" } }
+  );
+  assert.equal(deviceList.isError, undefined);
+
   const readJsonl = async (auditDir) => {
     const raw = await readFile(path.join(auditDir, "actions.jsonl"), "utf8");
     return {
@@ -1829,9 +1836,22 @@ test("cross-device audit records preserve targetDevice, remoteTool, peerDeviceId
   assert.deepEqual(reloadedA, fileA.entries);
   assert.deepEqual(reloadedB, fileB.entries);
 
-  // Entry A: 5 cross-device records (RPC ok read, RPC denied write, RPC denied run_command, offline read, HTTP ok read)
-  assert.equal(fileA.entries.length, 5);
-  const [aReadOk, aWriteDenied, aCmdDenied, aOffline, aHttpReadOk] = fileA.entries;
+  // Five forwarded calls plus the local device list.
+  assert.equal(fileA.entries.length, 6);
+  const [aReadOk, aWriteDenied, aCmdDenied, aOffline, aHttpReadOk, aDeviceList] = fileA.entries;
+  for (const [entry, args, result] of [
+    [aReadOk, { device: "mac-b", path: filePathCanary }, okRead],
+    [aWriteDenied, { device: "mac-b", path: writePathCanary, content: writeCanary }, deniedWrite],
+    [aCmdDenied, { device: "mac-b", command: [process.execPath, "-e", `console.log("${cmdCanary}")`] }, deniedCmd],
+    [aOffline, { device: "offline-b", path: filePathCanary }, offlineRead],
+    [aHttpReadOk, { device: "mac-http", path: filePathCanary }, httpOkRead],
+  ]) {
+    assert.equal(entry.reqBytes, Buffer.byteLength(JSON.stringify(args), "utf8"));
+    assert.equal(entry.resBytes, Buffer.byteLength(JSON.stringify(result), "utf8"));
+  }
+  assert.equal(aDeviceList.tool, "localmcp_info");
+  assert.equal(aDeviceList.reqBytes, Buffer.byteLength(JSON.stringify(listArgs), "utf8"));
+  assert.equal(aDeviceList.resBytes, Buffer.byteLength(JSON.stringify(deviceList), "utf8"));
 
   assert.equal(aReadOk.tool, "peer_tool_forward");
   assert.equal(aReadOk.remoteTool, "read_file");
@@ -1882,6 +1902,10 @@ test("cross-device audit records preserve targetDevice, remoteTool, peerDeviceId
   // Target B: 4 inbound records correlated 1:1 with A via exact correlationId
   assert.equal(fileB.entries.length, 4);
   const [bReadOk, bWriteDenied, bCmdDenied, bHttpReadOk] = fileB.entries;
+  for (const entry of fileB.entries) {
+    assert.ok(Number.isSafeInteger(entry.reqBytes) && entry.reqBytes > 0);
+    assert.ok(Number.isSafeInteger(entry.resBytes) && entry.resBytes > 0);
+  }
 
   assert.equal(bReadOk.tool, "read_file");
   assert.equal(bReadOk.peerDeviceId, cfgA.state.deviceId);

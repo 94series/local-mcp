@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
+import { auditJsonByteLength as safeJsonByteLength } from "../core/audit.js";
 import { errorResult } from "../core/protocol.js";
 import { buildServerInstructions } from "../core/context-discovery.js";
 import {
@@ -41,16 +42,6 @@ function stripControlPinFromSchema(schema) {
   }
   const { control_pin: _pin, ...restProps } = schema.properties;
   return { ...schema, properties: restProps };
-}
-
-function safeJsonByteLength(value) {
-  if (value === undefined) return 0;
-  try {
-    const raw = JSON.stringify(value);
-    return typeof raw === "string" ? Buffer.byteLength(raw, "utf8") : undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 export function createToolRegistry({
@@ -345,7 +336,18 @@ export function createToolRegistry({
       }
       if (route.mode === "devices_list") {
         auth.requireReadAuth(authContext);
-        return peerGateway.callTool(toolName, args, authContext, null);
+        const result = await peerGateway.callTool(toolName, args, authContext, null);
+        await audit?.record?.({
+          tool: toolName,
+          ok: !result?.isError,
+          authKind: authContext?.kind || "anonymous",
+          durationMs: Date.now() - started,
+          reqBytes,
+          resBytes: safeJsonByteLength(result),
+          ...(callerId ? { caller: callerId } : {}),
+          ...peerAuditMeta,
+        });
+        return result;
       }
       argsToValidate = route.cleanArgs;
     }

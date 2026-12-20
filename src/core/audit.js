@@ -2,6 +2,17 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, sta
 import path from "node:path";
 import { appendLog, boundExistingLog } from "./bounded-log.js";
 
+// Logical UTF-8 JSON sizes, not transport or compressed wire byte counts.
+export function auditJsonByteLength(value) {
+  if (value === undefined) return 0;
+  try {
+    const raw = JSON.stringify(value);
+    return typeof raw === "string" ? Buffer.byteLength(raw, "utf8") : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function readTailLines(filePath, maxBytes = 128 * 1024) {
   if (!existsSync(filePath)) return [];
   const st = statSync(filePath);
