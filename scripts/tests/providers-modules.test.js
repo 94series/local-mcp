@@ -74,6 +74,7 @@ import { scanZCodeSessions } from "../../src/ui/sessions/zcode.js";
 import {
   callDshRpc,
   createDshAdapter,
+  extractDshNewReply,
   decodeBase64Url,
   encodeBase64Url,
   findDshSessionCanonicalId,
@@ -2577,6 +2578,67 @@ test("Codex RPC returns only the final agentMessage when Stop Hook or commentary
   );
 });
 
+test("DSH concurrent identical prompts cannot share a reply without matching request identity", () => {
+  const hash = createHash("sha256").update("same prompt").digest("hex");
+  const old = { type: "other/event", seq: 1 };
+  const oldHash = createHash("sha256").update(JSON.stringify(old)).digest("hex");
+  const event = { event: { type: "user/message", data: { role: "user", source: { kind: "user", rpcId: "request-a" }, content: "same prompt" } } };
+  const answer = { type: "assistant/message", message: { role: "assistant", content: "answer a" } };
+  for (const baseline of [[], [oldHash]]) {
+    const records = [...(baseline.length ? [old] : []), event, answer];
+    const task = { dshBaselineKnown: true, dshBaselineHashes: baseline, dshExpectedUserHash: hash };
+    assert.equal(extractDshNewReply(records, { ...task, dshRequestId: "request-a" }), "answer a");
+    assert.equal(extractDshNewReply(records, { ...task, dshRequestId: "request-b" }), "");
+    assert.equal(extractDshNewReply(records, task), "");
+    const second = { event: { type: "user/message", data: { role: "user", source: { kind: "user", rpcId: "request-b" }, content: "same prompt" } } };
+    const answerB = { type: "assistant/message", message: { role: "assistant", content: "answer b" } };
+    const turns = [...(baseline.length ? [old] : []), { type: "turn/start" }, event, answer, { type: "turn/start" }, second, answerB];
+    assert.equal(extractDshNewReply(turns, { ...task, dshRequestId: "request-a" }), "answer a");
+    assert.equal(extractDshNewReply(turns, { ...task, dshRequestId: "request-b" }), "answer b");
+    const ambiguous = [...(baseline.length ? [old] : []), { type: "turn/start" }, event, second, answerB];
+    assert.equal(extractDshNewReply(ambiguous, { ...task, dshRequestId: "request-b" }), "");
+  }
+});
+
+test("DSH concurrent sends persist distinct request identities before dispatch", async (t) => {
+  const dir = await makeTempDir(t);
+  const saved = new Map();
+  const requests = [];
+  let records = [];
+  const okRpc = (value) => new Response(JSON.stringify({ type: "server-response", result: { ok: true, value } }), { status: 200 });
+  const adapter = createDshAdapter({
+    homeDir: dir,
+    dshHome: path.join(dir, ".dsh"),
+    env: {},
+    probeServer: async () => ({ url: "http://127.0.0.1:41999", cookie: "test" }),
+    fetchImpl: async (url, init) => {
+      const method = String(url).split("/api/")[1];
+      if (method === "session/list") return okRpc({ items: [{ sessionId: "same-session" }] });
+      if (method === "session/events") return okRpc({ records });
+      if (method === "session/state") return okRpc({ running: false, queue: [], pendingInput: [] });
+      if (method === "session/prompt") {
+        const request = JSON.parse(init.body).payload.args.request;
+        assert.ok([...saved.values()].some((item) => item.dshRequestId === request.requestId), "identity must be persisted before prompt");
+        requests.push(request.requestId);
+        return okRpc({});
+      }
+      return okRpc({});
+    },
+  });
+  const store = { updateTask(id, patch) { saved.set(id, { ...saved.get(id), ...patch }); } };
+  const sent = await Promise.all(["a", "b"].map((taskId) => adapter.pushMessage({ targetId: "same-session", message: "same prompt", taskId, store })));
+  assert.equal(requests.length, 2);
+  assert.notEqual(sent[0].baseline.dshRequestId, sent[1].baseline.dshRequestId);
+  assert.deepEqual(sent[0].baseline.dshBaselineHashes, sent[1].baseline.dshBaselineHashes);
+  records = [
+    { event: { type: "user/message", data: { role: "user", source: { kind: "user", rpcId: sent[0].baseline.dshRequestId }, content: "same prompt" } } },
+    { event: { type: "assistant/message", data: { message: { role: "assistant", content: "answer a" } } } },
+  ];
+  const inspect = (baseline) => adapter.inspect({ status: "working", transport: "dsh_http", sessionId: "same-session", ...baseline });
+  assert.equal((await inspect(sent[0].baseline)).result.summary, "answer a");
+  assert.match((await inspect(sent[1].baseline)).result.summary, /without a new assistant reply/);
+});
+
 test("DSH HTTP captures a pre-send baseline and never reuses an earlier assistant reply", async (t) => {
   const dir = await makeTempDir(t);
   const oldUser = { event: { type: "user/message", data: { content: [{ type: "text", text: "old question" }] } } };
@@ -2593,7 +2655,7 @@ test("DSH HTTP captures a pre-send baseline and never reuses an earlier assistan
     dshHome: path.join(dir, ".dsh"),
     env: {},
     probeServer: async () => ({ url: "http://127.0.0.1:41999", cookie: "dsh-auth-test=ok" }),
-    fetchImpl: async (url) => {
+    fetchImpl: async (url, init) => {
       const method = String(url).split("/api/")[1] || "";
       if (method === "session/list") return okRpc({ items: [{ sessionId: "dsh-baseline-1" }] });
       if (method === "session/events") {
@@ -2603,6 +2665,7 @@ test("DSH HTTP captures a pre-send baseline and never reuses an earlier assistan
       if (method === "session/state") return okRpc({ running: false, queue: [], pendingInput: [] });
       if (method === "session/prompt") {
         promptSawBaseline = Boolean(persisted);
+        assert.equal(JSON.parse(init.body).payload.args.request.requestId, persisted.dshRequestId);
         return okRpc({});
       }
       return okRpc({});
@@ -2613,11 +2676,13 @@ test("DSH HTTP captures a pre-send baseline and never reuses an earlier assistan
   const taskMeta = realStore.createTask({ engine: "dsh", sessionId: "dsh-baseline-1" });
   const store = { updateTask(taskId, patch) { persisted = { ...persisted, ...patch }; return realStore.updateTask(taskId, patch); } };
   const sent = await dsh.pushMessage({ targetId: "dsh-baseline-1", message: "new question", taskId: taskMeta.taskId, store });
+  newUser.event.data.source = { kind: "user", rpcId: sent.baseline.dshRequestId };
   assert.equal(promptSawBaseline, true, "baseline must be persisted before sending");
   assert.equal(sent.baseline.dshBaselineKnown, true);
   const reloadedTask = new AgentStore(storeDir, { homeDir: dir }).getTask(taskMeta.taskId);
   assert.deepEqual(reloadedTask.dshBaselineHashes, sent.baseline.dshBaselineHashes);
   assert.equal(reloadedTask.dshExpectedUserHash, sent.baseline.dshExpectedUserHash);
+  assert.equal(reloadedTask.dshRequestId, sent.baseline.dshRequestId);
   const task = { status: "working", transport: "dsh_http", sessionId: "dsh-baseline-1", ...sent.baseline };
   assert.match((await dsh.inspect(task)).result.summary, /without a new assistant reply/);
   records = [oldUser, oldAssistant, newUser];
@@ -2644,6 +2709,7 @@ test("DSH HTTP captures a pre-send baseline and never reuses an earlier assistan
   records = [];
   const emptyTaskMeta = realStore.createTask({ engine: "dsh", sessionId: "dsh-baseline-1" });
   const empty = await dsh.pushMessage({ targetId: "dsh-baseline-1", message: "new question", taskId: emptyTaskMeta.taskId, store });
+  newUser.event.data.source = { kind: "user", rpcId: empty.baseline.dshRequestId };
   assert.equal(empty.baseline.dshBaselineKnown, true);
   assert.deepEqual(empty.baseline.dshBaselineHashes, []);
   records = [newUser, newAssistant];
@@ -2653,6 +2719,7 @@ test("DSH HTTP captures a pre-send baseline and never reuses an earlier assistan
   records = Array.from({ length: 64 }, (_, seq) => ({ seq, type: "other/event" }));
   const windowTaskMeta = realStore.createTask({ engine: "dsh", sessionId: "dsh-baseline-1" });
   const windowed = await dsh.pushMessage({ targetId: "dsh-baseline-1", message: "new question", taskId: windowTaskMeta.taskId, store });
+  newUser.event.data.source = { kind: "user", rpcId: windowed.baseline.dshRequestId };
   const windowTask = { ...task, ...windowed.baseline };
   records = [...records.slice(2), newUser, newAssistant];
   assert.equal((await dsh.inspect(windowTask)).result.summary, "new answer");
@@ -2676,7 +2743,8 @@ test("DSH HTTP captures a pre-send baseline and never reuses an earlier assistan
   const identifiedTaskMeta = realStore.createTask({ engine: "dsh", sessionId: "dsh-baseline-1" });
   const identified = await dsh.pushMessage({ targetId: "dsh-baseline-1", message: "old question", taskId: identifiedTaskMeta.taskId, store });
   const identifiedTask = { ...task, ...identified.baseline };
-  records = [firstUser, firstAnswer, { ...oldUser, seq: 3, time: 3 }, { ...oldAssistant, seq: 4, time: 4 }];
+  const identifiedUser = { ...oldUser, seq: 3, time: 3, event: { ...oldUser.event, data: { ...oldUser.event.data, source: { kind: "user", rpcId: identified.baseline.dshRequestId } } } };
+  records = [firstUser, firstAnswer, identifiedUser, { ...oldAssistant, seq: 4, time: 4 }];
   assert.equal((await dsh.inspect(identifiedTask)).result.summary, "old answer");
   records[3] = { ...newAssistant, seq: 4, time: 4 };
   assert.equal((await dsh.inspect(identifiedTask)).result.summary, "new answer");
@@ -2738,7 +2806,7 @@ test("DSH inspect unwraps nested session/events envelopes and requests wider his
           }));
           return okRpc({
             records: [
-              { type: "user/message", message: { role: "user", content: "nested prompt" } },
+              { type: "user/message", message: { role: "user", source: { rpcId: "nested-request" }, content: "nested prompt" } },
               {
                 event: {
                   type: "assistant/message",
@@ -2756,7 +2824,7 @@ test("DSH inspect unwraps nested session/events envelopes and requests wider his
         }
         return okRpc({
           records: [
-            { type: "user/message", message: { role: "user", content: "nested prompt" } },
+            { type: "user/message", message: { role: "user", source: { rpcId: "nested-request" }, content: "nested prompt" } },
             {
               event: {
                 type: "assistant/message",
@@ -2783,6 +2851,7 @@ test("DSH inspect unwraps nested session/events envelopes and requests wider his
     dshBaselineKnown: true,
     dshBaselineHashes: [],
     dshExpectedUserHash: createHash("sha256").update("nested prompt").digest("hex"),
+    dshRequestId: "nested-request",
   };
 
   mode = "approval";

@@ -81,8 +81,47 @@ async function captureDshEventBaseline(server, sessionId, prompt, runFetch) {
 }
 
 export function extractDshNewReply(records, task) {
-  if (!task?.dshBaselineKnown || !task?.dshExpectedUserHash || !Array.isArray(task.dshBaselineHashes) || !Array.isArray(records)) return "";
+  if (!task?.dshBaselineKnown || !task?.dshExpectedUserHash || !task?.dshRequestId || !Array.isArray(task.dshBaselineHashes) || !Array.isArray(records)) return "";
   const baseline = new Set(task.dshBaselineHashes);
+  const eventType = (rec) => rec?.event?.type || rec?.type;
+  const eventMessage = (rec) => {
+    const type = eventType(rec);
+    const data = rec?.event?.data || rec?.data;
+    return rec?.message || data?.message || (type === "user/message" && data ? data : rec);
+  };
+  const isContextMessage = (msg) => ["agent-instructions", "runtime-context", "skill-catalog", "time-context"].includes(String(msg?.source?.kind || ""));
+  const messageText = (msg) => typeof msg?.content === "string" ? msg.content : (Array.isArray(msg?.content) ? msg.content : []).filter((part) => part?.type === "text" && part?.text).map((part) => part.text).join("\n");
+  if (records.some((rec) => eventType(rec) === "turn/start")) {
+    let matchingReply = null;
+    for (let start = 0; start < records.length; start += 1) {
+      if (eventType(records[start]) !== "turn/start") continue;
+      let end = start + 1;
+      while (end < records.length && eventType(records[end]) !== "turn/start") end += 1;
+      const users = [];
+      for (let i = start + 1; i < end; i += 1) {
+        const msg = eventMessage(records[i]);
+        if ((msg?.role === "user" || eventType(records[i]) === "user/message") && !isContextMessage(msg)) users.push({ index: i, msg });
+      }
+      const matching = users.filter(({ msg }) => msg?.source?.rpcId === task.dshRequestId);
+      if (matching.length > 0) {
+        if (matchingReply !== null || matching.length !== 1 || users.length !== 1) return "";
+        const { index, msg } = matching[0];
+        if (dshTextFingerprint(messageText(msg)) !== task.dshExpectedUserHash) return "";
+        if (baseline.size > 0 && !records.slice(0, index).some((rec) => baseline.has(dshEventFingerprint(rec)))) return "";
+        let reply = "";
+        for (let i = index + 1; i < end; i += 1) {
+          const msg = eventMessage(records[i]);
+          if (msg?.role === "assistant" || eventType(records[i]) === "assistant/message") {
+            const text = messageText(msg).trim();
+            if (text) reply = text.slice(0, 1200);
+          }
+        }
+        matchingReply = reply;
+      }
+      start = end - 1;
+    }
+    return matchingReply || "";
+  }
   let candidate = "";
   let matchedUser = false;
   for (let i = records.length - 1; i >= 0; i -= 1) {
@@ -96,11 +135,10 @@ export function extractDshNewReply(records, task) {
     const evtData = rec?.event?.data || rec?.data;
     const msg = rec?.message || evtData?.message || (evtType === "user/message" && evtData ? evtData : rec);
     if (msg?.role === "user" || evtType === "user/message") {
-      const sourceKind = String(msg?.source?.kind || "");
-      if (["agent-instructions", "runtime-context", "skill-catalog", "time-context"].includes(sourceKind)) continue;
+      if (isContextMessage(msg)) continue;
       const parts = Array.isArray(msg?.content) ? msg.content : [];
       const userText = typeof msg?.content === "string" ? msg.content : parts.filter((p) => p?.type === "text" && p?.text).map((p) => p.text).join("\n");
-      if (matchedUser || dshTextFingerprint(userText) !== task.dshExpectedUserHash) return "";
+      if (matchedUser || msg?.source?.rpcId !== task.dshRequestId || dshTextFingerprint(userText) !== task.dshExpectedUserHash) return "";
       matchedUser = true;
       continue;
     }
@@ -689,14 +727,14 @@ export function createDshAdapter({
           if (!sessionId) {
             throw new Error("DSH HTTP RPC session/create returned an empty sessionId.");
           }
-          const baseline = await captureDshEventBaseline(server, sessionId, prompt, runFetch);
+          const baseline = { ...(await captureDshEventBaseline(server, sessionId, prompt, runFetch)), dshRequestId: randomUUID() };
           if (taskId && store?.updateTask) store.updateTask(taskId, baseline);
           await callDshRpc(
             server,
             "session/prompt",
             {
               request: {
-                requestId: randomUUID(),
+                requestId: baseline.dshRequestId,
                 sessionId,
                 mode: "queue",
                 ...(cleanModel ? { model: cleanModel } : {}),
@@ -848,7 +886,7 @@ export function createDshAdapter({
           if (!sessionId) {
             throw new Error("DSH HTTP RPC session/create returned an empty sessionId.");
           }
-          const baseline = await captureDshEventBaseline(server, sessionId, message, runFetch);
+          const baseline = { ...(await captureDshEventBaseline(server, sessionId, message, runFetch)), dshRequestId: randomUUID() };
           if (taskId && store?.updateTask) store.updateTask(taskId, baseline);
           const wantSteer = deliveryMode === "steer";
           let usedSteer = false;
@@ -860,7 +898,7 @@ export function createDshAdapter({
                 "session/prompt",
                 {
                   request: {
-                    requestId: randomUUID(),
+                    requestId: baseline.dshRequestId,
                     sessionId,
                     mode: "steer",
                     ...(cleanModel ? { model: cleanModel } : {}),
@@ -878,7 +916,7 @@ export function createDshAdapter({
                 "session/prompt",
                 {
                   request: {
-                    requestId: randomUUID(),
+                    requestId: baseline.dshRequestId,
                     sessionId,
                     mode: "queue",
                     ...(cleanModel ? { model: cleanModel } : {}),
@@ -896,7 +934,7 @@ export function createDshAdapter({
               "session/prompt",
               {
                 request: {
-                  requestId: randomUUID(),
+                  requestId: baseline.dshRequestId,
                   sessionId,
                   mode: "queue",
                   ...(cleanModel ? { model: cleanModel } : {}),
