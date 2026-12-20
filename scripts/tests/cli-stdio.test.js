@@ -182,6 +182,9 @@ test("stdio full-control lifecycle: initialize, tools/list, tools/call write/rea
   }
   assert.ok(tools.some((item) => item.name === "write_file"));
   assert.ok(tools.some((item) => item.name === "agent_list"));
+  assert.deepEqual(tools.find((item) => item.name === "read_file").annotations, {
+    readOnlyHint: true, destructiveHint: false, openWorldHint: false, idempotentHint: true,
+  });
 
   const targetFile = path.join(rootDir, "hello.txt");
   const writeRes = await client.request("tools/call", {

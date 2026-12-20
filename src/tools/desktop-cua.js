@@ -666,7 +666,7 @@ export function createDesktopCuaTools({ config, auth, getClient = getCuaClient, 
         },
         required: ["action"],
       },
-      annotations: { readOnlyHint: true, openWorldHint: false, destructiveHint: false },
+      annotations: { readOnlyHint: true, openWorldHint: false, destructiveHint: false, idempotentHint: true },
       _meta: toolMeta("Inspecting desktop accessibility state", "Inspected desktop state", CONTROL_SECURITY_SCHEMES),
       handler: async (args, { authContext }) => {
         const capName = config.state.allowGui ? "ALLOW_GUI" : "ALLOW_SCREENSHOT";
@@ -800,7 +800,7 @@ export function createDesktopCuaTools({ config, auth, getClient = getCuaClient, 
         },
         required: ["tool"],
       },
-      annotations: { readOnlyHint: false, openWorldHint: false, destructiveHint: true },
+      annotations: { readOnlyHint: false, openWorldHint: false, destructiveHint: true, idempotentHint: false },
       _meta: toolMeta("Executing background desktop action", "Executed desktop action", CONTROL_SECURITY_SCHEMES),
       handler: async (args, { authContext }) => {
         auth.requireCapability("ALLOW_GUI", config.state.allowGui, args.control_pin, authContext);

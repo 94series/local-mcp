@@ -315,12 +315,16 @@ test("single-machine mode keeps tools/list 100% identical with zero token bloat,
     const devProp = tool.inputSchema.properties.device;
     assert.ok(devProp, `Expected 'device' property injected on ${tool.name}`);
     assert.equal(devProp.type, "string");
-    assert.ok(devProp.description.length <= 140, `device desc too long (${devProp.description.length})`);
     assert.equal(devProp.description.endsWith("."), true);
     assert.equal(devProp.description.slice(0, -1).includes("."), false, `Unexpected internal dot in: ${devProp.description}`);
-    assert.ok(devProp.description.includes("mac_23456789abcd"));
-    assert.ok(devProp.description.includes("online"));
-    assert.ok(devProp.description.includes("reconnecting"));
+    if (tool.name === "localmcp_info") {
+      assert.ok(devProp.description.length <= 140, `device desc too long (${devProp.description.length})`);
+      assert.ok(devProp.description.includes("mac_23456789abcd"));
+      assert.ok(devProp.description.includes("online"));
+      assert.ok(devProp.description.includes("reconnecting"));
+    } else {
+      assert.ok(devProp.description.length <= 32, `non-info device desc too long (${devProp.description.length}): ${devProp.description}`);
+    }
   }
 
   // 3. localmcp_info includes devices list & supports device="list"
@@ -367,6 +371,7 @@ test("single-machine mode keeps tools/list 100% identical with zero token bloat,
   assert.equal(classifyToolPermission("mouse_click", { x: 1, y: 1 }).allowedInReadonly, false);
   assert.equal(classifyToolPermission("agent_dispatch", { prompt: "do work" }).allowedInReadonly, false);
   assert.equal(classifyToolPermission("transfer_file", { action: "stat", path: "a" }).allowedInReadonly, true);
+  assert.equal(classifyToolPermission("transfer_file", { path: "a" }).allowedInReadonly, true);
   assert.equal(classifyToolPermission("transfer_file", { action: "delete", path: "a" }).allowedInReadonly, false);
   assert.equal(isUiRequestAllowedInReadonly("GET", "/api/ui/sessions").allowed, true);
   assert.equal(isUiRequestAllowedInReadonly("POST", "/api/ui/stream/subscribe").allowed, true);
@@ -506,11 +511,13 @@ test("dual real server instances route MCP tools, enforce target readonly & allo
     return await res.json();
   };
 
-  // 1. tools/list on A now injects 'device'
+  // 1. tools/list on A now injects 'device' (full live peer list on localmcp_info, slim pointer elsewhere)
   const toolsList = (await callMcpA("tools/list")).result.tools;
   const readTool = toolsList.find((item) => item.name === "read_file");
+  const infoTool = toolsList.find((item) => item.name === "localmcp_info");
   assert.ok(readTool.inputSchema.properties.device);
-  assert.ok(readTool.inputSchema.properties.device.description.includes("mac-b"));
+  assert.ok(readTool.inputSchema.properties.device.description.length <= 32);
+  assert.ok(infoTool.inputSchema.properties.device.description.includes("mac-b"));
 
   // 2. Local call still runs on A
   const localRead = (
@@ -526,6 +533,13 @@ test("dual real server instances route MCP tools, enforce target readonly & allo
   assert.equal(remoteRead.isError, undefined);
   assert.equal(remoteRead.structuredContent.content, "hello-from-device-B");
   assert.equal(remoteRead.structuredContent.remoteDevice.deviceId, deviceIdB);
+
+  const remoteDefaultStat = (
+    await callMcpA("tools/call", { name: "transfer_file", arguments: { device: "mac-b", path: "remote-b.txt" } })
+  ).result;
+  assert.equal(remoteDefaultStat.isError, undefined);
+  assert.equal(remoteDefaultStat.structuredContent.action, "stat");
+  assert.equal(remoteDefaultStat.structuredContent.exists, true);
 
   const remoteList = (
     await callMcpA("tools/call", { name: "list_directory", arguments: { device: deviceIdB, path: "." } })
@@ -1576,10 +1590,10 @@ test("cross-device audit records preserve targetDevice, remoteTool, peerDeviceId
   const dirB = await temporary(t);
   const secretA = "audit-secret-a-81";
   const secretB = "audit-secret-b-81";
-  const bodyCanary = "SUPER_SECRET_BODY_81";
+  const bodyCanary = "SUPER_SECRET_BODY_81_\u4e2d";
   const writeCanary = "TOP_SECRET_WRITE_PAYLOAD_81";
   const cmdCanary = "TOP_SECRET_CMD_81";
-  const filePathCanary = "audit-secret-file.txt";
+  const filePathCanary = "audit-secret-file-\u4e2d.txt";
   const writePathCanary = "secret-write-81.txt";
 
   await writeFile(path.join(dirB, filePathCanary), bodyCanary, "utf8");
@@ -1790,6 +1804,13 @@ test("cross-device audit records preserve targetDevice, remoteTool, peerDeviceId
   assert.equal(httpOkRead.isError, undefined);
   assert.equal(httpOkRead.structuredContent.content, bodyCanary);
 
+  const listArgs = { device: "list" };
+  const deviceList = await regA.callTool(
+    { params: { name: "localmcp_info", arguments: listArgs } },
+    { kind: "secret-key", caller: { id: "codex:audit-caller-a" } }
+  );
+  assert.equal(deviceList.isError, undefined);
+
   const readJsonl = async (auditDir) => {
     const raw = await readFile(path.join(auditDir, "actions.jsonl"), "utf8");
     return {
@@ -1815,9 +1836,22 @@ test("cross-device audit records preserve targetDevice, remoteTool, peerDeviceId
   assert.deepEqual(reloadedA, fileA.entries);
   assert.deepEqual(reloadedB, fileB.entries);
 
-  // Entry A: 5 cross-device records (RPC ok read, RPC denied write, RPC denied run_command, offline read, HTTP ok read)
-  assert.equal(fileA.entries.length, 5);
-  const [aReadOk, aWriteDenied, aCmdDenied, aOffline, aHttpReadOk] = fileA.entries;
+  // Five forwarded calls plus the local device list.
+  assert.equal(fileA.entries.length, 6);
+  const [aReadOk, aWriteDenied, aCmdDenied, aOffline, aHttpReadOk, aDeviceList] = fileA.entries;
+  for (const [entry, args, result] of [
+    [aReadOk, { device: "mac-b", path: filePathCanary }, okRead],
+    [aWriteDenied, { device: "mac-b", path: writePathCanary, content: writeCanary }, deniedWrite],
+    [aCmdDenied, { device: "mac-b", command: [process.execPath, "-e", `console.log("${cmdCanary}")`] }, deniedCmd],
+    [aOffline, { device: "offline-b", path: filePathCanary }, offlineRead],
+    [aHttpReadOk, { device: "mac-http", path: filePathCanary }, httpOkRead],
+  ]) {
+    assert.equal(entry.reqBytes, Buffer.byteLength(JSON.stringify(args), "utf8"));
+    assert.equal(entry.resBytes, Buffer.byteLength(JSON.stringify(result), "utf8"));
+  }
+  assert.equal(aDeviceList.tool, "localmcp_info");
+  assert.equal(aDeviceList.reqBytes, Buffer.byteLength(JSON.stringify(listArgs), "utf8"));
+  assert.equal(aDeviceList.resBytes, Buffer.byteLength(JSON.stringify(deviceList), "utf8"));
 
   assert.equal(aReadOk.tool, "peer_tool_forward");
   assert.equal(aReadOk.remoteTool, "read_file");
@@ -1868,6 +1902,10 @@ test("cross-device audit records preserve targetDevice, remoteTool, peerDeviceId
   // Target B: 4 inbound records correlated 1:1 with A via exact correlationId
   assert.equal(fileB.entries.length, 4);
   const [bReadOk, bWriteDenied, bCmdDenied, bHttpReadOk] = fileB.entries;
+  for (const entry of fileB.entries) {
+    assert.ok(Number.isSafeInteger(entry.reqBytes) && entry.reqBytes > 0);
+    assert.ok(Number.isSafeInteger(entry.resBytes) && entry.resBytes > 0);
+  }
 
   assert.equal(bReadOk.tool, "read_file");
   assert.equal(bReadOk.peerDeviceId, cfgA.state.deviceId);

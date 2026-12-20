@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
+import { auditJsonByteLength as safeJsonByteLength } from "../core/audit.js";
 import { errorResult } from "../core/protocol.js";
 import { buildServerInstructions } from "../core/context-discovery.js";
 import {
@@ -34,6 +35,20 @@ const AGENT_TOOLS = new Set([
   "agent_result",
   "agent_notify",
 ]);
+
+const ANNOTATION_DEFAULTS = Object.freeze({
+  readOnlyHint: false,
+  destructiveHint: true,
+  idempotentHint: false,
+  openWorldHint: true,
+});
+
+export function compactToolAnnotations(annotations) {
+  if (!annotations || typeof annotations !== "object") return annotations;
+  return Object.fromEntries(Object.entries(annotations).filter(([key, value]) =>
+    !Object.hasOwn(ANNOTATION_DEFAULTS, key) || value !== ANNOTATION_DEFAULTS[key]
+  ));
+}
 
 function stripControlPinFromSchema(schema) {
   if (!schema || typeof schema !== "object" || !schema.properties?.control_pin) {
@@ -159,14 +174,12 @@ export function createToolRegistry({
         if (isOAuth) {
           return inputSchema === descriptor.inputSchema ? descriptor : { ...descriptor, inputSchema };
         }
-        // Non-OAuth sessions omit ChatGPT-only _meta, title, and false boolean annotation hints to keep tool schemas lean.
-        const { _meta: _omitMeta, title: _omitTitle, annotations: rawAnn, ...lean } = descriptor;
-        const compactAnn = {};
-        if (rawAnn?.readOnlyHint) compactAnn.readOnlyHint = true;
-        if (rawAnn?.destructiveHint) compactAnn.destructiveHint = true;
+        // Omit only the protocol's explicit defaults; retain non-default and extension hints.
+        const { _meta: _omitMeta, title: _omitTitle, annotations, ...lean } = descriptor;
+        const compactAnnotations = compactToolAnnotations(annotations);
         return {
           ...lean,
-          ...(Object.keys(compactAnn).length > 0 ? { annotations: compactAnn } : {}),
+          ...(compactAnnotations && Object.keys(compactAnnotations).length ? { annotations: compactAnnotations } : {}),
           inputSchema,
         };
       });
@@ -314,6 +327,7 @@ export function createToolRegistry({
       (isSessionDeepLinkRef(args.to_agent) || isSessionDeepLinkRef(args.anchor));
 
     let argsToValidate = args;
+    const reqBytes = safeJsonByteLength(args);
     if (peerGateway && (peersActive || isListDevicesCall || hasAtPrefixDispatch || hasDeepLinkTarget)) {
       const route = peerGateway.resolveCallRoute(toolName, args);
       if (route.mode === "error") {
@@ -325,6 +339,8 @@ export function createToolRegistry({
             : {}),
           authKind: authContext?.kind || "anonymous",
           durationMs: Date.now() - started,
+          ...(reqBytes !== undefined ? { reqBytes } : {}),
+          resBytes: safeJsonByteLength(route.errorResult),
           ...(callerId ? { caller: callerId } : {}),
           ...peerAuditMeta,
         });
@@ -332,7 +348,18 @@ export function createToolRegistry({
       }
       if (route.mode === "devices_list") {
         auth.requireReadAuth(authContext);
-        return peerGateway.callTool(toolName, args, authContext, null);
+        const result = await peerGateway.callTool(toolName, args, authContext, null);
+        await audit?.record?.({
+          tool: toolName,
+          ok: !result?.isError,
+          authKind: authContext?.kind || "anonymous",
+          durationMs: Date.now() - started,
+          reqBytes,
+          resBytes: safeJsonByteLength(result),
+          ...(callerId ? { caller: callerId } : {}),
+          ...peerAuditMeta,
+        });
+        return result;
       }
       argsToValidate = route.cleanArgs;
     }
@@ -340,16 +367,19 @@ export function createToolRegistry({
     const validate = await getToolValidator(tool);
     if (!validate(argsToValidate)) {
       const msg = formatAjvValidationError(toolName, validate.errors);
+      const errRes = errorResult(new Error(msg));
       await audit?.record?.({
         tool: toolName,
         ok: false,
         errorCode: "INVALID_ARGUMENTS",
         authKind: authContext?.kind || "anonymous",
         durationMs: Date.now() - started,
+        ...(reqBytes !== undefined ? { reqBytes } : {}),
+        resBytes: safeJsonByteLength(errRes),
         ...(callerId ? { caller: callerId } : {}),
         ...peerAuditMeta,
       });
-      return errorResult(new Error(msg));
+      return errRes;
     }
 
     if (peerGateway && (peersActive || hasAtPrefixDispatch || hasDeepLinkTarget)) {
@@ -374,6 +404,7 @@ export function createToolRegistry({
           result = attachUpdateNoticeToToolResult(rawResult, updateNotice, toolName);
         }
       }
+      const resBytes = safeJsonByteLength(result);
       await audit.record({
         tool: toolName,
         ok: !result?.isError,
@@ -382,21 +413,26 @@ export function createToolRegistry({
           : {}),
         authKind: authContext.kind,
         durationMs: Date.now() - started,
+        ...(reqBytes !== undefined ? { reqBytes } : {}),
+        ...(resBytes !== undefined ? { resBytes } : {}),
         ...(callerId ? { caller: callerId } : {}),
         ...peerAuditMeta,
       });
       return result;
     } catch (error) {
+      const errRes = errorResult(error);
       await audit.record({
         tool: toolName,
         ok: false,
         ...(typeof error?.code === "string" ? { errorCode: error.code } : {}),
         authKind: authContext.kind,
         durationMs: Date.now() - started,
+        ...(reqBytes !== undefined ? { reqBytes } : {}),
+        resBytes: safeJsonByteLength(errRes),
         ...(callerId ? { caller: callerId } : {}),
         ...peerAuditMeta,
       });
-      return errorResult(error);
+      return errRes;
     }
   }
 
