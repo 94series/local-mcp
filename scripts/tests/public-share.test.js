@@ -16,6 +16,7 @@ import {
   sanitizeSessionForShare,
 } from "../../src/core/share-store.js";
 import { createUiRouter } from "../../src/ui/api.js";
+import { createBotStore } from "../../src/bots/store.js";
 
 function makeTempDir(prefix = "lmcp-share-test-") {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -580,6 +581,66 @@ test("HTTP public share routes enforce hard switch, read-only isolation, downloa
   assert.equal(revokeRes.status, 200);
   assert.equal((await fetch(`${base}/s/${shareToken}`)).status, 404);
   assert.equal((await fetch(`${base}/api/share/${shareToken}`)).status, 404);
+
+  // A share created before a Bot binds must stop exposing its history, including
+  // snapshots, artifacts and old segments after a handoff or Bot deletion.
+  const makeShare = async (mode) => (await (await fetch(`${base}/api/ui/shares`, {
+    method: "POST", headers: { "content-type": "application/json", "x-secret-key": cfg.state.secretKey },
+    body: JSON.stringify({ sessionId: "codex:demo", mode, ttlKey: "7d" }),
+  })).json()).share;
+  const live = await makeShare("live");
+  const snapshot = await makeShare("snapshot");
+  assert.ok(live?.token && snapshot?.token);
+  const bots = createBotStore({ dataDir: path.join(tmp, ".local-mcp"), deviceId: cfg.state.deviceId });
+  bots.create({ botId: "private-bot", name: "Private" });
+  const pendingPrivacy = bots.beginPrivateMemory("private-bot");
+  const secondPendingPrivacy = bots.beginPrivateMemory("private-bot");
+  assert.equal((await fetch(`${base}/api/share/${live.token}`)).status, 404);
+  const blockedCreate = await fetch(`${base}/api/ui/shares`, { method: "POST", headers: { "content-type": "application/json", "x-secret-key": cfg.state.secretKey }, body: JSON.stringify({ sessionId: "codex:demo" }) });
+  assert.equal(blockedCreate.status, 409);
+  assert.equal((await blockedCreate.json()).code, "BOT_PRIVACY_PENDING");
+  const shareList = await (await fetch(`${base}/api/ui/shares`, { headers: { "x-secret-key": cfg.state.secretKey } })).json();
+  assert.equal(shareList.publicSharingBlocked, true);
+  assert.equal(shareList.recoveryPath, "/api/ui/bots/privacy");
+  const blockedRefresh = await fetch(`${base}/api/ui/shares/refresh`, { method: "POST", headers: { "content-type": "application/json", "x-secret-key": cfg.state.secretKey }, body: JSON.stringify({ shareId: snapshot.shareId, refreshSnapshot: false }) });
+  assert.equal(blockedRefresh.status, 409);
+  assert.equal((await blockedRefresh.json()).code, "BOT_PRIVACY_PENDING");
+  const blockedExport = await fetch(`${base}/api/ui/shares/export?shareId=${snapshot.shareId}`, { headers: { "x-secret-key": cfg.state.secretKey } });
+  assert.equal(blockedExport.status, 409);
+  assert.equal((await blockedExport.json()).code, "BOT_PRIVACY_PENDING");
+  const privacy = await (await fetch(`${base}/api/ui/bots/privacy`, { headers: { "x-secret-key": cfg.state.secretKey } })).json();
+  assert.equal(privacy.publicSharingBlocked, true);
+  assert.equal(privacy.pending.length, 2);
+  const oldDetail = uiRouter.sessionCtl.getSessionDetail;
+  uiRouter.sessionCtl.resolveSessionTarget = (sid) => sid === "codex:distillation" ? { session: { engine: "codex", sessionId: "distillation" } } : null;
+  let marker = "wrong marker";
+  uiRouter.sessionCtl.getSessionDetail = (sid) => sid === "codex:distillation" ? { session: { timeline: [{ kind: "user", text: marker }] } } : oldDetail(sid);
+  const recover = () => fetch(`${base}/api/ui/bots/privacy/recover`, { method: "POST", headers: { "content-type": "application/json", "x-secret-key": cfg.state.secretKey }, body: JSON.stringify({ pendingId: pendingPrivacy, sessionKey: "codex:distillation" }) });
+  assert.equal((await recover()).status, 400);
+  marker = `[Bot MEMORY JOB ${pendingPrivacy}]`;
+  assert.equal((await recover()).status, 200);
+  assert.equal(bots.isPrivateSession("codex:distillation"), true);
+  assert.equal((await fetch(`${base}/api/share/${live.token}`)).status, 404);
+  bots.recordPrivateSession("private-bot", "codex", "distillation-second", secondPendingPrivacy);
+  assert.equal((await fetch(`${base}/api/share/${live.token}`)).status, 200);
+  bots.switchPointer("private-bot", { deviceId: cfg.state.deviceId, engine: "codex", sessionId: "old" }, 0);
+  bots.switchPointer("private-bot", { deviceId: cfg.state.deviceId, engine: "codex", sessionId: "next" }, 1);
+  bots.close();
+  uiRouter.sessionCtl.sessionChains.getChainForSession = () => ({ allSessionKeys: ["codex:old", "codex:demo"] });
+  fs.rmSync(path.join(tmp, ".local-mcp", "bots", "private-bot"), { recursive: true });
+  for (const item of [live, snapshot]) {
+    assert.equal((await fetch(`${base}/api/share/${item.token}`)).status, 404);
+    assert.equal((await fetch(`${base}/api/share/${item.token}/artifact/a1`)).status, 404);
+    assert.equal((await fetch(`${base}/api/ui/shares/export?shareId=${item.shareId}`, { headers: { "x-secret-key": cfg.state.secretKey } })).status, 404);
+  }
+  const blocked = await fetch(`${base}/api/ui/shares`, {
+    method: "POST", headers: { "content-type": "application/json", "x-secret-key": cfg.state.secretKey },
+    body: JSON.stringify({ sessionId: "codex:demo", mode: "snapshot" }),
+  });
+  assert.equal(blocked.status, 400);
+  uiRouter.sessionCtl.sessionChains.getChainForSession = () => null;
+  fakeSession.timeline.unshift({ kind: "user", text: "[Bot SOUL]\nprivate rule" });
+  assert.equal((await fetch(`${base}/api/share/${live.token}`)).status, 404);
 });
 
 test("offline share HTML auto-collapses long user messages while keeping short ones expanded", async () => {

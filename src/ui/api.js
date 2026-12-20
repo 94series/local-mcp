@@ -72,6 +72,8 @@ import { createPeerStore } from "../peers/store.js";
 import { createRoomsHttpHandler } from "../rooms/router.js";
 import { createRoomService } from "../rooms/service.js";
 import { createBotsHttpHandler } from "../bots/router.js";
+import { createCodexMemorySummarizer } from "../bots/distill.js";
+import { resolveBotDataDir } from "../bots/catalog.js";
 import { renderShareShellHtml, renderShareUnavailableHtml, SHARE_PAGE_CSP } from "./share-page.js";
 import {
   FILE_SHARE_PAGE_CSP,
@@ -613,6 +615,7 @@ export function createUiRouter({
   fileShareStore: providedFileShareStore = null,
   sharesDir = "",
   botDataDir = "",
+  botMemorySummarize = null,
 }) {
   const androidUpdateProxy = providedAndroidUpdateProxy || createAndroidUpdateProxy({ now });
   const loginFailures = new Map();
@@ -748,15 +751,28 @@ export function createUiRouter({
       now,
     });
 
-  function loadSessionForShare(sessionId) {
+  async function loadSessionForShare(sessionId) {
     const cleanId = String(sessionId || "").trim();
     if (!cleanId) return null;
-    try {
-      const res = sessionCtl.getSessionDetail(cleanId, { limit: 2000, forceFullParse: true });
-      return res?.session || null;
-    } catch {
-      return null;
+    const store = await getBotStore();
+    if (store.hasPendingMemoryPrivacy()) {
+      const error = new Error("Public sharing is paused until the private Bot memory session is identified. Open Bot privacy recovery to retry.");
+      error.code = "BOT_PRIVACY_PENDING";
+      throw error;
     }
+    const chain = sessionCtl.sessionChains?.getChainForSession?.(cleanId);
+    const keys = [cleanId, ...(chain?.allSessionKeys || [])];
+    if (keys.some((key) => store.isPrivateSession(key))) throw new Error("Bot sessions cannot be publicly shared.");
+    const res = sessionCtl.getSessionDetail(cleanId, { limit: 2000, forceFullParse: true });
+    const detail = res?.session || null;
+    if (detail && /\[Bot (?:SOUL|MEMORY|AGENTS)\]/.test(JSON.stringify(detail))) {
+      throw new Error("Bot sessions cannot be publicly shared.");
+    }
+    return detail;
+  }
+
+  async function authorizeSharedSession(sessionId) {
+    try { return Boolean(await loadSessionForShare(sessionId)); } catch { return false; }
   }
 
   async function resolveUploadWorkspaceDir({ sessionId = "", clientCwd = "" } = {}) {
@@ -1967,6 +1983,7 @@ export function createUiRouter({
       attachmentStore,
       buildEnhancedPrompt,
       audit,
+      getBotStore: () => getBotStore(),
       onEvent: (ev) => broadcastLiveEvent(ev),
       enableScheduleTimer: enableRoomScheduleTimer,
     });
@@ -1980,15 +1997,42 @@ export function createUiRouter({
   });
   let botStore = null;
   let botStorePromise = null;
+  function reconcilePrivateMemory(store) {
+    const pending = store.listPendingPrivateTasks();
+    for (const item of pending) {
+      const task = item.task_id && agentHub?.store?.getTask?.(item.task_id);
+      if (task) { try { store.resolvePrivateTask(task); } catch {} }
+    }
+    if (pending.some((item) => !item.task_id)) {
+      for (const task of agentHub?.store?.listTasks?.({ limit: 1000 }) || []) {
+        try { store.resolvePrivateTask(task); } catch {}
+      }
+    }
+  }
+  async function recoverPrivateMemory(store, { pendingId = "", sessionKey = "" } = {}) {
+    reconcilePrivateMemory(store);
+    const id = String(pendingId || "").trim();
+    const key = String(sessionKey || "").trim();
+    if (key && !id) throw new Error("A pending privacy record is required.");
+    if (id && key) {
+      const pending = store.listPendingPrivateTasks().find((item) => item.id === id);
+      if (!pending) throw new Error("Pending privacy record not found.");
+      const session = sessionCtl.resolveSessionTarget(key)?.session;
+      if (!session || session.engine !== "codex" || key !== `codex:${session.sessionId}`) throw new Error("The Codex session could not be verified.");
+      const detail = sessionCtl.getSessionDetail(key, { rawSegment: true, limit: 2000, forceFullParse: true });
+      if (!detail?.session || !JSON.stringify(detail.session).includes(`[Bot MEMORY JOB ${id}]`)) throw new Error("This session does not contain the matching memory task marker.");
+      store.recordPrivateSession(pending.bot_id, "codex", String(session.sessionId), id);
+    }
+    const pending = store.listPendingPrivateTasks().map((item) => ({ pendingId: item.id, botId: item.bot_id, taskId: item.task_id || "", createdAt: item.created_at }));
+    return { publicSharingBlocked: pending.length > 0, pending };
+  }
   async function getBotStore() {
     if (botStore) return botStore;
     if (!botStorePromise) {
       botStorePromise = import("../bots/store.js").then(({ createBotStore }) => {
-        const envPath = String(config?.state?.envFilePath || "");
-        const desktopDataDir = path.basename(envPath) === "quick-session.env" && path.basename(path.dirname(envPath)) === ".mcp-artifacts"
-          ? path.dirname(path.dirname(envPath)) : "";
-        const dataDir = botDataDir || process.env.LOCAL_MCP_DATA_DIR || process.env.LOCALMCP_RUNTIME_DIR || desktopDataDir || path.join(homeDir || os.homedir(), ".local-mcp");
+        const dataDir = resolveBotDataDir({ botDataDir, config, homeDir });
         botStore = createBotStore({ dataDir, deviceId: String(config?.state?.deviceId || "local"), now });
+        reconcilePrivateMemory(botStore);
         for (const bot of botStore.list()) {
           for (const delivery of botStore.listOpenDeliveries(bot.botId)) {
             const task = delivery.task_id && agentHub?.store?.getTask?.(delivery.task_id);
@@ -2008,11 +2052,14 @@ export function createUiRouter({
     getOwnerId: () => roomService.getOwnerProfile()?.ownerId || "",
     sessionCtl,
     getTask: (taskId) => agentHub?.store?.getTask?.(taskId) || null,
+    recoverPrivateMemory,
+    summarizeMemory: botMemorySummarize || createCodexMemorySummarizer({ agentHub, sessionCtl, getBotStore }),
     readJsonBody,
     sendJson: (res, status, payload) => sendJson(res, status, payload, SECURITY_HEADERS),
   });
   const unsubBotTask = agentHub?.store?.onTaskUpdate?.(({ task }) => {
     if (botStore && task?.taskId) {
+      try { botStore.resolvePrivateTask(task); } catch {}
       try { botStore.bindCreatedTask(task); } catch {}
       if (["completed", "failed", "cancelled"].includes(task.status)) {
         try { botStore.completeDeliveryByTask(task.taskId, task.status); } catch {}
@@ -2518,6 +2565,7 @@ export function createUiRouter({
         const publicShare = await shareStore.getPublicShare(shareToken, {
           liveDetailLoader: loadSessionForShare,
           attachmentStore,
+          authorizeSession: authorizeSharedSession,
         });
         if (!publicShare) {
           return sendSsrHtml(
@@ -2882,6 +2930,7 @@ export function createUiRouter({
         const payload = await shareStore.getPublicShare(shareToken, {
           liveDetailLoader: loadSessionForShare,
           attachmentStore,
+          authorizeSession: authorizeSharedSession,
         });
         if (!payload) {
           sendJson(res, 404, { ok: false, code: "SHARE_NOT_FOUND", error: "Share link not found or expired." }, shareApiHeaders);
@@ -2893,7 +2942,7 @@ export function createUiRouter({
       if (parts.length === 3 && parts[1] === "artifact") {
         const shareToken = decodeURIComponent(parts[0]);
         const artifactId = decodeURIComponent(parts[2]);
-        const resolved = await shareStore.resolvePublicArtifact(shareToken, artifactId);
+        const resolved = await shareStore.resolvePublicArtifact(shareToken, artifactId, { authorizeSession: authorizeSharedSession });
         if (!resolved.found) {
           sendJson(res, 404, { ok: false, code: "ARTIFACT_NOT_FOUND", error: "Artifact not found." }, shareApiHeaders);
           return true;
@@ -2925,7 +2974,7 @@ export function createUiRouter({
       if (parts.length === 4 && parts[1] === "artifact" && parts[3] === "raw") {
         const shareToken = decodeURIComponent(parts[0]);
         const artifactId = decodeURIComponent(parts[2]);
-        const resolved = await shareStore.resolvePublicArtifact(shareToken, artifactId);
+        const resolved = await shareStore.resolvePublicArtifact(shareToken, artifactId, { authorizeSession: authorizeSharedSession });
         if (!resolved.found) {
           sendJson(res, 404, { ok: false, code: "ARTIFACT_NOT_FOUND", error: "Artifact not found." }, shareApiHeaders);
           return true;
@@ -3282,6 +3331,36 @@ export function createUiRouter({
         { ok: true, ticket: issuedTicket.ticket, expiresAt: issuedTicket.expiresAt },
         { ...SECURITY_HEADERS, "Cache-Control": "no-store" }
       );
+      return true;
+    }
+    const externalRoomMessageMatch = !isOwner && req.method === "POST" &&
+      pathname.match(/^\/api\/ui\/rooms\/([^/]+)\/messages$/);
+    const peerIdForRoom = String(peerAuth?.peerDeviceId || peerAuth?.deviceId || "").trim();
+    const peerRecordForRoom = peerContext?.localRecord || (peerIdForRoom ? peerStore?.getPeer?.(peerIdForRoom) : null);
+    if (externalRoomMessageMatch && peerAuth?.permission === "readonly" && peerRecordForRoom?.contactType === "contact") {
+      try {
+        const roomId = decodeURIComponent(externalRoomMessageMatch[1]);
+        const body = await readJsonBody(req, 512 * 1024);
+        const member = roomService.resolveExternalRoomMember(roomId, peerIdForRoom, body?.senderAlias || "");
+        const content = String(body?.content || "").trim();
+        if (!content) throw new Error("Message content is required.");
+        const result = await roomService.postAgentMessage(roomId, {
+          memberId: member.id,
+          alias: member.alias,
+          content,
+          source: "room_post",
+          peerDeviceId: peerIdForRoom,
+        });
+        sendJson(res, 200, result, SECURITY_HEADERS);
+      } catch (error) {
+        sendJson(res, 403, { ok: false, error: error?.message || "Room membership required." }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+    // External contacts have room membership, not access to the owner's UI,
+    // native session history, files, task streams, or share administration.
+    if (!isOwner && peerRecordForRoom?.contactType === "contact" && pathname !== "/api/ui/ping") {
+      sendJson(res, 403, { ok: false, code: "CONTACT_SCOPE_DENIED", error: "This endpoint is unavailable to external contacts." }, SECURITY_HEADERS);
       return true;
     }
     if (
@@ -4733,6 +4812,7 @@ export function createUiRouter({
 
     if (req.method === "GET" && pathname === "/api/ui/shares") {
       const filterSessionId = String(url.searchParams.get("sessionId") || "").trim();
+      const privacyBlocked = (await getBotStore()).hasPendingMemoryPrivacy();
       const publicOrigin = auth.publicOrigin(req);
       const shares = shareStore.listShares({ sessionId: filterSessionId }).map((item) => ({
         ...item,
@@ -4745,6 +4825,8 @@ export function createUiRouter({
         {
           ok: true,
           enabled: config.state.allowPublicShare !== false,
+          publicSharingBlocked: privacyBlocked,
+          ...(privacyBlocked ? { code: "BOT_PRIVACY_PENDING", recoveryPath: "/api/ui/bots/privacy" } : {}),
           activeCount: stats.activeCount,
           totalBlobBytes: stats.totalBlobBytes,
           maxSnapshotBytes: stats.maxSnapshotBytes,
@@ -4768,7 +4850,7 @@ export function createUiRouter({
       try {
         const body = await readJsonBody(req);
         const sid = String(body.sessionId || "").trim();
-        const detail = loadSessionForShare(sid);
+        const detail = await loadSessionForShare(sid);
         if (!detail) {
           sendJson(res, 404, { ok: false, error: "Session not found" }, SECURITY_HEADERS);
           return true;
@@ -4797,7 +4879,7 @@ export function createUiRouter({
           SECURITY_HEADERS
         );
       } catch (err) {
-        sendJson(res, 400, { ok: false, error: err?.message || "Failed to create share" }, SECURITY_HEADERS);
+        sendJson(res, err?.code === "BOT_PRIVACY_PENDING" ? 409 : 400, { ok: false, ...(err?.code ? { code: err.code } : {}), error: err?.message || "Failed to create share", ...(err?.code === "BOT_PRIVACY_PENDING" ? { recoveryPath: "/api/ui/bots/privacy" } : {}) }, SECURITY_HEADERS);
       }
       return true;
     }
@@ -4820,7 +4902,9 @@ export function createUiRouter({
           sendJson(res, 404, { ok: false, error: "Share not found" }, SECURITY_HEADERS);
           return true;
         }
-        const detail = body.refreshSnapshot === false ? null : loadSessionForShare(existing.sessionId);
+        const shareDetail = await loadSessionForShare(existing.sessionId);
+        if (!shareDetail) throw new Error("Session not found.");
+        const detail = body.refreshSnapshot === false ? null : shareDetail;
         const meta = await shareStore.refreshShare(shareId, {
           detail,
           mode: body.mode,
@@ -4837,7 +4921,7 @@ export function createUiRouter({
           SECURITY_HEADERS
         );
       } catch (err) {
-        sendJson(res, 400, { ok: false, error: err?.message || "Failed to refresh share" }, SECURITY_HEADERS);
+        sendJson(res, err?.code === "BOT_PRIVACY_PENDING" ? 409 : 400, { ok: false, ...(err?.code ? { code: err.code } : {}), error: err?.message || "Failed to refresh share", ...(err?.code === "BOT_PRIVACY_PENDING" ? { recoveryPath: "/api/ui/bots/privacy" } : {}) }, SECURITY_HEADERS);
       }
       return true;
     }
@@ -5012,15 +5096,20 @@ export function createUiRouter({
 
     if (req.method === "GET" && pathname === "/api/ui/shares/export") {
       try {
+        if ((await getBotStore()).hasPendingMemoryPrivacy()) {
+          const error = new Error("Public sharing is paused until the private Bot memory session is identified. Open Bot privacy recovery to retry.");
+          error.code = "BOT_PRIVACY_PENDING";
+          throw error;
+        }
         const shareId = String(url.searchParams.get("shareId") || "").trim();
         const sid = String(url.searchParams.get("sessionId") || "").trim();
         const explicitLang = url.searchParams.get("lang") || "";
         const { lang } = detectAuthPageLanguage(req, explicitLang, config.state.uiLanguage || "auto");
         let exported = null;
         if (shareId) {
-          exported = await shareStore.exportOfflineHtmlByShareId(shareId, { lang });
+          exported = await shareStore.exportOfflineHtmlByShareId(shareId, { lang, authorizeSession: authorizeSharedSession });
         } else if (sid) {
-          const detail = loadSessionForShare(sid);
+          const detail = await loadSessionForShare(sid);
           if (detail) {
             exported = await shareStore.exportOfflineHtmlDirect({ detail, attachmentStore, lang });
           }
@@ -5041,7 +5130,7 @@ export function createUiRouter({
         });
         res.end(buf);
       } catch (err) {
-        sendJson(res, 400, { ok: false, error: err?.message || "Failed to export HTML" }, SECURITY_HEADERS);
+        sendJson(res, err?.code === "BOT_PRIVACY_PENDING" ? 409 : 400, { ok: false, ...(err?.code ? { code: err.code } : {}), error: err?.message || "Failed to export HTML", ...(err?.code === "BOT_PRIVACY_PENDING" ? { recoveryPath: "/api/ui/bots/privacy" } : {}) }, SECURITY_HEADERS);
       }
       return true;
     }
@@ -6299,7 +6388,13 @@ export function createUiRouter({
     const wsAuth = peerContext
       ? { authenticated: true, via: "peer-proxy", session: null, token: "", isBearerLike: false, selectedSubprotocol: "" }
       : resolveUiAuth(req, url, { allowWsSubprotocol: true, allowWsTicket: true });
-    const wsPeerAuth = peerContext || (wsAuth.authenticated ? null : resolveUiPeerAuth(req, url));
+    const wsPeerAuth = peerContext || (wsAuth.authenticated && wsAuth.session?.kind !== "peer" ? null : resolveUiPeerAuth(req, url));
+    const wsPeerId = String(wsPeerAuth?.peerDeviceId || wsPeerAuth?.deviceId || "").trim();
+    const wsPeerRecord = wsPeerAuth?.localRecord || (wsPeerId ? peerStore?.getPeer?.(wsPeerId) : null);
+    if (wsPeerRecord?.contactType === "contact") {
+      try { socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n"); socket.destroy(); } catch {}
+      return true;
+    }
     if (!peerContext && !checkUiOriginForRequest(req, wsAuth)) {
       try {
         socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");

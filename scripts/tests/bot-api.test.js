@@ -23,7 +23,7 @@ test("bot routes validate owner, inject context, forward settings, and deduplica
       getStore: async () => store ||= createBotStore({ dataDir: root, deviceId: "home" }),
       getOwnerId: () => "owner-1",
       sessionCtl: {
-        getPermissionMode: async ({ engine }) => ({ engine, available: true, live, mode: "on-request", options: [{ id: "on-request" }] }),
+        getPermissionMode: async ({ engine }) => ({ engine, available: engine !== "stale", live, mode: "on-request", options: [{ id: "on-request" }] }),
         resolveSessionTarget: (key) => ({ session: key === "codex:known" ? { engine: "codex", sessionId: "known", status: "ready" } : null }),
         getSessionDetail: (key) => ({ session: { id: key } }),
         sendToSession: async (args) => { sent.push(args); return { ok: true, taskId: `task-${sent.length}` }; },
@@ -41,6 +41,12 @@ test("bot routes validate owner, inject context, forward settings, and deduplica
     assert.equal((await call("GET", "/api/ui/bots", null, false)).status, 403);
     const created = await call("POST", "/api/ui/bots", { botId: "one", name: "One", ownerId: "spoof", defaultEngine: "codex", defaultModel: "model-test", defaultEffort: "high", permissions: { engineModes: { codex: "on-request" } } });
     assert.equal(created.payload.bot.ownerId, "owner-1");
+    store.update("one", { permissions: { engineModes: { codex: "on-request", stale: "old-mode" } } });
+    const retained = await call("PATCH", "/api/ui/bots/one", { name: "Renamed", permissions: { engineModes: { codex: "on-request", stale: "old-mode" } } });
+    assert.equal(retained.status, 200);
+    assert.equal(retained.payload.bot.permissions.engineModes.stale, "old-mode");
+    assert.equal((await call("PATCH", "/api/ui/bots/one", { permissions: { engineModes: { codex: "on-request", stale: "changed" } } })).status, 400);
+    assert.equal((await call("PATCH", "/api/ui/bots/one", { permissions: { engineModes: { codex: "on-request" } } })).status, 200);
     assert.equal((await call("PUT", "/api/ui/bots/one/documents", { name: "MEMORY.md", content: "x".repeat(9000) })).payload.content.length, 8000);
     await call("PUT", "/api/ui/bots/one/documents", { name: "SOUL.md", content: "identity" });
     const started = await call("POST", "/api/ui/bots/one/session", { content: "Start", deliveryId: "create1" });
@@ -80,9 +86,51 @@ test("bot HTTP API permits the owner and blocks peer access to private documents
     assert.equal(created.status, 201);
     const denied = await fetch(`${base}/api/ui/bots/private`, { headers: { "x-test-peer": "external" } });
     assert.equal(denied.status, 403);
+    router.sessionCtl.resolveSessionTarget = () => ({ session: { engine: "codex", sessionId: "active" } });
+    const ownerHeaders = { "x-secret-key": "bot-test-secret", "content-type": "application/json" };
+    const bound = await fetch(`${base}/api/ui/bots/private/bind`, { method: "POST", headers: ownerHeaders, body: JSON.stringify({ sessionKey: "codex:active", pointerRevision: 0 }) });
+    assert.equal(bound.status, 200);
+    const roomResponse = await fetch(`${base}/api/ui/rooms`, { method: "POST", headers: ownerHeaders, body: JSON.stringify({ title: "Test room" }) });
+    assert.equal(roomResponse.status, 201);
+    const room = (await roomResponse.json()).room;
+    const memberResponse = await fetch(`${base}/api/ui/rooms/${room.id}/members`, { method: "POST", headers: ownerHeaders, body: JSON.stringify({ botId: "private", engine: "spoof", sessionId: "wrong" }) });
+    assert.equal(memberResponse.status, 201);
+    const member = (await memberResponse.json()).member;
+    assert.equal(member.botId, "private");
+    assert.equal(member.sessionKey, "codex:active");
   } finally {
     if (server) await new Promise((resolve) => server.close(resolve));
     router?.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("UI restart reconciles a pending private memory task before permitting shares", async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "localmcp-bot-recovery-"));
+  const dataDir = path.join(root, "bot-data");
+  const config = createRuntimeConfig({ cwd: root, env: { SECRET_KEY: "bot-recovery-secret", ALLOW_AGENTS: "1", LOCALMCP_INSTANCE_ID: "bot-recovery" } });
+  let bots = createBotStore({ dataDir, deviceId: config.state.deviceId || "local" });
+  let router;
+  let server;
+  try {
+    bots.create({ botId: "one", name: "One" });
+    const pending = bots.beginPrivateMemory("one");
+    bots.attachPrivateTask("one", pending, "task-recovered");
+    bots.close();
+    bots = null;
+    const agentHub = { store: { getTask: (id) => id === "task-recovered" ? { taskId: id, engine: "codex", sessionId: "private-after-restart", status: "completed" } : null, onTaskUpdate: () => () => {} } };
+    router = createUiRouter({ config, auth: createAuthService({ config }), audit: createAuditLogger({ auditDir: config.state.auditDir }), agentHub, homeDir: root, botDataDir: dataDir, dbPath: "", enableRoomScheduleTimer: false });
+    server = http.createServer((req, res) => { void router.handle(req, res, new URL(req.url, "http://localhost")).catch(() => res.writeHead(500).end()); });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/api/ui/bots/privacy`, { headers: { "x-secret-key": "bot-recovery-secret" } });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).publicSharingBlocked, false);
+    const check = createBotStore({ dataDir, deviceId: config.state.deviceId || "local" });
+    try { assert.equal(check.isPrivateSession("codex:private-after-restart"), true); } finally { check.close(); }
+  } finally {
+    if (server) await new Promise((resolve) => server.close(resolve));
+    router?.close();
+    bots?.close();
     rmSync(root, { recursive: true, force: true });
   }
 });

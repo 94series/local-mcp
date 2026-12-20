@@ -1067,7 +1067,7 @@ export function createSessionController({
     }
   }
 
-  async function dispatchFollowUpNow(session, prompt, { model = "", effort = "", mode = "", clientMsgId = "" } = {}) {
+  async function dispatchFollowUpNow(session, prompt, { model = "", effort = "", mode = "", clientMsgId = "", strictNativePermission = false } = {}) {
     const cleanPrompt = String(prompt || "").trim();
     if (!cleanPrompt) throw new Error("请输入内容");
     if (!config.state.allowAgents) {
@@ -1084,6 +1084,7 @@ export function createSessionController({
     const cleanClientMsgId = String(clientMsgId || "").trim().slice(0, 128);
 
     if (session.registeredAgentId) {
+      if (strictNativePermission) throw new Error("Native session permissions cannot be verified for a registered agent.");
       const res = await agentHub.dispatchTask({
         target: session.registeredAgentId,
         prompt: cleanPrompt,
@@ -1128,6 +1129,7 @@ export function createSessionController({
         (session.engine === "antigravity" && !probe?.running && !probe?.foregroundPush && probe?.acpSupported)
     );
     if (isAcpSession) {
+      if (strictNativePermission) throw new Error("Native Codex permission enforcement requires its app-server transport.");
       const res = await agentHub.dispatchTask({
         target: `${session.engine}:${session.sessionId}`,
         engine: session.engine,
@@ -1193,6 +1195,7 @@ export function createSessionController({
       model: cleanModel,
       effort: cleanEffort,
       mode: cleanMode,
+      strictNativePermission,
       asUser: true,
       taskId: task.taskId,
       store: agentHub.store,
@@ -1427,6 +1430,7 @@ export function createSessionController({
     forceQueue = false,
     rawSegment = false,
     noQueueFallback = false,
+    strictNativePermission = false,
     clientMsgId = "",
   }) {
     const cleanPrompt = String(prompt || "").trim();
@@ -1722,6 +1726,7 @@ export function createSessionController({
       model,
       effort,
       mode: resolvedMode,
+      strictNativePermission,
       clientMsgId: cleanClientMsgId,
     });
     return {

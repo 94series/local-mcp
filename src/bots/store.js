@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -92,6 +92,17 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
     bot_id TEXT NOT NULL, proposal_id TEXT NOT NULL, target_hash TEXT NOT NULL,
     merged_at INTEGER NOT NULL, PRIMARY KEY (bot_id, proposal_id)
   );
+  CREATE TABLE IF NOT EXISTS bot_shares (
+    share_id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, token_digest TEXT NOT NULL UNIQUE,
+    scope TEXT NOT NULL, expires_at INTEGER NOT NULL, revoked_at INTEGER, created_at INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS bot_private_sessions (
+    bot_id TEXT NOT NULL, engine TEXT NOT NULL, session_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL, PRIMARY KEY (bot_id, engine, session_id)
+  );
+  CREATE TABLE IF NOT EXISTS bot_private_pending (
+    id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, created_at INTEGER NOT NULL, task_id TEXT NOT NULL DEFAULT ''
+  );
   CREATE UNIQUE INDEX IF NOT EXISTS idx_bot_deliveries_task ON bot_deliveries(task_id) WHERE task_id != '';
   CREATE UNIQUE INDEX IF NOT EXISTS idx_bot_one_running ON bot_deliveries(bot_id) WHERE status = 'running';`);
   if (!db.prepare("PRAGMA table_info(bot_deliveries)").all().some((column) => column.name === "binding_json")) {
@@ -105,6 +116,7 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
       db.exec(`ALTER TABLE bot_runtime ADD COLUMN ${column} INTEGER NOT NULL DEFAULT ${defaultValue}`);
     }
   }
+  if (!db.prepare("PRAGMA table_info(bot_private_pending)").all().some((column) => column.name === "task_id")) db.exec("ALTER TABLE bot_private_pending ADD COLUMN task_id TEXT NOT NULL DEFAULT ''");
   const dir = (id) => path.join(root, validId(id));
   const file = (id, name) => path.join(dir(id), name);
   const get = (id) => {
@@ -137,11 +149,23 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
   function writeDocument(id, name, content) {
     return withWriteLock(() => {
       requireHome(get(id));
-      if (name !== "SOUL.md" && name !== "MEMORY.md") throw new Error("Invalid bot document");
+      if (!["SOUL.md", "MEMORY.md", "AGENTS.md"].includes(name)) throw new Error("Invalid bot document");
       const text = String(content ?? "");
       const changed = atomicWrite(file(id, name), name === "MEMORY.md" ? text.slice(0, BOT_MEMORY_LIMIT) : text);
       if (changed) db.prepare("UPDATE bot_runtime SET context_generation = context_generation + 1 WHERE bot_id = ?").run(id);
       return changed;
+    });
+  }
+  function compareAndSetMemory(id, expected, content, { expectedEngine = "", requireAutoMemory = false } = {}) {
+    return withWriteLock(() => {
+      const bot = get(id);
+      requireHome(bot);
+      if ((expectedEngine && bot.defaultDistillEngine !== expectedEngine) || (requireAutoMemory && !bot.guardrails?.autoMemoryEnabled)) return false;
+      if (typeof expected !== "string" || typeof content !== "string") throw new Error("Invalid memory content");
+      if ((readOptional(file(id, "MEMORY.md")) || "") !== expected) return false;
+      const changed = atomicWrite(file(id, "MEMORY.md"), content.slice(0, BOT_MEMORY_LIMIT));
+      if (changed) db.prepare("UPDATE bot_runtime SET context_generation = context_generation + 1 WHERE bot_id = ?").run(id);
+      return true;
     });
   }
   function update(id, changes) {
@@ -175,6 +199,62 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
       return db.prepare("UPDATE bot_runtime SET last_interaction = ? WHERE bot_id = ?").run(now(), id).changes === 1;
     });
   }
+  function recordMemoryStatus(id, status, { privacyPending } = {}) {
+    if (!["running", "completed", "failed", "unavailable", "memory_changed", "settings_changed"].includes(status)) throw new Error("Invalid memory status");
+    return withWriteLock(() => {
+      requireHome(get(id));
+      const current = runtime(id);
+      if (!current) throw new Error("Bot runtime not found");
+      const previous = current.state.memoryDistill || {};
+      const state = { ...current.state, memoryDistill: { ...previous, status, updatedAt: now(), ...(privacyPending === undefined ? {} : { privacyPending: Boolean(privacyPending) }) } };
+      db.prepare("UPDATE bot_runtime SET state_json = ? WHERE bot_id = ?").run(JSON.stringify(state), id);
+      return state.memoryDistill;
+    });
+  }
+  function beginPrivateMemory(id) {
+    return withWriteLock(() => {
+      requireHome(get(id));
+      const pendingId = randomUUID();
+      db.prepare("INSERT INTO bot_private_pending (id, bot_id, created_at) VALUES (?, ?, ?)").run(pendingId, id, now());
+      const current = runtime(id);
+      const state = { ...current.state, memoryDistill: { ...(current.state.memoryDistill || {}), privacyPending: true } };
+      db.prepare("UPDATE bot_runtime SET state_json = ? WHERE bot_id = ?").run(JSON.stringify(state), id);
+      return pendingId;
+    });
+  }
+  function recordPrivateSession(id, engine, sessionId, pendingId = "") {
+    return withWriteLock(() => {
+      requireHome(get(id));
+      if (typeof engine !== "string" || !engine.trim() || typeof sessionId !== "string" || !sessionId.trim()) throw new Error("Invalid private session");
+      db.prepare("INSERT OR IGNORE INTO bot_private_sessions (bot_id, engine, session_id, created_at) VALUES (?, ?, ?, ?)").run(id, engine, sessionId, now());
+      if (pendingId) db.prepare("DELETE FROM bot_private_pending WHERE id = ? AND bot_id = ?").run(pendingId, id);
+      const current = runtime(id);
+      const privacyPending = Boolean(db.prepare("SELECT 1 FROM bot_private_pending WHERE bot_id = ? LIMIT 1").get(id));
+      const state = { ...current.state, memoryDistill: { ...(current.state.memoryDistill || {}), privacyPending } };
+      db.prepare("UPDATE bot_runtime SET state_json = ? WHERE bot_id = ?").run(JSON.stringify(state), id);
+    });
+  }
+  function attachPrivateTask(id, pendingId, taskId) {
+    return withWriteLock(() => {
+      requireHome(get(id));
+      if (!taskId) throw new Error("Private task id is required");
+      const result = db.prepare("UPDATE bot_private_pending SET task_id = ? WHERE id = ? AND bot_id = ? AND task_id = ''").run(String(taskId), pendingId, id);
+      if (result.changes === 1) return true;
+      return db.prepare("SELECT 1 FROM bot_private_pending WHERE id = ? AND bot_id = ? AND task_id = ?").get(pendingId, id, String(taskId)) !== undefined;
+    });
+  }
+  function resolvePrivateTask(task) {
+    if (!task?.taskId || task.engine !== "codex") return false;
+    let rows = db.prepare("SELECT id, bot_id FROM bot_private_pending WHERE task_id = ?").all(String(task.taskId));
+    const match = String(task.fromAgent || "").match(/^bot-memory:([a-f0-9-]{36})$/i);
+    if (!rows.length && match) {
+      rows = db.prepare("SELECT id, bot_id FROM bot_private_pending WHERE id = ? AND task_id = ''").all(match[1]);
+      for (const row of rows) attachPrivateTask(row.bot_id, row.id, String(task.taskId));
+    }
+    if (!task.sessionId) return false;
+    for (const row of rows) recordPrivateSession(row.bot_id, "codex", String(task.sessionId), row.id);
+    return rows.length > 0;
+  }
   function beginDelivery(id, { deliveryId, contentHash, binding = {} }) {
     return withWriteLock(() => {
       requireHome(get(id));
@@ -207,11 +287,11 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
     const row = db.prepare("SELECT * FROM bot_deliveries WHERE task_id = ?").get(String(task.taskId));
     if (!row) return null;
     const meta = JSON.parse(row.binding_json);
-    if (meta.intent !== "create" || task.engine !== meta.engine) return null;
+    if (!["create", "handoff"].includes(meta.intent) || task.engine !== meta.engine) return null;
     const bot = get(row.bot_id);
     requireHome(bot);
     const current = runtime(row.bot_id);
-    if (!current || current.sessionId || current.pointerRevision !== row.pointer_revision) return null;
+    if (!current || current.pointerRevision !== row.pointer_revision || (meta.intent === "create" && current.sessionId) || (meta.intent === "handoff" && !current.sessionId)) return null;
     const next = switchPointer(row.bot_id, { deviceId: bot.homeDeviceId, engine: task.engine, sessionId: task.sessionId }, row.pointer_revision);
     markContextInjected(row.bot_id, next.pointerRevision, meta.contextGeneration);
     return next;
@@ -302,8 +382,40 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
       return next;
     });
   }
+  function createShare(id, { expiresAt, scope = "message" } = {}) {
+    return withWriteLock(() => {
+      requireHome(get(id));
+      const current = now();
+      if (scope !== "message" || !Number.isSafeInteger(expiresAt) || expiresAt <= current || expiresAt > current + 30 * 86400000) throw new Error("Invalid share scope or expiry");
+      const shareId = randomUUID();
+      const token = randomBytes(32).toString("base64url");
+      db.prepare("INSERT INTO bot_shares (share_id, bot_id, token_digest, scope, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+        .run(shareId, id, fingerprint(token), scope, expiresAt, current);
+      return { shareId, botId: id, scope, expiresAt, token };
+    });
+  }
+  function verifyShare(shareId, token) {
+    if (typeof shareId !== "string" || !/^[a-f0-9-]{36}$/i.test(shareId) || typeof token !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(token)) return null;
+    const row = db.prepare("SELECT share_id, bot_id, scope, expires_at FROM bot_shares WHERE share_id = ? AND token_digest = ? AND revoked_at IS NULL AND expires_at > ?")
+      .get(shareId, fingerprint(token), now());
+    if (!row) return null;
+    const bot = get(row.bot_id);
+    if (!bot?.enabled || bot.homeDeviceId !== deviceId) return null;
+    return { shareId: row.share_id, botId: row.bot_id, scope: row.scope, expiresAt: row.expires_at };
+  }
+  function listShares(id) {
+    requireHome(get(id));
+    return db.prepare("SELECT share_id, scope, expires_at, revoked_at, created_at FROM bot_shares WHERE bot_id = ? ORDER BY created_at DESC, share_id").all(id)
+      .map((row) => ({ shareId: row.share_id, scope: row.scope, expiresAt: row.expires_at, revokedAt: row.revoked_at, createdAt: row.created_at }));
+  }
+  function revokeShare(id, shareId) {
+    return withWriteLock(() => {
+      requireHome(get(id));
+      return db.prepare("UPDATE bot_shares SET revoked_at = ? WHERE bot_id = ? AND share_id = ? AND revoked_at IS NULL").run(now(), id, shareId).changes === 1;
+    });
+  }
   // Transport callers must authenticate that snapshots and proposals come from an owned device.
-  function cacheSnapshot({ bot, soul = "", memory = "" }) {
+  function cacheSnapshot({ bot, soul = "", memory = "", agents = "" }) {
     const id = validId(bot?.botId);
     if (!bot.homeDeviceId || bot.homeDeviceId === deviceId) throw new Error("Only a remote home snapshot can be cached");
     const current = get(id);
@@ -315,6 +427,7 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
     atomicWrite(file(id, "bot.json"), `${JSON.stringify(sanitized, null, 2)}\n`);
     atomicWrite(file(id, "SOUL.md"), String(soul));
     atomicWrite(file(id, "MEMORY.md"), String(memory).slice(0, BOT_MEMORY_LIMIT));
+    atomicWrite(file(id, "AGENTS.md"), String(agents));
   }
   function queueMemoryProposal(id, memory) {
     const bot = get(id);
@@ -358,10 +471,20 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
     } catch (error) { db.exec("ROLLBACK"); throw error; }
   }
   return {
-    create, get, update, writeDocument, migrateHomeDevice, cacheSnapshot, queueMemoryProposal, listMemoryProposals, mergeMemoryProposal, runtime, switchPointer, markContextInjected, recordInteraction, beginDelivery, bindCreatedTask, completeDeliveryByTask, enqueueDelivery, getDelivery, claimDelivery, reserveNextDelivery, attachDeliveryTask, completeDelivery, failUnsentDelivery,
+    create, get, update, writeDocument, compareAndSetMemory, migrateHomeDevice, createShare, verifyShare, listShares, revokeShare, cacheSnapshot, queueMemoryProposal, listMemoryProposals, mergeMemoryProposal, runtime, switchPointer, markContextInjected, recordInteraction, recordMemoryStatus, beginPrivateMemory, recordPrivateSession, attachPrivateTask, resolvePrivateTask, beginDelivery, bindCreatedTask, completeDeliveryByTask, enqueueDelivery, getDelivery, claimDelivery, reserveNextDelivery, attachDeliveryTask, completeDelivery, failUnsentDelivery,
+    listPendingPrivateTasks() { return db.prepare("SELECT id, bot_id, task_id, created_at FROM bot_private_pending ORDER BY created_at, id").all(); },
+    hasPendingMemoryPrivacy() { return Boolean(db.prepare("SELECT 1 FROM bot_private_pending LIMIT 1").get()); },
+    isPrivateSession(key) {
+      const separator = String(key || "").indexOf(":");
+      if (separator < 1) return false;
+      const engine = key.slice(0, separator);
+      const sessionId = key.slice(separator + 1);
+      return Boolean(db.prepare("SELECT 1 FROM bot_private_sessions WHERE engine = ? AND session_id = ? LIMIT 1").get(engine, sessionId) || db.prepare("SELECT 1 FROM bot_switches WHERE engine = ? AND session_id = ? LIMIT 1").get(engine, sessionId) ||
+        db.prepare("SELECT 1 FROM bot_runtime WHERE engine = ? AND session_id = ? LIMIT 1").get(engine, sessionId));
+    },
     listOpenDeliveries(id) { validId(id); return db.prepare("SELECT * FROM bot_deliveries WHERE bot_id = ? AND status IN ('queued', 'running') ORDER BY created_at, rowid").all(id); },
     readDocument(id, name) {
-      if (name !== "SOUL.md" && name !== "MEMORY.md") throw new Error("Invalid bot document");
+      if (!["SOUL.md", "MEMORY.md", "AGENTS.md"].includes(name)) throw new Error("Invalid bot document");
       if (!get(id)) throw new Error("Bot not found");
       const content = readOptional(file(id, name)) || "";
       return name === "MEMORY.md" ? content.slice(0, BOT_MEMORY_LIMIT) : content;

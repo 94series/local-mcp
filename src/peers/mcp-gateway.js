@@ -175,7 +175,7 @@ function classifyExternalContactToolCall(toolName, safeArgs) {
 
   if (name === "agent_notify") {
     const action = typeof safeArgs.action === "string" ? safeArgs.action.trim().toLowerCase() : "";
-    if (action === "send" || action === "room_read" || action === "room_post") {
+    if (action === "room_read" || action === "room_post") {
       delete safeArgs.cwd;
       delete safeArgs.workspace;
       return { allowed: true, reason: "" };
@@ -184,12 +184,6 @@ function classifyExternalContactToolCall(toolName, safeArgs) {
       allowed: false,
       reason: `agent_notify action '${action || "unknown"}' is blocked for external contacts.`,
     };
-  }
-
-  if (name === "agent_dispatch") {
-    delete safeArgs.cwd;
-    delete safeArgs.workspace;
-    return { allowed: true, reason: "" };
   }
 
   return { allowed: false, reason: "" };
@@ -1864,6 +1858,14 @@ export function createPeerMcpGateway({
     delete safeArgs.device;
 
     let effectiveAuthContext = resolved.authContext;
+    if (resolved.localRecord?.contactType === "contact") {
+      const contactCheck = classifyExternalContactToolCall(toolName, safeArgs);
+      if (!contactCheck.allowed || config?.state?.readOnly) {
+        return buildStructuredErrorResult("PEER_PERMISSION_DENIED", contactCheck.reason || "This operation is unavailable to external contacts.", { permission: "readonly", tool: toolName });
+      }
+      effectiveAuthContext = { ...resolved.authContext, peerDeviceId: resolved.peerDeviceId, contactType: "contact", externalRoomPost: true };
+      return boundRegistry.callTool({ params: { name: toolName, arguments: safeArgs } }, effectiveAuthContext);
+    }
     if (resolved.permission === "readonly") {
       const check = classifyToolPermission(toolName, safeArgs);
       const extAllowed =
@@ -1888,12 +1890,10 @@ export function createPeerMcpGateway({
         });
       }
       if (extAllowed?.allowed) {
-        effectiveAuthContext = {
-          ...resolved.authContext,
-          permission: "readwrite",
-          scope: "local.control",
-          contactType: "contact",
-        };
+        const isRoomPost = toolName === "agent_notify" && String(safeArgs.action || "").trim().toLowerCase() === "room_post";
+        effectiveAuthContext = isRoomPost
+          ? { ...resolved.authContext, peerDeviceId: resolved.peerDeviceId, contactType: "contact", externalRoomPost: true }
+          : { ...resolved.authContext, permission: "readwrite", scope: "local.control", contactType: "contact" };
       }
     }
 

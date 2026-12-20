@@ -1498,6 +1498,56 @@ test("spawnAsyncCli and zcode app-server stream redacted logs to ~/.local-mcp/lo
   });
 });
 
+test("strict Codex resume forwards approval policy and rejects an unconfirmed resume", async (t) => {
+  const { spawn } = await import("node:child_process");
+  const { readFileSync } = await import("node:fs");
+  const dir = await makeTempDir(t);
+  const codexHome = path.join(dir, ".codex");
+  await mkdir(codexHome, { recursive: true });
+  await writeFile(path.join(codexHome, "auth.json"), JSON.stringify({ OPENAI_API_KEY: "sk-test" }));
+  const script = path.join(dir, "strict-server.mjs");
+  const trace = path.join(dir, "trace.json");
+  await writeFile(script, [
+    'import { writeFileSync } from "node:fs";',
+    'import readline from "node:readline";',
+    `const trace = ${JSON.stringify(trace)};`,
+    "const records = [];",
+    "readline.createInterface({ input: process.stdin }).on('line', (line) => {",
+    "  const msg = JSON.parse(line); if (!msg.method) return; records.push(msg); writeFileSync(trace, JSON.stringify(records));",
+    "  if (msg.method === 'initialize') process.stdout.write(JSON.stringify({ id: msg.id, result: { userAgent: 'mock' } }) + '\\n');",
+    "  else if (msg.method === 'thread/resume') process.stdout.write(JSON.stringify(process.env.REJECT_RESUME === '1' ? { id: msg.id, error: { code: -32602, message: 'rejected policy' } } : { id: msg.id, result: {} }) + '\\n');",
+    "  else if (msg.method === 'turn/start') { process.stdout.write(JSON.stringify({ id: msg.id, result: { turn: { id: 'turn1' } } }) + '\\n'); setTimeout(() => process.stdout.write(JSON.stringify({ method: 'turn/completed', params: { threadId: msg.params.threadId, turn: { id: 'turn1', status: 'completed' } } }) + '\\n'), 20); }",
+    "});",
+  ].join("\n"));
+  const makeProvider = (rejectResume) => createCodexAdapter({
+    findBin: () => script, homeDir: dir, appServer: true,
+    env: { CODEX_HOME: codexHome, OPENAI_API_KEY: "sk-test", REJECT_RESUME: rejectResume ? "1" : "0" },
+    spawnAppServer: ({ cwd, env }) => spawn(process.execPath, [script], { cwd, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true }),
+  });
+  const provider = makeProvider(false);
+  try {
+    const result = await provider.pushMessage({ targetId: "session1", message: "test", cwd: dir, mode: "untrusted", strictNativePermission: true });
+    assert.equal(result.transport, "codex_app_server");
+    const requests = JSON.parse(readFileSync(trace, "utf8"));
+    assert.equal(requests.find((item) => item.method === "thread/resume").params.approvalPolicy, "untrusted");
+    assert.equal(requests.find((item) => item.method === "turn/start").params.approvalPolicy, "untrusted");
+    await assert.rejects(provider.pushMessage({ targetId: "session1", message: "test", cwd: dir, mode: "bad-mode", strictNativePermission: true }));
+  } finally { await provider.close(); }
+  const rejecting = makeProvider(true);
+  try {
+    await assert.rejects(rejecting.pushMessage({ targetId: "session1", message: "test", cwd: dir, mode: "never", strictNativePermission: true }), /rejected policy/);
+    assert.equal(JSON.parse(readFileSync(trace, "utf8")).some((item) => item.method === "turn/start"), false);
+  } finally { await rejecting.close(); }
+});
+
+test("Codex RPC-only dispatch refuses unavailable credentials before any desktop fallback", async (t) => {
+  const dir = await makeTempDir(t);
+  const provider = createCodexAdapter({ findBin: () => "", homeDir: dir, env: {} });
+  try {
+    await assert.rejects(provider.dispatch({ prompt: "test", profile: "rpc", headless: true, mode: "untrusted", sandbox: "read-only" }), /native RPC is required/);
+  } finally { await provider.close(); }
+});
+
 test("Codex app-server persistent bidirectional RPC streams deltas, bridges approvals, steers mid-turn, and closes cleanly", async (t) => {
   const { spawn } = await import("node:child_process");
   const { readFileSync } = await import("node:fs");

@@ -265,6 +265,7 @@ export function createRoomService({
   scheduleTickMs = 15_000,
   remoteTaskPollMs = 2000,
   remoteTaskMaxPollFailures = 60,
+  getBotStore = null,
 } = {}) {
   let activeDb = uiDb?.rooms ? uiDb : null;
   let ownsDb = false;
@@ -674,9 +675,10 @@ export function createRoomService({
     return ok;
   }
 
-  function bindExistingSessionMember(roomId, input = {}) {
+  function bindExistingSessionMember(roomId, input = {}, { validatedBot = null } = {}) {
     const room = repo.getRoom(roomId);
     if (!room) throw new Error(`Room not found: ${roomId}`);
+    if (input.botId && !validatedBot) throw new Error("Bot membership requires validated Bot identity.");
     const self = getSelfDeviceInfo();
     let engine = String(input.engine || "").trim();
     let sessionId = String(input.sessionId || "").trim();
@@ -716,6 +718,7 @@ export function createRoomService({
 
     const member = repo.addMember({
       roomId: room.id,
+      botId: validatedBot?.botId || "",
       alias: defaultAlias,
       displayName: String(input.displayName || defaultAlias).trim(),
       kind: "bound_session",
@@ -741,6 +744,22 @@ export function createRoomService({
     }
     emit({ type: "room_updated", roomId: room.id, action: "member_added", memberId: member.id });
     return member;
+  }
+
+  async function bindBotMember(roomId, input = {}) {
+    if (typeof getBotStore !== "function") throw new Error("Bot service is unavailable.");
+    const botId = String(input.botId || "").trim();
+    const store = await getBotStore();
+    const bot = botId && store.get(botId);
+    const runtime = bot && store.runtime(botId);
+    if (!bot?.enabled || !runtime?.deviceId || !runtime.engine || !runtime.sessionId) throw new Error("An enabled Bot with an active session is required.");
+    if (bot.homeDeviceId !== getSelfDeviceInfo().deviceId || runtime.deviceId !== bot.homeDeviceId) throw new Error("Remote Bot membership is not available yet.");
+    if (repo.listMembers(roomId).some((member) => member.botId === botId)) throw new Error("Bot is already a member of this room.");
+    return bindExistingSessionMember(roomId, {
+      botId, alias: input.alias || bot.name, displayName: input.displayName || bot.name,
+      deviceId: runtime.deviceId, engine: runtime.engine, sessionId: runtime.sessionId,
+      model: bot.defaultModel || "", role: input.role, setAsMaster: input.setAsMaster,
+    }, { validatedBot: bot });
   }
 
   function addHumanMember(roomId, input = {}, { actorMemberId = "" } = {}) {
@@ -878,6 +897,7 @@ export function createRoomService({
     const actor = resolveActorMember(room.id, actorMemberId || patch.actorMemberId || "");
     const cleanPatch = { ...patch };
     delete cleanPatch.actorMemberId;
+    if (Object.hasOwn(cleanPatch, "botId") && cleanPatch.botId !== member.botId) throw new Error("Bot identity cannot be changed through member settings.");
 
     if (isHumanMember(member)) {
       if (cleanPatch.setAsMaster || cleanPatch.setMaster || cleanPatch.role === "master") {
@@ -1038,6 +1058,7 @@ export function createRoomService({
     title = "",
     effort = "",
   }) {
+    if (member.botId) throw new Error("Bot group delivery is unavailable until its permissions and delivery recovery are connected.");
     const self = getSelfDeviceInfo();
     const isRemote = Boolean(member.deviceId && member.deviceId !== self.deviceId && peerGateway);
     const effectiveCwd = isRemote
@@ -1136,6 +1157,9 @@ export function createRoomService({
   }) {
     if (isHumanMember(member)) {
       return { ok: false, error: "Cannot dispatch agent task to human member.", member };
+    }
+    if (member.botId) {
+      return { ok: false, error: "Bot group delivery is unavailable until its permissions and delivery recovery are connected.", member };
     }
     const master = getMasterMember(room.id);
     const tpl = member.templateId ? repo.getTemplate(member.templateId) : null;
@@ -1832,6 +1856,17 @@ export function createRoomService({
     }
 
     return null;
+  }
+
+  function resolveExternalRoomMember(roomId, peerDeviceId, alias = "") {
+    const peerId = String(peerDeviceId || "").trim();
+    if (!peerId || !repo.getRoom(roomId)) throw new Error("Room membership required.");
+    const candidates = repo.listMembers(roomId).filter((m) => m.memberOrigin === "external_contact" && m.deviceId === peerId);
+    const cleanAlias = String(alias || "").trim().replace(/^@+/, "").toLowerCase();
+    const matching = cleanAlias ? candidates.filter((m) => m.alias.toLowerCase() === cleanAlias || m.sessionKey.toLowerCase() === cleanAlias) : [];
+    if (matching.length === 1) return matching[0];
+    if (!cleanAlias && candidates.length === 1) return candidates[0];
+    throw new Error("Room membership required.");
   }
 
   async function postAgentMessage(
@@ -3220,6 +3255,7 @@ export function createRoomService({
     saveOwnerProfile,
     addHumanMember,
     bindExistingSessionMember,
+    bindBotMember,
     addMemberFromTemplate,
     updateMember,
     removeMember,
@@ -3227,6 +3263,7 @@ export function createRoomService({
     clearRoomMessages,
     postHumanMessage,
     postAgentMessage,
+    resolveExternalRoomMember,
     killRoom,
     readRoomContext,
     listTriggers,
