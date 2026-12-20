@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, realpathSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -12,7 +12,15 @@ test("ZCode session usage sums completed requests and refreshes without session 
   const dir = path.join(home, ".zcode", "cli", "db");
   mkdirSync(dir, { recursive: true });
   const db = new DatabaseSync(path.join(dir, "db.sqlite"));
-  t.after(() => { db.close(); rmSync(home, { recursive: true, force: true }); });
+  t.after(() => {
+    db.close();
+    const root = realpathSync(os.tmpdir());
+    const target = realpathSync(home);
+    if (path.dirname(target) !== root || !path.basename(target).startsWith("zcode-usage-")) {
+      throw new Error("Refusing to remove a path outside the test fixture root");
+    }
+    rmSync(target, { recursive: true, force: true });
+  });
   db.exec(`
     CREATE TABLE session (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT, title TEXT, time_created INTEGER, time_updated INTEGER, time_deleted INTEGER, time_archived INTEGER, last_outcome TEXT);
     CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, sequence INTEGER, data TEXT);
