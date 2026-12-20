@@ -28,6 +28,93 @@ import { buildAcpHandoffPromptBlocks, readHandoffSnapshot, supportsProtocolConte
 import { createSessionController } from "../../src/ui/sessions.js";
 import { openUiDb } from "../../src/ui/ui-db.js";
 
+test("readonly group messages allow humans while rejecting agent routing before side effects", async (t) => {
+  const events = [];
+  let attachmentReads = 0;
+  let resolveAttachmentImpl = async () => [];
+  let dispatchCalls = 0;
+  const config = { state: { allowAgents: false, deviceId: "readonly-test-device", serverName: "Test" } };
+  const service = createRoomService({
+    config,
+    agentHub: { dispatchTask: async () => { dispatchCalls += 1; throw new Error("unexpected dispatch"); } },
+    attachmentStore: { resolveAttachments: async () => { attachmentReads += 1; return resolveAttachmentImpl(); } },
+    onEvent: (event) => events.push(event),
+    enableScheduleTimer: false,
+  });
+  t.after(() => service.close());
+
+  const room = service.createRoom({ title: "Human and Agent" }).room;
+  service.addHumanMember(room.id, { alias: "alice", displayName: "Alice" });
+  service.bindExistingSessionMember(room.id, { alias: "bot", engine: "codex", sessionId: "readonly-bot", role: "master" });
+  const humanPost = await service.postHumanMessage(room.id, { content: "@alice hello" });
+  assert.equal(humanPost.message.content, "@alice hello");
+  assert.deepEqual(humanPost.dispatches, []);
+  assert.equal(service.repo.listMessages(room.id).length, 1);
+
+  const humansOnly = service.createRoom({ title: "Humans only" }).room;
+  const noAgentPost = await service.postHumanMessage(humansOnly.id, { content: "ordinary human conversation" });
+  assert.equal(noAgentPost.message.content, "ordinary human conversation");
+  assert.deepEqual(noAgentPost.dispatches, []);
+
+  const assertRejectedWithoutSideEffects = async (content) => {
+    const messages = service.repo.listMessages(room.id);
+    const chains = service.repo.listActiveChains(room.id);
+    const storedRoom = service.repo.getRoom(room.id);
+    const triggers = service.repo.listTriggers(room.id);
+    const beforeAttachmentReads = attachmentReads;
+    events.length = 0;
+    await assert.rejects(service.postHumanMessage(room.id, { content, attachments: [{ id: "ignored" }] }), /ALLOW_AGENTS/);
+    assert.deepEqual(service.repo.listMessages(room.id), messages);
+    assert.deepEqual(service.repo.listActiveChains(room.id), chains);
+    assert.deepEqual(service.repo.getRoom(room.id), storedRoom);
+    assert.deepEqual(service.repo.listTriggers(room.id), triggers);
+    assert.equal(attachmentReads, beforeAttachmentReads);
+    assert.deepEqual(events, []);
+    assert.equal(dispatchCalls, 0);
+  };
+  await assertRejectedWithoutSideEffects("@bot review");
+  await assertRejectedWithoutSideEffects("@alice @bot review");
+  await assertRejectedWithoutSideEffects("@all review");
+  await assertRejectedWithoutSideEffects("unmentioned default master");
+
+  service.createTrigger(room.id, { name: "keyword", triggerType: "keyword_regex_slash", config: { keywords: ["urgent"] }, action: { targetAlias: "bot" } });
+  await assertRejectedWithoutSideEffects("@alice urgent");
+  service.createTrigger(room.id, { name: "fallback", triggerType: "mention_or_master", config: { fallbackToMaster: true }, action: {} });
+  await assertRejectedWithoutSideEffects("@alice hello again");
+
+  const raceRoom = service.createRoom({ title: "Permission race" }).room;
+  service.addHumanMember(raceRoom.id, { alias: "alice", displayName: "Alice" });
+  service.bindExistingSessionMember(raceRoom.id, { alias: "bot", engine: "codex", sessionId: "race-bot", role: "master" });
+  let unblock;
+  resolveAttachmentImpl = () => new Promise((resolve) => { unblock = resolve; });
+  config.state.allowAgents = true;
+  const beforeRaceMessages = service.repo.listMessages(raceRoom.id);
+  const beforeRaceChains = service.repo.listActiveChains(raceRoom.id);
+  events.length = 0;
+  const pending = service.postHumanMessage(raceRoom.id, { content: "@bot review", attachments: [{ id: "race" }] });
+  assert.equal(typeof unblock, "function");
+  config.state.allowAgents = false;
+  unblock([]);
+  await assert.rejects(pending, /ALLOW_AGENTS/);
+  assert.deepEqual(service.repo.listMessages(raceRoom.id), beforeRaceMessages);
+  assert.deepEqual(service.repo.listActiveChains(raceRoom.id), beforeRaceChains);
+  assert.deepEqual(events, []);
+  assert.equal(dispatchCalls, 0);
+
+  // A trigger enabled while attachments resolve must also be evaluated before writing.
+  const pendingHuman = service.postHumanMessage(raceRoom.id, { content: "@alice hello", attachments: [{ id: "race" }] });
+  service.createTrigger(raceRoom.id, { name: "late fallback", triggerType: "mention_or_master", config: { fallbackToMaster: true }, action: {} });
+  const beforeTrigger = service.repo.listTriggers(raceRoom.id);
+  events.length = 0;
+  unblock([]);
+  await assert.rejects(pendingHuman, /ALLOW_AGENTS/);
+  assert.deepEqual(service.repo.listMessages(raceRoom.id), beforeRaceMessages);
+  assert.deepEqual(service.repo.listActiveChains(raceRoom.id), beforeRaceChains);
+  assert.deepEqual(service.repo.listTriggers(raceRoom.id), beforeTrigger);
+  assert.deepEqual(events, []);
+  assert.equal(dispatchCalls, 0);
+});
+
 function createMockAgentProvider(engineName, onDispatch) {
   let seq = 0;
   return {

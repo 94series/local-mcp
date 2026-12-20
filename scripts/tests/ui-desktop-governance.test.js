@@ -87,6 +87,7 @@ test("permission presets preserve manual roots and revoke agent dispatch for exi
   const router = createUiRouter({ config, auth, audit, agentHub: hub, homeDir: dataDir, dbPath: path.join(dataDir, "rooms.sqlite"), enableRoomScheduleTimer: false });
   t.after(() => router.close());
   const roomId = router.roomService.createRoom({ title: "Readonly room", cwd: project }).room.id;
+  router.roomService.bindExistingSessionMember(roomId, { alias: "agent", engine: "codex", sessionId: "readonly-agent-session", role: "master" });
   const reload = async () => { manager.writeSessionEnvFile(24800, "preset-test-secret"); config.reload({ force: true }); return true; };
   manager.notifyActiveBackendReload = reload;
   assert.equal(config.state.allowAgents, true);

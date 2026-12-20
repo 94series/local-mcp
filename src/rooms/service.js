@@ -1514,7 +1514,6 @@ export function createRoomService({
       goalMode = false,
     } = {}
   ) {
-    requireAgentDispatchEnabled();
     const room = repo.getRoom(roomId);
     if (!room) throw new Error(`Room not found: ${roomId}`);
     const cleanClientMsgId = String(clientMsgId || "").trim().slice(0, 128);
@@ -1533,26 +1532,10 @@ export function createRoomService({
       }
     }
     const text = String(content || "").trim();
-    const resolvedAttachments =
-      Array.isArray(attachments) && attachments.length > 0 && typeof attachmentStore?.resolveAttachments === "function"
-        ? await attachmentStore.resolveAttachments(attachments)
-        : [];
-    const storedAttachments = resolvedAttachments.map(normalizeStoredRoomAttachment).filter(Boolean);
-    if (!text && storedAttachments.length === 0) {
+    if (!text && (!Array.isArray(attachments) || attachments.length === 0)) {
       throw new Error("Message content is required.");
     }
 
-    const members = ensureRoomOwnerMember(room.id);
-    const aiMembers = members.filter((m) => !isHumanMember(m));
-    const actor = resolveActorMember(room.id, actorMemberId);
-    const ownerProfile = repo.getOwnerProfile();
-    const resolvedSenderName =
-      String(senderAlias || senderName || "").trim() ||
-      actor?.nickname ||
-      actor?.displayName ||
-      ownerProfile.displayName ||
-      "User";
-    const master = getMasterMember(room.id);
     const parsedSlash = parseSlashPresetCommand(text);
     const normalizedPresets = [];
     const seenPreset = new Set();
@@ -1567,8 +1550,109 @@ export function createRoomService({
     const normalizedSkills = normalizeRoomStringList(skills, { maxItems: 8 });
     const normalizedCapabilities = normalizeRoomStringList(capabilities, { maxItems: 6, lowerCase: true });
     const bodyText = parsedSlash.matched ? parsedSlash.remainingPrompt || "" : text;
-    const parsedMentions = parseMessageMentions(bodyText || text, members);
+    const planTargets = () => {
+      const liveRoom = repo.getRoom(room.id);
+      if (!liveRoom) throw new Error(`Room not found: ${room.id}`);
+      // The preflight itself must never create a member or update a room.
+      const members = repo.listMembers(room.id);
+      const aiMembers = members.filter((m) => !isHumanMember(m));
+      const master = getMasterMember(room.id);
+      const parsedMentions = parseMessageMentions(bodyText || text, members);
 
+      const targetsToWake = [];
+      const seenIds = new Set();
+      const addTarget = (member, reason, promptOverride = "", presetOverride = "") => {
+        if (!member || isHumanMember(member) || seenIds.has(member.id)) return;
+        seenIds.add(member.id);
+        targetsToWake.push({
+          member,
+          reason,
+          prompt: promptOverride !== "" ? promptOverride : bodyText,
+          preset: presetOverride || activePreset,
+        });
+      };
+
+      // 1. Zero-Token local keyword / regex / slash declarative triggers
+      const roomTriggers = repo.listTriggers(room.id);
+      const firedTriggerIds = [];
+      for (const trg of roomTriggers) {
+        if (!trg.enabled) continue;
+        if (trg.triggerType === "keyword_regex_slash" && text) {
+          const hit = matchKeywordRegexSlash(trg, text);
+          if (hit.matched) {
+            firedTriggerIds.push(trg.id);
+            const targetAlias = String(trg.action?.targetAlias || "").trim();
+            const trgTarget = targetAlias
+              ? aiMembers.find((m) => m.alias.toLowerCase() === targetAlias.toLowerCase()) || master
+              : master;
+            const trgPreset = normalizeWorkflowPresetId(trg.action?.preset || activePreset);
+            const promptTpl = String(trg.action?.promptTemplate || "").trim();
+            const finalPrompt = promptTpl
+              ? promptTpl.replace(/\{\{\s*message\s*\}\}/gi, hit.remainingText || text)
+              : hit.remainingText || text;
+            addTarget(trgTarget, `trigger:${trg.name}`, finalPrompt, trgPreset);
+          }
+        } else if (trg.triggerType === "mention_or_master") {
+          const hit = matchMentionOrMasterTrigger(trg, {
+            text: bodyText,
+            members: aiMembers,
+            masterMember: master,
+            senderKind: "human",
+          });
+          if (hit.matched) {
+            firedTriggerIds.push(trg.id);
+            for (const tm of hit.targets) {
+              addTarget(tm, `trigger:${trg.name}`);
+            }
+          }
+        }
+      }
+
+      // 2. Explicit @mentions routing (never dispatch AI tasks to human members)
+      if (parsedMentions.mentionAll) {
+        for (const m of aiMembers) addTarget(m, "mention_all");
+      } else {
+        for (const m of parsedMentions.matchedMembers) addTarget(m, "mention");
+        if (parsedMentions.mentionMaster && master) addTarget(master, "mention_master");
+      }
+
+      // 3. Locked Master default routing when human sends unmentioned message (skip if human only @mentioned another human)
+      const mentionedOnlyHumans =
+        parsedMentions.matchedMembers.length > 0 &&
+        parsedMentions.matchedMembers.every((m) => isHumanMember(m)) &&
+        !parsedMentions.mentionMaster &&
+        !parsedMentions.mentionAll;
+      if (targetsToWake.length === 0 && !mentionedOnlyHumans && liveRoom.mode === "locked_master" && master) {
+        addTarget(master, "locked_master_default");
+      }
+
+      return { parsedMentions, targetsToWake, firedTriggerIds };
+    };
+    let { parsedMentions, targetsToWake, firedTriggerIds } = planTargets();
+
+    // Do not persist a chain, message or trigger firing for a forbidden dispatch.
+    if (targetsToWake.length > 0) requireAgentDispatchEnabled();
+
+    const resolvedAttachments =
+      Array.isArray(attachments) && attachments.length > 0 && typeof attachmentStore?.resolveAttachments === "function"
+        ? await attachmentStore.resolveAttachments(attachments)
+        : [];
+    // Attachment resolution may yield while permission, membership or triggers change.
+    ({ parsedMentions, targetsToWake, firedTriggerIds } = planTargets());
+    if (targetsToWake.length > 0) requireAgentDispatchEnabled();
+    const storedAttachments = resolvedAttachments.map(normalizeStoredRoomAttachment).filter(Boolean);
+    if (!text && storedAttachments.length === 0) {
+      throw new Error("Message content is required.");
+    }
+
+    const actor = resolveActorMember(room.id, actorMemberId);
+    const ownerProfile = repo.getOwnerProfile();
+    const resolvedSenderName =
+      String(senderAlias || senderName || "").trim() ||
+      actor?.nickname ||
+      actor?.displayName ||
+      ownerProfile.displayName ||
+      "User";
     const arbiterTrg = repo.listTriggers(room.id).find((t) => t.builtinKey === BUILTIN_TRIGGER_KEYS.SOFT_ARBITER);
     const effectiveSoftLimit = Number(arbiterTrg?.config?.softLimit || room.chainSoftLimit || DEFAULT_CHAIN_SOFT_LIMIT);
     const effectiveHardLimit = Math.min(50, Number(arbiterTrg?.config?.hardLimit || room.chainHardLimit || DEFAULT_CHAIN_HARD_LIMIT));
@@ -1610,72 +1694,9 @@ export function createRoomService({
     repo.updateRoom(room.id, { activeChainId: chain.chainId, status: "ready" });
     emit({ type: "room_message", roomId: room.id, message: msg });
 
-    const targetsToWake = [];
-    const seenIds = new Set();
-    const addTarget = (member, reason, promptOverride = "", presetOverride = "") => {
-      if (!member || isHumanMember(member) || seenIds.has(member.id)) return;
-      seenIds.add(member.id);
-      targetsToWake.push({
-        member,
-        reason,
-        prompt: promptOverride !== "" ? promptOverride : bodyText,
-        preset: presetOverride || activePreset,
-      });
-    };
-
-    // 1. Zero-Token local keyword / regex / slash declarative triggers
-    const roomTriggers = repo.listTriggers(room.id);
-    for (const trg of roomTriggers) {
-      if (!trg.enabled) continue;
-      if (trg.triggerType === "keyword_regex_slash" && text) {
-        const hit = matchKeywordRegexSlash(trg, text);
-        if (hit.matched) {
-          repo.recordTriggerFire(trg.id, { status: "fired" });
-          const targetAlias = String(trg.action?.targetAlias || "").trim();
-          const trgTarget = targetAlias
-            ? aiMembers.find((m) => m.alias.toLowerCase() === targetAlias.toLowerCase()) || master
-            : master;
-          const trgPreset = normalizeWorkflowPresetId(trg.action?.preset || activePreset);
-          const promptTpl = String(trg.action?.promptTemplate || "").trim();
-          const finalPrompt = promptTpl
-            ? promptTpl.replace(/\{\{\s*message\s*\}\}/gi, hit.remainingText || text)
-            : hit.remainingText || text;
-          addTarget(trgTarget, `trigger:${trg.name}`, finalPrompt, trgPreset);
-          emit({ type: "room_trigger_fired", roomId: room.id, triggerId: trg.id, ok: true });
-        }
-      } else if (trg.triggerType === "mention_or_master") {
-        const hit = matchMentionOrMasterTrigger(trg, {
-          text: bodyText,
-          members: aiMembers,
-          masterMember: master,
-          senderKind: "human",
-        });
-        if (hit.matched) {
-          repo.recordTriggerFire(trg.id, { status: "fired" });
-          for (const tm of hit.targets) {
-            addTarget(tm, `trigger:${trg.name}`);
-          }
-          emit({ type: "room_trigger_fired", roomId: room.id, triggerId: trg.id, ok: true });
-        }
-      }
-    }
-
-    // 2. Explicit @mentions routing (never dispatch AI tasks to human members)
-    if (parsedMentions.mentionAll) {
-      for (const m of aiMembers) addTarget(m, "mention_all");
-    } else {
-      for (const m of parsedMentions.matchedMembers) addTarget(m, "mention");
-      if (parsedMentions.mentionMaster && master) addTarget(master, "mention_master");
-    }
-
-    // 3. Locked Master default routing when human sends unmentioned message (skip if human only @mentioned another human)
-    const mentionedOnlyHumans =
-      parsedMentions.matchedMembers.length > 0 &&
-      parsedMentions.matchedMembers.every((m) => isHumanMember(m)) &&
-      !parsedMentions.mentionMaster &&
-      !parsedMentions.mentionAll;
-    if (targetsToWake.length === 0 && !mentionedOnlyHumans && room.mode === "locked_master" && master) {
-      addTarget(master, "locked_master_default");
+    for (const triggerId of firedTriggerIds) {
+      repo.recordTriggerFire(triggerId, { status: "fired" });
+      emit({ type: "room_trigger_fired", roomId: room.id, triggerId, ok: true });
     }
 
     const promptBuilder =
