@@ -43,6 +43,16 @@ function stripControlPinFromSchema(schema) {
   return { ...schema, properties: restProps };
 }
 
+function safeJsonByteLength(value) {
+  if (value === undefined) return 0;
+  try {
+    const raw = JSON.stringify(value);
+    return typeof raw === "string" ? Buffer.byteLength(raw, "utf8") : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function createToolRegistry({
   config,
   auth,
@@ -314,6 +324,7 @@ export function createToolRegistry({
       (isSessionDeepLinkRef(args.to_agent) || isSessionDeepLinkRef(args.anchor));
 
     let argsToValidate = args;
+    const reqBytes = safeJsonByteLength(args);
     if (peerGateway && (peersActive || isListDevicesCall || hasAtPrefixDispatch || hasDeepLinkTarget)) {
       const route = peerGateway.resolveCallRoute(toolName, args);
       if (route.mode === "error") {
@@ -325,6 +336,8 @@ export function createToolRegistry({
             : {}),
           authKind: authContext?.kind || "anonymous",
           durationMs: Date.now() - started,
+          ...(reqBytes !== undefined ? { reqBytes } : {}),
+          resBytes: safeJsonByteLength(route.errorResult),
           ...(callerId ? { caller: callerId } : {}),
           ...peerAuditMeta,
         });
@@ -340,16 +353,19 @@ export function createToolRegistry({
     const validate = await getToolValidator(tool);
     if (!validate(argsToValidate)) {
       const msg = formatAjvValidationError(toolName, validate.errors);
+      const errRes = errorResult(new Error(msg));
       await audit?.record?.({
         tool: toolName,
         ok: false,
         errorCode: "INVALID_ARGUMENTS",
         authKind: authContext?.kind || "anonymous",
         durationMs: Date.now() - started,
+        ...(reqBytes !== undefined ? { reqBytes } : {}),
+        resBytes: safeJsonByteLength(errRes),
         ...(callerId ? { caller: callerId } : {}),
         ...peerAuditMeta,
       });
-      return errorResult(new Error(msg));
+      return errRes;
     }
 
     if (peerGateway && (peersActive || hasAtPrefixDispatch || hasDeepLinkTarget)) {
@@ -374,6 +390,7 @@ export function createToolRegistry({
           result = attachUpdateNoticeToToolResult(rawResult, updateNotice, toolName);
         }
       }
+      const resBytes = safeJsonByteLength(result);
       await audit.record({
         tool: toolName,
         ok: !result?.isError,
@@ -382,21 +399,26 @@ export function createToolRegistry({
           : {}),
         authKind: authContext.kind,
         durationMs: Date.now() - started,
+        ...(reqBytes !== undefined ? { reqBytes } : {}),
+        ...(resBytes !== undefined ? { resBytes } : {}),
         ...(callerId ? { caller: callerId } : {}),
         ...peerAuditMeta,
       });
       return result;
     } catch (error) {
+      const errRes = errorResult(error);
       await audit.record({
         tool: toolName,
         ok: false,
         ...(typeof error?.code === "string" ? { errorCode: error.code } : {}),
         authKind: authContext.kind,
         durationMs: Date.now() - started,
+        ...(reqBytes !== undefined ? { reqBytes } : {}),
+        resBytes: safeJsonByteLength(errRes),
         ...(callerId ? { caller: callerId } : {}),
         ...peerAuditMeta,
       });
-      return errorResult(error);
+      return errRes;
     }
   }
 

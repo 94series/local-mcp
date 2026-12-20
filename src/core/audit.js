@@ -54,12 +54,19 @@ function sanitizeAuditCode(value, maxLen = 64) {
   return AUDIT_SAFE_ERROR_CODES.has(trimmed) ? trimmed : "";
 }
 
+function sanitizeAuditByteCount(value) {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return null;
+  return Math.trunc(value);
+}
+
 function auditFields({
   time,
   tool,
   ok,
   authKind,
   durationMs,
+  reqBytes,
+  resBytes,
   caller,
   remoteTool,
   targetDevice,
@@ -71,6 +78,8 @@ function auditFields({
   permission,
   errorCode,
 } = {}) {
+  const safeReqBytes = sanitizeAuditByteCount(reqBytes);
+  const safeResBytes = sanitizeAuditByteCount(resBytes);
   const safeCaller = sanitizeAuditString(caller, 160);
   const safeRemoteTool = sanitizeAuditIdentifier(remoteTool, 128);
   const safeTargetDevice = sanitizeAuditIdentifier(targetDevice ?? targetDeviceId, 128);
@@ -88,6 +97,8 @@ function auditFields({
     ok,
     authKind,
     durationMs,
+    ...(safeReqBytes !== null ? { reqBytes: safeReqBytes } : {}),
+    ...(safeResBytes !== null ? { resBytes: safeResBytes } : {}),
     ...(safeCaller ? { caller: safeCaller } : {}),
     ...(safeRemoteTool ? { remoteTool: safeRemoteTool } : {}),
     ...(safeTargetDevice ? { targetDevice: safeTargetDevice } : {}),

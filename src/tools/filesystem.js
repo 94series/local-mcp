@@ -44,6 +44,8 @@ const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
 const MAX_SEARCH_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_SORT_CANDIDATES = 20000;
 const DEFAULT_CONTENT_SEARCH_TIMEOUT_MS = 10_000;
+const DEFAULT_SEARCH_MAX_DEPTH = 12;
+const DEFAULT_SEARCH_TIMEOUT_MS = 15_000;
 
 function sha256Buffer(buf) {
   return createHash("sha256").update(buf).digest("hex");
@@ -729,7 +731,7 @@ export function createFilesystemTools({ config, auth }) {
     {
       name: "transfer_file",
       title: "Transfer and manage files",
-      description: "Stat, byte-chunk I/O, copy/move, permanent delete, or HTTP URL download/upload.",
+      description: "Stat (default), chunk I/O, copy/move, delete, or URL download/upload.",
       inputSchema: {
         type: "object",
         properties: {
@@ -756,13 +758,13 @@ export function createFilesystemTools({ config, auth }) {
           timeoutMs: { type: "integer", minimum: 1000, maximum: 120000 },
           control_pin: { type: "string" },
         },
-        required: ["action", "path"],
+        required: ["path"],
         additionalProperties: false,
       },
       annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true, idempotentHint: false },
       _meta: toolMeta("Running file transfer operation", "File transfer operation finished", CONTROL_SECURITY_SCHEMES),
       async handler(args, { authContext }) {
-        const action = args.action;
+        const action = args.action || "stat";
         const rejectDisallowedArgs = (keys) => {
           const hit = keys.find((k) => args[k] !== undefined);
           if (hit) {
@@ -1144,22 +1146,22 @@ export function createFilesystemTools({ config, auth }) {
     {
       name: "search_files",
       title: "Search files and content",
-      description: "Fast indexed filename/path search (pattern/keywords); pass content only to scan text inside files.",
+      description: "Indexed filename/path search (pattern/keywords); pass content for file-body scan.",
       inputSchema: {
         type: "object",
         properties: {
-          path: { type: "string", description: "Root dir; omits to safe home/allowed root" },
-          pattern: { type: "string", description: "Filename/path keywords or glob (spaces=AND, |=OR, *)" },
+          path: { type: "string", description: "Root dir (default: safe root)" },
+          pattern: { type: "string", description: "Name/glob (space=AND, |=OR, *)" },
           keywords: {
             type: "array",
             items: { type: "string" },
-            description: "Filename/path keywords (fast index, all match)",
+            description: "Name keywords (AND)",
           },
-          content: { type: "string", description: "File-body text search (slow; pair with extensions)" },
-          query: { type: "string", description: "Alias of content (file body only; use pattern for names)" },
-          isRegex: { type: "boolean", description: "Regex for content/query or pattern" },
+          content: { type: "string", description: "Body text scan" },
+          query: { type: "string", description: "Alias of content" },
+          isRegex: { type: "boolean" },
           caseSensitive: { type: "boolean" },
-          includeHidden: { type: "boolean", description: "Include dot-prefixed paths" },
+          includeHidden: { type: "boolean" },
           filterDirs: { type: "boolean" },
           excludeDirs: {
             type: "array",
@@ -1170,7 +1172,7 @@ export function createFilesystemTools({ config, auth }) {
           extensions: {
             type: "array",
             items: { type: "string" },
-            description: "Extensions without dot (docx, pdf, ts; * for all)",
+            description: "No dot (* = all)",
           },
           fileType: { type: "string", enum: ["file", "dir", "any"] },
           modifiedAfter: { type: "string" },
@@ -1286,12 +1288,17 @@ export function createFilesystemTools({ config, auth }) {
         const effectiveNeedsFullSort = autoRoutedFromLegacyQuery ? true : searchOpts.needsFullSort;
 
         const hasQuery = Boolean(searchOpts.query) && !autoRoutedFromLegacyQuery;
-        const effectiveMaxDepth = searchOpts.maxDepth ?? Infinity;
+        const effectiveMaxDepth = searchOpts.maxDepth ?? DEFAULT_SEARCH_MAX_DEPTH;
         const contentBudgetMs = Math.max(
           200,
           Number(process.env.LOCAL_MCP_CONTENT_SEARCH_TIMEOUT_MS || DEFAULT_CONTENT_SEARCH_TIMEOUT_MS) || DEFAULT_CONTENT_SEARCH_TIMEOUT_MS
         );
+        const searchBudgetMs = Math.max(
+          200,
+          Number(process.env.LOCAL_MCP_SEARCH_TIMEOUT_MS || DEFAULT_SEARCH_TIMEOUT_MS) || DEFAULT_SEARCH_TIMEOUT_MS
+        );
         const contentDeadlineMs = hasQuery ? Date.now() + contentBudgetMs : Infinity;
+        const walkDeadlineMs = hasQuery ? contentDeadlineMs : Date.now() + searchBudgetMs;
 
         let regex = null;
         if (hasQuery && args.isRegex) {
@@ -1302,6 +1309,7 @@ export function createFilesystemTools({ config, auth }) {
         const matches = [];
         let truncated = false;
         let contentTimedOut = false;
+        let searchTimedOut = false;
         let filesScanned = 0;
         let dirsVisited = 0;
         let skippedDirs = 0;
@@ -1387,6 +1395,9 @@ export function createFilesystemTools({ config, auth }) {
             if (hasQuery) {
               contentTimedOut = true;
               truncated = true;
+            } else if (!Number.isFinite(maxDirs)) {
+              searchTimedOut = true;
+              truncated = true;
             }
             return;
           }
@@ -1406,6 +1417,9 @@ export function createFilesystemTools({ config, auth }) {
             if (Number.isFinite(deadlineMs) && Date.now() >= deadlineMs) {
               if (hasQuery) {
                 contentTimedOut = true;
+                truncated = true;
+              } else if (!Number.isFinite(maxDirs)) {
+                searchTimedOut = true;
                 truncated = true;
               }
               return;
@@ -1662,7 +1676,7 @@ export function createFilesystemTools({ config, auth }) {
         } else if (fastRes && fastRes.matches.length === 0) {
           const isAuthZero = Boolean(fastRes.authoritativeZero);
           const dirCap = isAuthZero ? 60 : Infinity;
-          const probeDeadlineMs = isAuthZero ? Date.now() + 500 : (hasQuery ? contentDeadlineMs : Infinity);
+          const probeDeadlineMs = isAuthZero ? Date.now() + 500 : walkDeadlineMs;
           await visit(rootDir, 1, dirCap, probeDeadlineMs);
           await finalizeWalkCandidates();
           if (matches.length === 0 && isAuthZero) {
@@ -1672,7 +1686,7 @@ export function createFilesystemTools({ config, auth }) {
             truncated = true;
           }
         } else {
-          await visit(rootDir, 1, Infinity, hasQuery ? contentDeadlineMs : Infinity);
+          await visit(rootDir, 1, Infinity, walkDeadlineMs);
           await finalizeWalkCandidates();
         }
 
@@ -1689,6 +1703,9 @@ export function createFilesystemTools({ config, auth }) {
         }
         if (contentTimedOut) {
           warnings.push("Content search reached time budget; narrow path, pass extensions, or use pattern/keywords for fast indexed filename search.");
+        }
+        if (searchTimedOut) {
+          warnings.push("Search walk reached time budget; narrow path or pass maxDepth to explore deeper.");
         }
         if (hasQuery && searchOpts.applyDefaultContentTextFilter && (skippedNonTextFiles > 0 || matches.length === 0)) {
           warnings.push("Content search defaulted to common text/code extensions; pass explicit extensions or ['*'] to include other formats.");

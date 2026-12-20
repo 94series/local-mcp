@@ -857,7 +857,7 @@ export function createSystemTools({
     {
       name: "computer_status",
       title: "Computer status",
-      description: "Return host status, allowed roots, capabilities, GUIDE rules, and skills.",
+      description: "Host status, roots, capabilities, GUIDE, and skills.",
       inputSchema: {
         type: "object",
         properties: {
@@ -952,7 +952,7 @@ export function createSystemTools({
     {
       name: "localmcp_info",
       title: "LocalMCP Info",
-      description: "Inspect version, public domain/workbench URL, author info, call stats, issue report, or updates/reload.",
+      description: "Info, URLs, stats, issue report, or updates/reload.",
       inputSchema: {
         type: "object",
         properties: {
@@ -1302,7 +1302,7 @@ export function createSystemTools({
     {
       name: "take_screenshot",
       title: "Take screenshot",
-      description: "Capture full screen or a single window as PNG by window_id or app.",
+      description: "Capture screen or window PNG.",
       inputSchema: {
         type: "object",
         properties: {

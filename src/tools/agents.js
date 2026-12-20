@@ -201,7 +201,7 @@ export function createAgentTools({ config, auth, agentHub, getAgentHub = null, e
     {
       name: "agent_dispatch",
       title: "Dispatch task to an agent",
-      description: "Dispatch a task to an agent or engine; returns sessionUrl for live Remote Workbench preview.",
+      description: "Dispatch task to agent/engine; returns sessionUrl.",
       inputSchema: {
         type: "object",
         properties: {
@@ -294,7 +294,7 @@ export function createAgentTools({ config, auth, agentHub, getAgentHub = null, e
     {
       name: "agent_notify",
       title: "Notify agent or inbox",
-      description: "Send, steer, or interrupt sessions, read session history, inbox, or room context, or queue async ask_user questions.",
+      description: "Send/steer/interrupt agent, read inbox/session/room, or ask_user.",
       inputSchema: {
         type: "object",
         properties: {

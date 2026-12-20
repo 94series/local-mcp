@@ -315,12 +315,16 @@ test("single-machine mode keeps tools/list 100% identical with zero token bloat,
     const devProp = tool.inputSchema.properties.device;
     assert.ok(devProp, `Expected 'device' property injected on ${tool.name}`);
     assert.equal(devProp.type, "string");
-    assert.ok(devProp.description.length <= 140, `device desc too long (${devProp.description.length})`);
     assert.equal(devProp.description.endsWith("."), true);
     assert.equal(devProp.description.slice(0, -1).includes("."), false, `Unexpected internal dot in: ${devProp.description}`);
-    assert.ok(devProp.description.includes("mac_23456789abcd"));
-    assert.ok(devProp.description.includes("online"));
-    assert.ok(devProp.description.includes("reconnecting"));
+    if (tool.name === "localmcp_info") {
+      assert.ok(devProp.description.length <= 140, `device desc too long (${devProp.description.length})`);
+      assert.ok(devProp.description.includes("mac_23456789abcd"));
+      assert.ok(devProp.description.includes("online"));
+      assert.ok(devProp.description.includes("reconnecting"));
+    } else {
+      assert.ok(devProp.description.length <= 32, `non-info device desc too long (${devProp.description.length}): ${devProp.description}`);
+    }
   }
 
   // 3. localmcp_info includes devices list & supports device="list"
@@ -506,11 +510,13 @@ test("dual real server instances route MCP tools, enforce target readonly & allo
     return await res.json();
   };
 
-  // 1. tools/list on A now injects 'device'
+  // 1. tools/list on A now injects 'device' (full live peer list on localmcp_info, slim pointer elsewhere)
   const toolsList = (await callMcpA("tools/list")).result.tools;
   const readTool = toolsList.find((item) => item.name === "read_file");
+  const infoTool = toolsList.find((item) => item.name === "localmcp_info");
   assert.ok(readTool.inputSchema.properties.device);
-  assert.ok(readTool.inputSchema.properties.device.description.includes("mac-b"));
+  assert.ok(readTool.inputSchema.properties.device.description.length <= 32);
+  assert.ok(infoTool.inputSchema.properties.device.description.includes("mac-b"));
 
   // 2. Local call still runs on A
   const localRead = (

@@ -17,6 +17,7 @@ const MAX_RPC_TIMEOUT_MS = 130_000;
 const DEFAULT_HTTP_PROXY_TIMEOUT_MS = 30_000;
 const MAX_HTTP_PROXY_BODY_BYTES = 16 * 1024 * 1024;
 const MAX_DEVICE_DESC_CHARS = 140;
+const SHORT_DEVICE_DESC = "Peer id (omit=local).";
 
 const READONLY_ALLOWED_TOOLS = new Set([
   "computer_status",
@@ -1492,15 +1493,21 @@ export function createPeerMcpGateway({
   function getInjectedDescriptors(baseDescriptors) {
     const peers = listPeers();
     if (peers.length === 0) return baseDescriptors;
-    const deviceProp = {
+    const fullDeviceProp = {
       type: "string",
       description: buildPeerDeviceDescription(peers),
+    };
+    const shortDeviceProp = {
+      type: "string",
+      description: SHORT_DEVICE_DESC,
     };
     return baseDescriptors.map((descriptor) => {
       const schema = descriptor?.inputSchema;
       if (!schema || schema.type !== "object" || !schema.properties) {
         return descriptor;
       }
+      // Keep the full live peer list once on localmcp_info; other tools use a short pointer to avoid repeating it 29x.
+      const deviceProp = descriptor.name === "localmcp_info" ? fullDeviceProp : shortDeviceProp;
       return {
         ...descriptor,
         inputSchema: {
