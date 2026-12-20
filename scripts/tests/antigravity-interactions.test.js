@@ -881,20 +881,26 @@ test("Official agy CLI is preferred for model catalog & quota probing, with hub_
       };
     };
 
-    // --- D. Light-first: when local Hub is live (normal mode), uses lightweight Hub HTTP without spawning heavy agy.exe ---
+    // --- D. CLI returns both windows even when the Hub is available ---
     const hubFirstQuota = await collectAntigravityQuota({
       homeDir: tmpHome,
       agProbe: { hasAgyCli: true, executable: "mock-agy-quota" },
       fetchFn: mockFetchHubQuota,
       execFileFn: async () => {
         quotaCliCalls += 1;
-        throw new Error("should not spawn agy CLI while local Hub is healthy");
+        return { stdout: JSON.stringify({ command: { data: { groups: [{ name: "Gemini Models", buckets: [
+          { id: "gemini-weekly", window: "weekly", remaining_fraction: 0.5 },
+          { id: "gemini-5h", window: "5h", remaining_fraction: 0.85 },
+        ] }] } } }) };
       },
     });
-    assert.equal(quotaHubCalls, 1, "lightweight local Hub HTTP should be preferred when live in normal mode");
-    assert.equal(quotaCliCalls, 0, "heavy agy usage --json must not spawn when Hub succeeds");
+    assert.equal(quotaHubCalls, 1);
+    assert.equal(quotaCliCalls, 1);
     assert.equal(hubFirstQuota.quotaStatus, "ok");
     assert.equal(hubFirstQuota.groups[0].buckets[0].remainingPercent, 50);
+    assert.equal(hubFirstQuota.groups[0].buckets[0].window, "weekly");
+    assert.equal(hubFirstQuota.groups[0].buckets[1].remainingPercent, 85);
+    assert.equal(hubFirstQuota.groups[0].buckets[1].window, "5h");
 
     // --- E. Fallback to agy usage --json when local Hub fails (using isolated temp cwd) ---
     let cliCwdSeen = "";
@@ -923,7 +929,7 @@ test("Official agy CLI is preferred for model catalog & quota probing, with hub_
         };
       },
     });
-    assert.equal(quotaCliCalls, 1);
+    assert.equal(quotaCliCalls, 2);
     assert.ok(cliCwdSeen.includes("localmcp-agy-probe"), `expected isolated temp cwd, got ${cliCwdSeen}`);
     assert.equal(cliFallbackQuota.quotaStatus, "ok");
     assert.equal(cliFallbackQuota.groups[0].buckets[0].remainingPercent, 85);
