@@ -14343,7 +14343,12 @@ async function refreshRoomsList({ silent = false } = {}) {
     patchSessionListOnly({ force: true });
     schedulePersistBootSnapshot();
     if (!silent && state.roomModal === "templates") {
-      render();
+      const currentList = document.querySelector(".room-modal-card .room-tpl-list");
+      const nextMarkup = document.createElement("template");
+      nextMarkup.innerHTML = renderModalsMarkup();
+      const nextList = nextMarkup.content.querySelector(".room-modal-card .room-tpl-list");
+      if (currentList && nextList) currentList.replaceChildren(...nextList.childNodes);
+      else render();
     }
   } catch {}
 }

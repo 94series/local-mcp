@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -11,6 +11,17 @@ import { buildPairingUri } from "../../src/peers/store.js";
 
 test("contact invite preview and confirmation fit seven viewports", { timeout: 120000 }, async (t) => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "lmcp-contact-ui-"));
+  const engineBinDir = path.join(dir, "engine-bin");
+  mkdirSync(engineBinDir, { recursive: true });
+  for (const engine of ["codex", "claude"]) {
+    const bin = path.join(engineBinDir, process.platform === "win32" ? `${engine}.cmd` : engine);
+    writeFileSync(bin, process.platform === "win32" ? "@echo off\r\nexit /b 0\r\n" : "#!/bin/sh\nexit 0\n");
+    if (process.platform !== "win32") chmodSync(bin, 0o755);
+  }
+  const childEnv = { ...process.env };
+  const inheritedPath = childEnv.PATH || childEnv.Path || "";
+  for (const key of Object.keys(childEnv)) if (key.toUpperCase() === "PATH") delete childEnv[key];
+  childEnv.PATH = `${engineBinDir}${path.delimiter}${inheritedPath}`;
   const server = net.createServer();
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const port = server.address().port;
@@ -18,7 +29,7 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
   const key = randomUUID();
   const child = spawn(process.execPath, [path.resolve("src/server.js")], {
     cwd: dir, windowsHide: true, stdio: "ignore",
-    env: { ...process.env, HOME: dir, USERPROFILE: dir, APPDATA: dir, LOCALAPPDATA: dir, PORT: String(port), HOST: "127.0.0.1", SECRET_KEY: key, CONNECTION_MODE: "tunnel", LOCALMCP_RUNTIME_DIR: dir, LOCAL_CONTROL_ROOTS: dir, LOCALMCP_INSTANCE_ID: `test-${randomUUID()}`, ALLOW_AGENTS: "0" },
+    env: { ...childEnv, HOME: dir, USERPROFILE: dir, APPDATA: dir, LOCALAPPDATA: dir, PORT: String(port), HOST: "127.0.0.1", SECRET_KEY: key, CONNECTION_MODE: "tunnel", LOCALMCP_RUNTIME_DIR: dir, LOCAL_CONTROL_ROOTS: dir, LOCALMCP_INSTANCE_ID: `test-${randomUUID()}`, ALLOW_AGENTS: "0" },
   });
   let browser;
   t.after(async () => {
@@ -40,6 +51,10 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
   assert.equal(login.status, 200);
   const cookie = login.headers.get("set-cookie").split(";", 1)[0].split("=");
   const authHeaders = { "content-type": "application/json", cookie: cookie.join("=") };
+  const serverSessions = await (await fetch(`${origin}/api/ui/sessions?limit=1`, { headers: authHeaders })).json();
+  for (const engine of ["codex", "claude"]) {
+    assert.ok(serverSessions.engines?.some((item) => item.engine === engine && (item.installed || item.available)), `${engine} must be discoverable by the real session transport`);
+  }
   const permissionResponse = await fetch(`${origin}/api/ui/bots/permission-options?engine=codex`, { headers: authHeaders });
   const permissionData = await permissionResponse.json();
   assert.ok(permissionData.available && permissionData.options.some((option) => option.id === "on-request"));
@@ -58,7 +73,8 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
     try { browser = await chromium.launch({ ...(channel ? { channel } : {}), headless: true }); break; } catch {}
   }
   if (!browser) { t.skip("Chromium is unavailable"); return; }
-  const context = await browser.newContext();
+  const context = await browser.newContext({ locale: "zh-CN" });
+  await context.addInitScript(() => localStorage.setItem("lmcp_ui_lang", "zh"));
   await context.addCookies([{ name: cookie[0], value: cookie.slice(1).join("="), url: origin }]);
   const invite = buildPairingUri({ hubId: "external_device", name: "Remote device", platform: "linux", token: "preview-test-token", expiresAt: Date.now() + 300000 });
   for (const [width, height] of [[375,812],[768,1024],[1024,768],[1180,820],[1440,900],[2560,1080],[812,375]]) {
@@ -96,6 +112,9 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
     let joins = 0;
     let updateBody;
     let templateBody;
+    let holdRoomsRefresh = false;
+    let releaseRoomsRefresh;
+    let notifyRoomsRefresh;
     let botBody;
     let uncertainCreate = false;
     let uncertainBot = null;
@@ -176,6 +195,14 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
         await route.fulfill({ response, json: body });
     });
     if (width === 375) {
+      await page.route("**/api/ui/rooms", async (route) => {
+        if (holdRoomsRefresh && route.request().method() === "GET") {
+          holdRoomsRefresh = false;
+          notifyRoomsRefresh();
+          await new Promise((resolve) => { releaseRoomsRefresh = resolve; });
+        }
+        return route.continue();
+      });
       await page.route("**/api/ui/bot-templates", async (route) => {
         if (route.request().method() !== "POST") return route.continue();
         templateBody = route.request().postDataJSON();
@@ -264,11 +291,18 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
     if (!joins) throw new Error(`No join request at ${width}x${height}: ${errors.join(" | ")}`);
     assert.equal(joins, 1);
     if (width === 375) {
+      const roomsRefreshStarted = new Promise((resolve) => { notifyRoomsRefresh = resolve; });
+      holdRoomsRefresh = true;
       await page.locator('[data-action="room-open-templates-modal"]').click();
+      await roomsRefreshStarted;
       const template = page.locator("#room-template-form");
       assert.equal(await template.locator("#tpl-sandbox, #tpl-mounts, #tpl-policy, #tpl-ack, #tpl-role").count(), 0);
       await template.locator("#tpl-name").fill("Test Bot");
       await template.locator("#tpl-engine").selectOption("claude");
+      const roomsRefreshed = page.waitForResponse((response) => response.url().endsWith("/api/ui/rooms") && response.request().method() === "GET");
+      releaseRoomsRefresh();
+      await roomsRefreshed;
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       await page.evaluate(() => window.dispatchEvent(new StorageEvent("storage", { key: "lmcp_ui_agent_idle_stop_minutes", newValue: "5" })));
       assert.equal(await template.locator("#tpl-name").inputValue(), "Test Bot");
       assert.equal(await template.locator("#tpl-engine").inputValue(), "claude");
