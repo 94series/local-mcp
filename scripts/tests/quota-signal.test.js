@@ -179,6 +179,28 @@ test("late inspection cannot overwrite a verified task-specific report", async (
   }
 });
 
+test("late inspection does not replace a newly arrived approval", async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "localmcp-quota-test-"));
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const provider = { inspect: async () => { await gate; return { status: "completed", result: { summary: "stale" } }; } };
+  const hub = createAgentHub({ baseDir: home, homeDir: home, defaultCwd: home, providers: new Map([["gemini", provider]]), quotaService: null });
+  try {
+    const task = hub.store.createTask({ engine: "gemini" });
+    const inspect = hub._refreshTask(task.taskId);
+    const approval = { approval: { kind: "approval", summary: "Permission needed" } };
+    hub.store.updateTask(task.taskId, { status: "input_required", inputRequests: approval });
+    release();
+    await inspect;
+    assert.equal(hub.store.getTask(task.taskId).status, "input_required");
+    assert.deepEqual(hub.store.getTask(task.taskId).inputRequests, approval);
+  } finally {
+    release();
+    hub.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("verification report rejects a task whose input request changed", async () => {
   const home = mkdtempSync(path.join(os.tmpdir(), "localmcp-quota-test-"));
   const hub = createAgentHub({ baseDir: home, defaultCwd: home, providers: new Map(), quotaService: null });

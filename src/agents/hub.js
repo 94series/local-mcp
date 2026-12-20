@@ -3631,7 +3631,9 @@ export class AgentHub {
           this._inspectingTasks.delete(taskId);
         }
         const latest = this.store.getTask(taskId);
-        if (latest && (TERMINAL_TASK_STATUSES.has(latest.status) || latest.inputRequests?.result_verification)) {
+        const newInputRequest = latest?.status === "input_required" &&
+          (current.status !== "input_required" || JSON.stringify(latest.inputRequests || null) !== JSON.stringify(current.inputRequests || null));
+        if (latest && (TERMINAL_TASK_STATUSES.has(latest.status) || latest.inputRequests?.result_verification || newInputRequest)) {
           return latest;
         }
         if (inspected) {
