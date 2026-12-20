@@ -2529,6 +2529,30 @@ html.dark .turn-user-toggle {
   border-left: 2px solid var(--border-strong);
 }
 
+.assistant-memory-citation {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  color: var(--muted);
+  background: var(--rail);
+  font-size: 13px;
+}
+
+.assistant-memory-citation > summary {
+  min-height: 32px;
+  padding: 6px 10px;
+  cursor: pointer;
+}
+
+.assistant-memory-citation > pre {
+  margin: 0;
+  padding: 8px 10px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+
 .turn-assistant.is-streaming .md-prose > :last-child::after {
   content: "";
   display: inline-block;

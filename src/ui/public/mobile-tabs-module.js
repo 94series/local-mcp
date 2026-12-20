@@ -591,6 +591,8 @@ export function renderMobileConnectTabMarkup({
 export function renderMobileContactsTabMarkup({
   devices = [],
   engines = [],
+  bots = [],
+  canManageBots = true,
   templates = [],
   rooms = [],
   activeDeviceId = "",
@@ -620,7 +622,6 @@ export function renderMobileContactsTabMarkup({
     );
   const readyEngines = allEngines.filter(isEngineReady);
   const stoppedEngines = allEngines.filter(isEngineStoppedInstalled);
-  const uninstalledEngines = allEngines.filter((e) => !isEngineReady(e) && !isEngineStoppedInstalled(e));
   const idleMinutes = Number(agentIdleStopMinutes || 0) || 0;
   const formatIdleLabel = (m) => (m >= 60 && m % 60 === 0 ? `${m / 60}h` : `${m}m`);
 
@@ -701,20 +702,8 @@ export function renderMobileContactsTabMarkup({
     `;
   };
 
-  const renderUninstalledEngineRow = (eng) => {
-    const name = engineLabel(eng.engine);
-    return `
-      <button type="button" class="mobile-contact-row is-uninstalled" data-action="contacts-start-engine" data-engine="${esc(eng.engine)}">
-        <span class="mobile-contact-avatar is-engine-avatar" aria-hidden="true">${renderEngineAvatarIcon(eng.engine, 18, renderEngineIcon)}</span>
-        <span class="mobile-contact-body">
-          <span class="mobile-contact-title">${esc(name)}</span>
-          <span class="mobile-contact-meta">${esc(eng.engine)}</span>
-        </span>
-        <span class="btn btn-compact">${esc(c.startDirectBtn || "Chat")}</span>
-      </button>
-    `;
-  };
-  const activeEngineCount = readyEngines.length + stoppedEngines.length;
+  const botList = Array.isArray(bots) ? bots : [];
+  const activeEngineCount = readyEngines.length + stoppedEngines.length + botList.length;
 
   const externalContacts = devList.filter((d) => d?.contactType === "contact");
 
@@ -756,6 +745,7 @@ export function renderMobileContactsTabMarkup({
                           </span>
                         </button>
                         <div class="mobile-contact-actions">
+                          <button type="button" class="btn btn-ghost btn-icon btn-compact" data-action="edit-external-contact" data-device-id="${esc(contact.deviceId || "")}" title="${esc(c.externalContactEdit || "Edit contact")}" aria-label="${esc(c.externalContactEdit || "Edit contact")}">${icons.settings || icons.sliders || "..."}</button>
                           <button type="button" class="btn btn-gold btn-compact" data-action="contact-direct-chat" data-device-id="${esc(contact.deviceId || "")}">${esc(c.directChatBtn || "Chat")}</button>
                           <button type="button" class="btn btn-ghost btn-compact" data-action="contact-add-to-room" data-device-id="${esc(contact.deviceId || "")}">${esc(c.addToRoomBtn || "To Room")}</button>
                           <button type="button" class="btn btn-ghost btn-icon btn-compact" data-action="remove-external-contact" data-device-id="${esc(contact.deviceId || "")}" title="${esc(c.deleteBtn || "Delete")}" aria-label="${esc(c.deleteBtn || "Delete")}">${icons.trash || "×"}</button>
@@ -806,25 +796,16 @@ export function renderMobileContactsTabMarkup({
           ${
             activeEngineCount === 0
               ? `<div class="mobile-tab-empty">${esc(c.noInstalledEnginesHint || "No installed AI engines available")}</div>`
-              : `${readyEngines.map((eng) => renderReadyEngineRow(eng)).join("")}${stoppedEngines.map((eng) => renderStoppedEngineRow(eng)).join("")}`
+              : `${botList.map((bot) => `<div class="mobile-contact-row is-split"><button type="button" class="mobile-contact-main-btn" data-action="chat-bot" data-bot-id="${esc(bot.botId)}" ${bot.enabled === false ? "disabled" : ""}><span class="mobile-contact-avatar">${esc(String(bot.name || "B").slice(0, 2).toUpperCase())}</span><span class="mobile-contact-body"><span class="mobile-contact-title">${esc(bot.name || bot.botId)}</span><span class="mobile-contact-meta">${esc(bot.enabled === false ? c.botUnavailable || "Bot is not ready" : bot.defaultEngine ? engineLabel(bot.defaultEngine) : "Bot")}</span></span></button><span class="mobile-contact-actions"><button type="button" class="btn btn-compact" data-action="edit-bot" data-bot-id="${esc(bot.botId)}">${esc(c.botEdit || "Edit Bot")}</button><button type="button" class="btn btn-compact btn-gold" data-action="chat-bot" data-bot-id="${esc(bot.botId)}" ${bot.enabled === false ? "disabled" : ""}>${esc(c.botChat || "Chat")}</button></span></div>`).join("")}${readyEngines.map((eng) => renderReadyEngineRow(eng)).join("")}${stoppedEngines.map((eng) => renderStoppedEngineRow(eng)).join("")}`
           }
         </div>
-        ${
-          uninstalledEngines.length > 0
-            ? `<details class="contacts-uninstalled-details">
-                <summary class="contacts-uninstalled-summary">${esc((c.uninstalledEnginesLabel || "Not installed ({n})").replace("{n}", String(uninstalledEngines.length)))}</summary>
-                <div class="mobile-tab-cards contacts-uninstalled-list">
-                  ${uninstalledEngines.map((eng) => renderUninstalledEngineRow(eng)).join("")}
-                </div>
-              </details>`
-            : ""
-        }
       </section>
 
       <section class="mobile-tab-section">
         <div class="mobile-tab-sec-head">
           <span class="room-section-tag">[ ${esc(c.contactsTemplatesTag || "Bot Templates")} · ${templates.length} ]</span>
-          <button type="button" class="btn btn-compact" data-action="room-open-templates-modal">${icons.plus || "+"}<span>${esc(c.templatesBtn || "Templates")}</span></button>
+          ${canManageBots ? `<button type="button" class="btn btn-compact" data-action="open-bot-manager">${icons.plus || "+"}<span>${esc(c.botsTitle || "My Bots")}</span></button>` : ""}
+          <button type="button" class="btn btn-compact" data-action="room-open-templates-modal">${esc(c.templatesBtn || "Templates")}</button>
         </div>
         <div class="mobile-tab-cards">
           ${

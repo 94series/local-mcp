@@ -28,6 +28,131 @@ import { buildAcpHandoffPromptBlocks, readHandoffSnapshot, supportsProtocolConte
 import { createSessionController } from "../../src/ui/sessions.js";
 import { openUiDb } from "../../src/ui/ui-db.js";
 
+test("readonly group messages allow humans while rejecting agent routing before side effects", async (t) => {
+  const events = [];
+  let attachmentReads = 0;
+  let resolveAttachmentImpl = async () => [];
+  let dispatchCalls = 0;
+  const config = { state: { allowAgents: false, deviceId: "readonly-test-device", serverName: "Test" } };
+  const service = createRoomService({
+    config,
+    agentHub: { dispatchTask: async () => { dispatchCalls += 1; throw new Error("unexpected dispatch"); } },
+    attachmentStore: { resolveAttachments: async () => { attachmentReads += 1; return resolveAttachmentImpl(); } },
+    onEvent: (event) => events.push(event),
+    enableScheduleTimer: false,
+  });
+  t.after(() => service.close());
+
+  const room = service.createRoom({ title: "Human and Agent" }).room;
+  service.addHumanMember(room.id, { alias: "alice", displayName: "Alice" });
+  service.bindExistingSessionMember(room.id, { alias: "bot", engine: "codex", sessionId: "readonly-bot", role: "master" });
+  const humanPost = await service.postHumanMessage(room.id, { content: "@alice hello" });
+  assert.equal(humanPost.message.content, "@alice hello");
+  assert.deepEqual(humanPost.dispatches, []);
+  assert.equal(service.repo.listMessages(room.id).length, 1);
+
+  const humansOnly = service.createRoom({ title: "Humans only" }).room;
+  const noAgentPost = await service.postHumanMessage(humansOnly.id, { content: "ordinary human conversation" });
+  assert.equal(noAgentPost.message.content, "ordinary human conversation");
+  assert.deepEqual(noAgentPost.dispatches, []);
+
+  const assertRejectedWithoutSideEffects = async (content) => {
+    const messages = service.repo.listMessages(room.id);
+    const chains = service.repo.listActiveChains(room.id);
+    const storedRoom = service.repo.getRoom(room.id);
+    const triggers = service.repo.listTriggers(room.id);
+    const beforeAttachmentReads = attachmentReads;
+    events.length = 0;
+    await assert.rejects(service.postHumanMessage(room.id, { content, attachments: [{ id: "ignored" }] }), /ALLOW_AGENTS/);
+    assert.deepEqual(service.repo.listMessages(room.id), messages);
+    assert.deepEqual(service.repo.listActiveChains(room.id), chains);
+    assert.deepEqual(service.repo.getRoom(room.id), storedRoom);
+    assert.deepEqual(service.repo.listTriggers(room.id), triggers);
+    assert.equal(attachmentReads, beforeAttachmentReads);
+    assert.deepEqual(events, []);
+    assert.equal(dispatchCalls, 0);
+  };
+  await assertRejectedWithoutSideEffects("@bot review");
+  await assertRejectedWithoutSideEffects("@alice @bot review");
+  await assertRejectedWithoutSideEffects("@all review");
+  await assertRejectedWithoutSideEffects("unmentioned default master");
+
+  service.createTrigger(room.id, { name: "keyword", triggerType: "keyword_regex_slash", config: { keywords: ["urgent"] }, action: { targetAlias: "bot" } });
+  await assertRejectedWithoutSideEffects("@alice urgent");
+  service.createTrigger(room.id, { name: "fallback", triggerType: "mention_or_master", config: { fallbackToMaster: true }, action: {} });
+  await assertRejectedWithoutSideEffects("@alice hello again");
+
+  const raceRoom = service.createRoom({ title: "Permission race" }).room;
+  service.addHumanMember(raceRoom.id, { alias: "alice", displayName: "Alice" });
+  service.bindExistingSessionMember(raceRoom.id, { alias: "bot", engine: "codex", sessionId: "race-bot", role: "master" });
+  let unblock;
+  resolveAttachmentImpl = () => new Promise((resolve) => { unblock = resolve; });
+  config.state.allowAgents = true;
+  const beforeRaceMessages = service.repo.listMessages(raceRoom.id);
+  const beforeRaceChains = service.repo.listActiveChains(raceRoom.id);
+  events.length = 0;
+  const pending = service.postHumanMessage(raceRoom.id, { content: "@bot review", attachments: [{ id: "race" }] });
+  assert.equal(typeof unblock, "function");
+  config.state.allowAgents = false;
+  unblock([]);
+  await assert.rejects(pending, /ALLOW_AGENTS/);
+  assert.deepEqual(service.repo.listMessages(raceRoom.id), beforeRaceMessages);
+  assert.deepEqual(service.repo.listActiveChains(raceRoom.id), beforeRaceChains);
+  assert.deepEqual(events, []);
+  assert.equal(dispatchCalls, 0);
+
+  // A trigger enabled while attachments resolve must also be evaluated before writing.
+  const pendingHuman = service.postHumanMessage(raceRoom.id, { content: "@alice hello", attachments: [{ id: "race" }] });
+  service.createTrigger(raceRoom.id, { name: "late fallback", triggerType: "mention_or_master", config: { fallbackToMaster: true }, action: {} });
+  const beforeTrigger = service.repo.listTriggers(raceRoom.id);
+  events.length = 0;
+  unblock([]);
+  await assert.rejects(pendingHuman, /ALLOW_AGENTS/);
+  assert.deepEqual(service.repo.listMessages(raceRoom.id), beforeRaceMessages);
+  assert.deepEqual(service.repo.listActiveChains(raceRoom.id), beforeRaceChains);
+  assert.deepEqual(service.repo.listTriggers(raceRoom.id), beforeTrigger);
+  assert.deepEqual(events, []);
+  assert.equal(dispatchCalls, 0);
+});
+
+test("legacy rooms resolve a missing owner without preflight writes", async (t) => {
+  const rawDb = openUiDb(":memory:");
+  assert.equal(rawDb.rooms.getOwnerProfile({ createIfMissing: false }), null);
+  assert.ok(rawDb.rooms.getOwnerProfile().ownerId);
+  rawDb.close();
+
+  for (const allowAgents of [false, true]) {
+    const config = { state: { allowAgents, deviceId: "legacy-test-device", serverName: "Test" } };
+    let dispatchCalls = 0;
+    const service = createRoomService({
+      config,
+      agentHub: { dispatchTask: async () => { dispatchCalls += 1; throw new Error("unexpected dispatch"); } },
+      enableScheduleTimer: false,
+    });
+    t.after(() => service.close());
+    service.saveOwnerProfile({ alias: "legacyowner", displayName: "Legacy Owner" });
+    const room = service.createRoom({ title: "Legacy room" }).room;
+    service.bindExistingSessionMember(room.id, { alias: "bot", engine: "codex", sessionId: "legacy-bot", role: "master" });
+    const owner = service.repo.listMembers(room.id).find((member) => member.kind === "human" && member.role === "owner");
+    assert.ok(owner);
+    service.repo.removeMember(owner.id);
+    const beforeMembers = service.repo.listMembers(room.id);
+    if (!allowAgents) {
+      const beforeRoom = service.repo.getRoom(room.id);
+      await assert.rejects(service.postHumanMessage(room.id, { content: "@bot review" }), /ALLOW_AGENTS/);
+      assert.deepEqual(service.repo.listMembers(room.id), beforeMembers, "rejected preflight must not restore owner");
+      assert.deepEqual(service.repo.getRoom(room.id), beforeRoom);
+      assert.equal(service.repo.listMessages(room.id).length, 0);
+      assert.equal(service.repo.listActiveChains(room.id).length, 0);
+    }
+    const result = await service.postHumanMessage(room.id, { content: "@legacyowner hello" });
+    assert.deepEqual(result.dispatches, []);
+    assert.equal(result.message.content, "@legacyowner hello");
+    assert.ok(service.repo.listMembers(room.id).some((member) => member.kind === "human" && member.role === "owner"));
+    assert.equal(dispatchCalls, 0);
+  }
+});
+
 function createMockAgentProvider(engineName, onDispatch) {
   let seq = 0;
   return {
@@ -1206,6 +1331,10 @@ test("Group Mesh Playwright 7-viewport real browser layout, zero overflow, >=13p
   const agLogs = path.join(home, ".gemini", "antigravity", "brain", agSid, ".system_generated", "logs");
   mkdirSync(agLogs, { recursive: true });
   mkdirSync(repo, { recursive: true });
+  const roomCwd = path.join(repo, "room-workspace");
+  mkdirSync(roomCwd, { recursive: true });
+  const roomPreviewPath = path.join(roomCwd, "room-preview-test.md");
+  writeFileSync(roomPreviewPath, "ROOM_PREVIEW_84_CONTENT\n", "utf8");
   writeFileSync(
     path.join(agLogs, "transcript.jsonl"),
     [
@@ -1274,7 +1403,7 @@ test("Group Mesh Playwright 7-viewport real browser layout, zero overflow, >=13p
   agProvider.getLiveInteraction = async (sessionId) => ({ sessionId, runStatus: "IDLE", idle: true, activeBackgroundTasks: [], pendingSubagentIds: [] });
 
   // Pre-seed a room with Master + Worker bound to real Antigravity session + 1 sample Bot message for drilldown test
-  const seeded = router.roomService.createRoom({ title: "Mesh Squad", cwd: repo });
+  const seeded = router.roomService.createRoom({ title: "Mesh Squad", cwd: roomCwd });
   const m1 = router.roomService.bindExistingSessionMember(seeded.room.id, {
     alias: "lead",
     engine: "antigravity",
@@ -1289,7 +1418,7 @@ test("Group Mesh Playwright 7-viewport real browser layout, zero overflow, >=13p
   });
   await router.roomService.postAgentMessage(seeded.room.id, {
     memberId: m1.id,
-    content: "Stage 1 complete. Click telemetry strip to inspect full tool stream.",
+    content: `Stage 1 complete. Click telemetry strip to inspect full tool stream. [Preview file](${pathToFileURL(roomPreviewPath).href}) [Relative preview](./room-preview-test.md)`,
     telemetry: { toolCount: 3, durationMs: 1420 },
   });
   await router.roomService.createPendingQuestion({
@@ -1315,7 +1444,7 @@ test("Group Mesh Playwright 7-viewport real browser layout, zero overflow, >=13p
     await hub.close();
     srv.closeAllConnections?.();
     await new Promise((r) => srv.close(r));
-    rmSync(tmpRoot, { recursive: true, force: true });
+    rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   const origin = `http://127.0.0.1:${srv.address().port}`;
@@ -1407,6 +1536,34 @@ with sync_playwright() as p:
     page.wait_for_selector(f'.room-list-item[data-room-id="{room_id}"]', timeout=5000)
     page.click(f'.room-list-item[data-room-id="{room_id}"]')
     page.wait_for_selector('.room-header-trigger', timeout=5000)
+    page.wait_for_selector('.room-msg-agent [data-action="open-file-link"]', timeout=5000)
+    before_scroll = page.locator('#timeline-region').evaluate('(el) => el.scrollTop')
+    page.locator('.room-msg-agent [data-action="open-file-link"]').first.click()
+    page.wait_for_selector('[data-rendered-tab="files"]', timeout=8000)
+    try:
+        page.wait_for_function("() => document.querySelector('[data-rendered-tab=files]')?.textContent.includes('ROOM_PREVIEW_84_CONTENT')", timeout=8000)
+    except Exception:
+        diag = page.locator('#right-pane-region').inner_text(timeout=1000)
+        raise AssertionError(f"File preview failed: {diag}; errors={errors}; http_errors={http_errors}")
+    for vw, vh in ((375,812), (768,1024), (1024,768), (1180,820), (1440,900), (2560,1080), (812,375)):
+        page.set_viewport_size({"width": vw, "height": vh})
+        page.wait_for_timeout(150)
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1"), f"Room file preview overflow at {vw}x{vh}"
+        info = page.locator('[data-action="room-show-info"]').bounding_box()
+        assert info and info['x'] >= -1 and info['y'] >= -1 and info['x'] + info['width'] <= vw + 1 and info['y'] + info['height'] <= vh + 1, f"Room info control outside viewport {vw}x{vh}: {info}"
+    page.set_viewport_size({"width": 1440, "height": 900})
+    page.click('[data-action="room-show-info"]')
+    page.wait_for_selector('[data-rendered-tab="room-info"]', timeout=5000)
+    page.locator('.room-msg-agent [data-action="open-file-link"]').nth(1).click()
+    page.wait_for_function("() => document.querySelector('[data-rendered-tab=files]')?.textContent.includes('ROOM_PREVIEW_84_CONTENT')", timeout=8000)
+    page.click('[data-action="room-show-info"]')
+    page.wait_for_selector('[data-rendered-tab="room-info"]', timeout=5000)
+    page.click('[data-action="room-show-file-preview"]')
+    page.wait_for_selector('[data-rendered-tab="files"]', timeout=5000)
+    assert 'ROOM_PREVIEW_84_CONTENT' in page.locator('[data-rendered-tab="files"]').inner_text()
+    page.click('[data-action="room-show-info"]')
+    page.wait_for_selector('[data-rendered-tab="room-info"]', timeout=5000)
+    assert abs(page.locator('#timeline-region').evaluate('(el) => el.scrollTop') - before_scroll) <= 2, 'Room timeline shifted during preview switching'
     # Minimalist WeChat/QQ-clean header: idle room MUST NOT display a permanent red stop button or noisy 0/10 chain counter
     assert page.locator('.room-kill-btn').count() == 0, "Idle room header must not render a permanent stop button"
     assert page.locator('.room-quick-chips').count() == 0, "Group composer must not render bulky room-quick-chips strip"
@@ -2378,12 +2535,12 @@ with sync_playwright() as p:
     page.route('**/api/ui/sessions/handoff', lambda route: route.fulfill(status=409, content_type='application/json', body='{"ok":false,"code":"HANDOFF_SOURCE_UNVERIFIED","error":"无法确认源会话状态"}'))
     page.fill('#composer-input', 'Please review my crop UX now')
     page.click('#composer-form button[type="submit"]')
-    page.wait_for_function("document.getElementById('composer-input')?.value === 'Please review my crop UX now'", timeout=5000)
+    page.wait_for_function("() => document.getElementById('composer-input')?.value === 'Please review my crop UX now'", timeout=5000)
     page.get_by_text("The source conversation's idle state could not be confirmed. Handoff was stopped.").wait_for(timeout=5000)
     page.unroute('**/api/ui/sessions/handoff')
     page.route('**/api/ui/sessions/handoff', lambda route: route.fulfill(status=409, content_type='application/json', body='{"ok":false,"code":"HANDOFF_FUTURE","error":"Original fallback"}'))
     page.click('#composer-form button[type="submit"]')
-    page.wait_for_function("document.getElementById('composer-input')?.value === 'Please review my crop UX now'", timeout=5000)
+    page.wait_for_function("() => document.getElementById('composer-input')?.value === 'Please review my crop UX now'", timeout=5000)
     page.get_by_text('Something went wrong; please try again').wait_for(timeout=5000)
     page.unroute('**/api/ui/sessions/handoff')
 

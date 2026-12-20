@@ -1506,10 +1506,11 @@ export function createShareStore({
     return formatOwnerMeta(rec);
   }
 
-  async function getPublicShare(token, { liveDetailLoader = null, attachmentStore = null } = {}) {
+  async function getPublicShare(token, { liveDetailLoader = null, attachmentStore = null, authorizeSession = null } = {}) {
     const idx = pruneExpired();
     const rec = findRecordByToken(idx, token);
     if (!rec) return null;
+    if (authorizeSession && !(await authorizeSession(rec.sessionId))) return null;
 
     if (rec.mode === "live" && typeof liveDetailLoader === "function") {
       try {
@@ -1562,10 +1563,11 @@ export function createShareStore({
     }, config?.state?.secretKey);
   }
 
-  async function resolvePublicArtifact(token, artifactId) {
+  async function resolvePublicArtifact(token, artifactId, { authorizeSession = null } = {}) {
     const idx = pruneExpired();
     const rec = findRecordByToken(idx, token);
     if (!rec) return { found: false, reason: "share_not_found" };
+    if (authorizeSession && !(await authorizeSession(rec.sessionId))) return { found: false, reason: "share_not_found" };
 
     const cleanArtId = String(artifactId || "").trim();
     if (!/^a\d+$/.test(cleanArtId)) {
@@ -1702,11 +1704,12 @@ export function createShareStore({
     return { revokedCount: ids.length };
   }
 
-  async function exportOfflineHtmlByShareId(shareId, { lang = "zh" } = {}) {
+  async function exportOfflineHtmlByShareId(shareId, { lang = "zh", authorizeSession = null } = {}) {
     const cleanId = String(shareId || "").trim();
     const idx = pruneExpired();
     const rec = idx.shares[cleanId];
     if (!rec) return null;
+    if (authorizeSession && !(await authorizeSession(rec.sessionId))) return null;
     const snap = readShareSnapshot(rec.shareId);
     if (!snap) return null;
     const privateMap = readPrivateArtifactMap(rec.shareId);

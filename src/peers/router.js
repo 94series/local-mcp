@@ -415,6 +415,28 @@ export function createPeersRouter({
       return true;
     }
 
+    if (req.method === "POST" && pathname === "/api/peers/inspect-invite") {
+      let body;
+      try {
+        body = await readJsonBody(req, 32 * 1024);
+        const parsed = peerStore.parsePairingInput(String(body.uri || "").trim());
+        if (parsed.expiresAt && parsed.expiresAt <= Date.now()) throw new Error("Pairing invite has expired.");
+        if (parsed.hubId && parsed.hubId === peerStore.getSelfInfo().hubId) throw new Error("Cannot pair a device with itself.");
+        sendPeerJson(res, 200, {
+          ok: true,
+          preview: {
+            name: parsed.name || null,
+            platform: parsed.platform || null,
+            deviceId: parsed.hubId || null,
+            online: null,
+          },
+        });
+      } catch (err) {
+        sendPeerJson(res, 400, { ok: false, error: err?.message || "Invalid pairing URI or code." });
+      }
+      return true;
+    }
+
     if (req.method === "POST" && pathname === "/api/peers/join") {
       let body;
       try {

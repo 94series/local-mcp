@@ -505,6 +505,7 @@ with sync_playwright() as p:
                 page.wait_for_selector("[data-action='connect-copy-device-key'][data-device-id='win_office_1']")
                 for width, height in ((375, 812), (768, 1024), (1024, 768), (1180, 820), (1440, 900), (2560, 1080), (812, 375)):
                     page.set_viewport_size({"width": width, "height": height})
+                    page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
                     if not page.locator("[data-action='connect-copy-device-key']").is_visible():
                         page.locator('[data-action="toggle-tablet-drawer"]:visible').first.click()
                         page.wait_for_selector("[data-action='connect-copy-device-key']", state='visible')
@@ -514,7 +515,12 @@ with sync_playwright() as p:
                         assert box and box['x'] >= 0 and box['x'] + box['width'] <= width + 1, f"copy button outside viewport {width}x{height}: {box}"
                     page.click('#device-switcher-trigger')
                     page.wait_for_selector('#device-switcher-popover', state='visible')
-                    popup = page.locator('#device-switcher-popover').bounding_box()
+                    popup = page.wait_for_function("""() => {
+                        const element = document.querySelector('#device-switcher-popover');
+                        if (!element || !element.getClientRects().length || getComputedStyle(element).visibility === 'hidden') return false;
+                        const box = element.getBoundingClientRect();
+                        return {x: box.x, y: box.y, width: box.width, height: box.height};
+                    }""").json_value()
                     assert popup and popup['x'] >= 0 and popup['y'] >= 0 and popup['x'] + popup['width'] <= width + 1 and popup['y'] + popup['height'] <= height + 1, f"switcher outside viewport {width}x{height}: {popup}"
                     page.click('#device-switcher-trigger')
                 page.set_viewport_size({"width": 375, "height": 812})

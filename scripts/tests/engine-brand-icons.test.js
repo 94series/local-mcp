@@ -163,7 +163,7 @@ test("Contacts and Group Member Picker render official engine brand icons and cl
       { engine: "antigravity", available: true },
       { engine: "codex", available: true, canStopDesktop: true },
       { engine: "claude", available: false, canLaunch: true, installed: true },
-      { engine: "my-custom-agent", available: false, installed: false },
+      { engine: "my-custom-agent", available: true, installed: true },
     ],
     engineLabel: (e) => UI_COPY.engines[e] || e,
   });

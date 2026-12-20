@@ -284,6 +284,13 @@ export function createToolRegistry({
 
     const started = Date.now();
     const callerId = authContext?.caller?.id ? String(authContext.caller.id) : undefined;
+    const isPeerContext = authContext?.kind === "peer" || authContext?.forwarded === true;
+    const peerAuditMeta = {
+      ...(authContext?.peerId ? { peerDeviceId: String(authContext.peerId) } : {}),
+      ...(authContext?.correlationId ? { correlationId: String(authContext.correlationId) } : {}),
+      ...(isPeerContext ? { forwarded: true } : {}),
+      ...(isPeerContext && authContext?.permission ? { permission: String(authContext.permission) } : {}),
+    };
 
     const peersActive = Boolean(peerGateway?.hasPeers?.());
     const isListDevicesCall =
@@ -313,9 +320,13 @@ export function createToolRegistry({
         await audit?.record?.({
           tool: toolName,
           ok: false,
+          ...(route.errorResult?.structuredContent?.code
+            ? { errorCode: String(route.errorResult.structuredContent.code) }
+            : {}),
           authKind: authContext?.kind || "anonymous",
           durationMs: Date.now() - started,
           ...(callerId ? { caller: callerId } : {}),
+          ...peerAuditMeta,
         });
         return route.errorResult;
       }
@@ -332,9 +343,11 @@ export function createToolRegistry({
       await audit?.record?.({
         tool: toolName,
         ok: false,
+        errorCode: "INVALID_ARGUMENTS",
         authKind: authContext?.kind || "anonymous",
         durationMs: Date.now() - started,
         ...(callerId ? { caller: callerId } : {}),
+        ...peerAuditMeta,
       });
       return errorResult(new Error(msg));
     }
@@ -364,18 +377,24 @@ export function createToolRegistry({
       await audit.record({
         tool: toolName,
         ok: !result?.isError,
+        ...(result?.isError && result?.structuredContent?.code
+          ? { errorCode: String(result.structuredContent.code) }
+          : {}),
         authKind: authContext.kind,
         durationMs: Date.now() - started,
         ...(callerId ? { caller: callerId } : {}),
+        ...peerAuditMeta,
       });
       return result;
     } catch (error) {
       await audit.record({
         tool: toolName,
         ok: false,
+        ...(typeof error?.code === "string" ? { errorCode: error.code } : {}),
         authKind: authContext.kind,
         durationMs: Date.now() - started,
         ...(callerId ? { caller: callerId } : {}),
+        ...peerAuditMeta,
       });
       return errorResult(error);
     }
