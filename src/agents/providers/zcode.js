@@ -61,7 +61,8 @@ export {
 export function parseZCodeLine(line, state, stream = "stdout") {
   const raw = String(line || "").trim();
   if (!raw) return;
-  let textForCheck = stream === "stderr" && isStderrErrorDiagnostic(raw) ? raw : "";
+  let textForCheck = raw;
+  let allowQuota = stream === "stderr" && isStderrErrorDiagnostic(raw);
   try {
     const obj = JSON.parse(raw);
     const sid = obj.sessionId || obj.session_id || obj.session?.id || obj.payload?.sessionId;
@@ -92,7 +93,10 @@ export function parseZCodeLine(line, state, stream = "stdout") {
         : obj.type === "error" && typeof obj.message === "string"
         ? obj.message
         : "";
-    if (errText && !/^(?:tool|tool_result|tool_call|tool_output)$/i.test(String(obj.type || ""))) textForCheck = errText;
+    if (errText && !/^(?:tool|tool_result|tool_call|tool_output)$/i.test(String(obj.type || ""))) {
+      textForCheck = errText;
+      allowQuota = true;
+    }
   } catch {
     if (stream === "stdout") {
       state.finalMessage = state.finalMessage ? `${state.finalMessage}\n${raw}` : raw;
@@ -108,7 +112,7 @@ export function parseZCodeLine(line, state, stream = "stdout") {
       "ZCode CLI is not logged in or has no default model configured. Run 'zcode login bigmodel' first, or message an armed zcode_inbox session.";
     return;
   }
-  const quota = detectQuotaSignal(textForCheck, { engine: "zcode", errorContext: true });
+  const quota = allowQuota ? detectQuotaSignal(textForCheck, { engine: "zcode", errorContext: true }) : null;
   if (quota) {
     state.quotaSignal = quota;
     state.abortError = formatQuotaSystemMessage(quota);

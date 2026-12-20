@@ -36,7 +36,7 @@ import {
 } from "./cli-runner.js";
 import { createClaudeStreamPool } from "./claude-rpc.js";
 
-export function checkClaudeErrorText(rawText, state) {
+export function checkClaudeErrorText(rawText, state, { allowQuota = true } = {}) {
   const text = String(rawText || "").trim();
   if (!text) return;
   if (/connectors are disabled because\s+anthropic_api_key/i.test(text)) return;
@@ -48,7 +48,7 @@ export function checkClaudeErrorText(rawText, state) {
     state.abortError = "Claude Code CLI 未登录或凭据无效，请先执行 claude login 或检查 ANTHROPIC_API_KEY。";
     return;
   }
-  const quota = detectQuotaSignal(text, { engine: "claude", errorContext: true });
+  const quota = allowQuota ? detectQuotaSignal(text, { engine: "claude", errorContext: true }) : null;
   if (quota) {
     state.quotaSignal = quota;
     state.abortError = formatQuotaSystemMessage(quota);
@@ -89,7 +89,7 @@ export function parseClaudeLine(line, state) {
       // Non-JSON line.
     }
   }
-  if (isStderrErrorDiagnostic(trimmed)) checkClaudeErrorText(trimmed, state);
+  checkClaudeErrorText(trimmed, state, { allowQuota: isStderrErrorDiagnostic(trimmed) });
 }
 
 export function createClaudeAdapter({

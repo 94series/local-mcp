@@ -13,6 +13,7 @@ import { errorResult } from "../../src/core/protocol.js";
 import { resolveAcpFinalResult } from "../../src/agents/acp-runner.js";
 import { parseZCodeLine } from "../../src/agents/providers/zcode.js";
 import { parseDoubaoLine } from "../../src/agents/providers/doubao.js";
+import { parseClaudeLine } from "../../src/agents/providers/claude.js";
 
 test("quota errors are structured and ordinary assistant text is not treated as an error", () => {
   assert.equal(detectQuotaSignal("The documentation describes HTTP 429", { engine: "codex" }), null);
@@ -23,6 +24,11 @@ test("quota errors are structured and ordinary assistant text is not treated as 
   parseZCodeLine(JSON.stringify({ type: "tool_result", text: "HTTP 429 from a tool" }), zcode);
   assert.equal(zcode.abortError, "");
   assert.equal(zcode.finalMessage, "HTTP 429 can indicate rate limiting");
+  for (const message of ["select a model before sending a message", "no default model", "not logged in", "authentication required", "zcode login"]) {
+    const state = { abortError: "" };
+    parseZCodeLine(message, state, "stderr");
+    assert.match(state.abortError, /zcode login bigmodel/i, message);
+  }
   const doubao = { abortError: "" };
   parseDoubaoLine("INFO: docs describe HTTP 429 rate limit", doubao, "stderr");
   assert.equal(doubao.abortError, "");
@@ -31,6 +37,14 @@ test("quota errors are structured and ordinary assistant text is not treated as 
     parseDoubaoLine(message, state, "stderr");
     assert.notEqual(state.abortError, "", message);
   }
+  for (const message of ["invalid api key", "invalid x-api-key", "authentication_error", "unauthorized"]) {
+    const state = { abortError: "" };
+    parseClaudeLine(message, state, "stderr");
+    assert.match(state.abortError, /claude login/i, message);
+  }
+  const claudeInfo = { abortError: "" };
+  parseClaudeLine("INFO: docs describe HTTP 429 rate limit", claudeInfo, "stderr");
+  assert.equal(claudeInfo.abortError, "");
   const signal = detectQuotaSignal({ type: "error", error: { message: "429 rate limit exceeded", model: "model-a", reset_at: "2026-12-22T01:00:00Z" } }, { engine: "codex" });
   assert.equal(signal.engine, "codex");
   assert.equal(signal.model, "model-a");
