@@ -856,6 +856,7 @@ const state = {
   showAddExternalContactModal: false,
   externalContactEditingId: "",
   externalContactScanPending: false,
+  externalContactCameraActive: false,
   externalContactDraft: "",
   externalContactPreview: null,
   externalContactEditDraft: null,
@@ -5621,6 +5622,7 @@ function closeActiveModal({ patch = true } = {}) {
   state.showQuotaModal = false;
   state.showPeersModal = false;
   state.showAddExternalContactModal = false;
+  stopExternalContactCamera();
   state.botManagerOpen = false;
   state.botEditor = null;
   state.botChat = null;
@@ -6391,6 +6393,7 @@ const mobileHistory = createMobileHistoryController({
 let bootedMobileOrigin = "";
 
 async function resetWorkbenchForNativeOriginSwitch(nextDeviceId = "", { hasPendingRoute = false } = {}) {
+  stopExternalContactCamera();
   const cleanId = String(nextDeviceId || "").trim();
   stopLiveTransport();
   abortOlderLoad();
@@ -23553,6 +23556,7 @@ async function probeDirectNativeDeviceSwitch(deviceId) {
 
 async function switchActiveDevice(nextDeviceId, { preserveTab = false } = {}) {
   if (state.botSaving || state.addingExternalContact) return;
+  stopExternalContactCamera();
   const cleanId = String(nextDeviceId || "").trim();
   if (!cleanId) return;
   const curId = String(state.activeDeviceId || state.hostDeviceId || "").trim();
@@ -24004,6 +24008,7 @@ function renderPeersModalMarkup() {
 
 if (typeof window !== "undefined") {
   window.addEventListener("pagehide", () => {
+    stopExternalContactCamera();
     if (state.showPeersModal) {
       stopWebPeersDiscoveryLoop({ sendStop: true });
     }
@@ -24012,11 +24017,79 @@ if (typeof window !== "undefined") {
 
 let botPermissionRequest = 0;
 let botChatPollTimer = null;
+let externalContactCamera = null;
+let externalContactCameraFrame = 0;
+let externalContactCameraGeneration = 0;
+function canScanExternalContactInBrowser() {
+  return typeof window !== "undefined" && typeof navigator !== "undefined" && typeof window.BarcodeDetector === "function" && Boolean(navigator.mediaDevices?.getUserMedia);
+}
+function stopExternalContactCamera() {
+  externalContactCameraGeneration += 1;
+  if (externalContactCameraFrame) cancelAnimationFrame(externalContactCameraFrame);
+  externalContactCameraFrame = 0;
+  if (externalContactCamera) for (const track of externalContactCamera.getTracks()) track.stop();
+  externalContactCamera = null;
+  state.externalContactCameraActive = false;
+}
+async function startExternalContactCamera() {
+  if (!canScanExternalContactInBrowser() || state.externalContactCameraActive) return;
+  const generation = ++externalContactCameraGeneration;
+  state.externalContactCameraActive = true;
+  render({ skipHistorySync: true });
+  try {
+    const detector = new window.BarcodeDetector({ formats: ["qr_code"] });
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false });
+    if (generation !== externalContactCameraGeneration || !state.showAddExternalContactModal) {
+      for (const track of stream.getTracks()) track.stop();
+      return;
+    }
+    externalContactCamera = stream;
+    let video = document.getElementById("ext-contact-camera");
+    if (!video) throw new Error("Camera view unavailable");
+    video.srcObject = stream;
+    await video.play();
+    const scan = async () => {
+      if (generation !== externalContactCameraGeneration || !state.showAddExternalContactModal) return;
+      try {
+        const currentVideo = document.getElementById("ext-contact-camera");
+        if (!currentVideo) throw new Error("Camera view unavailable");
+        if (currentVideo !== video) {
+          video = currentVideo;
+          video.srcObject = stream;
+          await video.play();
+        }
+        const results = await detector.detect(video);
+        if (generation !== externalContactCameraGeneration || !state.showAddExternalContactModal) return;
+        const raw = String(results?.[0]?.rawValue || "").trim();
+        if (raw) {
+          stopExternalContactCamera();
+          state.externalContactDraft = raw;
+          state.externalContactPreview = null;
+          render({ skipHistorySync: true });
+          document.getElementById("ext-contact-uri")?.dispatchEvent(new Event("input", { bubbles: true }));
+          return;
+        }
+        externalContactCameraFrame = requestAnimationFrame(scan);
+      } catch {
+        stopExternalContactCamera();
+        render({ skipHistorySync: true });
+        pushToast(roomCopy().externalContactCameraError || "Camera unavailable; paste the link instead", true);
+      }
+    };
+    externalContactCameraFrame = requestAnimationFrame(scan);
+  } catch {
+    if (generation !== externalContactCameraGeneration) return;
+    stopExternalContactCamera();
+    render({ skipHistorySync: true });
+    pushToast(roomCopy().externalContactCameraError || "Camera unavailable; paste the link instead", true);
+  }
+}
 function botDeliveryKey(id) {
   return `${state.activeDeviceId || state.deviceId || "local"}:${id}`;
 }
 function persistBotDeliveries() {
-  try { localStorage.setItem("lmcp_ui_bot_deliveries", JSON.stringify(Object.fromEntries(state.botDeliveries))); } catch {}
+  try { localStorage.setItem("lmcp_ui_bot_deliveries", JSON.stringify(Object.fromEntries(state.botDeliveries))); return true; }
+  catch { return false; }
 }
 function renderBotChatHistory(chat) {
   return (Array.isArray(chat.timeline) ? chat.timeline : [])
@@ -24035,11 +24108,19 @@ async function refreshBotChat() {
     if (!stillCurrent() || (state.activeDeviceId || state.deviceId || "") !== deviceId) return;
     if (!result.ok || !result.data?.bot) throw new Error(result.data?.error || roomCopy().botUnavailable || "Bot is not ready");
     chat.runtime = result.data.runtime || {};
+    chat.permissions = result.data.bot.permissions || {};
     if (chat.runtime.sessionId) {
+      const sessionKey = `${chat.runtime.engine}:${chat.runtime.sessionId}`;
+      let permission;
+      try { permission = await apiFetch(`/api/ui/bots/permission-options?engine=${encodeURIComponent(chat.runtime.engine)}&sessionId=${encodeURIComponent(sessionKey)}`); }
+      catch { permission = { ok: false, data: null }; }
+      if (!stillCurrent() || (state.activeDeviceId || state.deviceId || "") !== deviceId) return;
+      const selected = chat.permissions.engineModes?.[chat.runtime.engine];
+      chat.permissionReady = Boolean(permission.ok && permission.data?.available && permission.data?.live && selected && permission.data.mode === selected && permission.data.options?.some((item) => item.id === selected));
       const detail = await apiFetch(`${base}/session`);
       if (!stillCurrent() || (state.activeDeviceId || state.deviceId || "") !== deviceId) return;
       if (detail.ok && detail.data?.session) chat.timeline = detail.data.session.timeline || [];
-    }
+    } else chat.permissionReady = true;
     if (chat.pending) {
       const pending = chat.pending;
       const receipt = await apiFetch(`${base}/deliveries/${encodeURIComponent(pending.id)}`);
@@ -24057,15 +24138,25 @@ async function refreshBotChat() {
     const history = document.getElementById("bot-chat-history");
     if (history) history.innerHTML = renderBotChatHistory(chat);
     const status = document.getElementById("bot-chat-status");
-    if (status) status.textContent = chat.pending ? chat.pendingStatus === "running" ? roomCopy().botChatWorking || "Working" : roomCopy().botChatUncertain || "Result unconfirmed; refresh the status first" : "";
+    if (status) status.textContent = chat.pending ? chat.pendingStatus === "running" ? roomCopy().botChatWorking || "Working" : roomCopy().botChatUncertain || "Result unconfirmed; refresh the status first" : chat.permissionReady ? "" : roomCopy().botPermissionUnverified || "Session permissions cannot be verified; sending is unavailable";
     const input = document.getElementById("bot-chat-input");
     const send = document.querySelector('#bot-chat-form button[type="submit"]');
     if (input) {
-      input.disabled = Boolean(chat.pending || state.botSaving);
+      input.disabled = Boolean(chat.pending || state.botSaving || !chat.permissionReady);
       if (!chat.pending && !chat.draft) input.value = "";
     }
-    if (send) send.disabled = Boolean(chat.pending || state.botSaving);
-  } catch {}
+    if (send) send.disabled = Boolean(chat.pending || state.botSaving || !chat.permissionReady);
+  } catch {
+    if (stillCurrent() && chat.runtime?.sessionId) {
+      chat.permissionReady = false;
+      const status = document.getElementById("bot-chat-status");
+      const input = document.getElementById("bot-chat-input");
+      const send = document.querySelector('#bot-chat-form button[type="submit"]');
+      if (status) status.textContent = roomCopy().botPermissionUnverified || "Session permissions cannot be verified; sending is unavailable";
+      if (input) input.disabled = true;
+      if (send) send.disabled = true;
+    }
+  }
 }
 function scheduleBotChatRefresh() {
   clearTimeout(botChatPollTimer);
@@ -24113,7 +24204,11 @@ async function loadBotPermissionOptions(engine, selected = "") {
   current.value = options.some((item) => item.id === desired) ? desired : "";
   state.botPermissionState = { engine, options, selected: current.value };
   current.disabled = options.length === 0;
-  if (currentSave) currentSave.disabled = !current.value;
+  const retry = document.getElementById("bot-permission-retry");
+  if (retry) retry.style.display = options.length > 0 ? "none" : "";
+  const canPreserve = Boolean(state.botEditor?.botId && state.botEditor.originalEngine === engine);
+  current.required = !canPreserve;
+  if (currentSave) currentSave.disabled = state.botSaving || (!current.value && !canPreserve);
 }
 
 function renderModalsMarkup() {
@@ -24122,40 +24217,44 @@ function renderModalsMarkup() {
     const d = state.botEditor;
     const chat = state.botChat;
     const engines = (state.engines || []).filter((item) => item?.engine && (item.available || item.installed || item.cliInstalled || item.desktopInstalled));
-    const engine = d?.defaultEngine ? (engines.some((item) => item.engine === d.defaultEngine) ? d.defaultEngine : "") : engines[0]?.engine || "";
+    const engine = (d?.runtime?.sessionId && d.runtime.engine) || d?.defaultEngine || engines[0]?.engine || "";
+    const engineAvailable = engines.some((item) => item.engine === engine);
+    const engineLocked = Boolean(d?.runtime?.sessionId || (d?.botId && engine && !engineAvailable));
     const models = resolveModelOptionsForEngine(engine);
     const efforts = resolveEngineCatalog(engine)?.supportsEffort ? resolveEffortOptionsForEngine(engine, d?.defaultModel || "") : [];
     const perm = state.botPermissionState?.engine === engine ? state.botPermissionState : null;
+    const canPreservePermission = Boolean(d?.botId && d.originalEngine === engine);
     return `
       <div class="modal-backdrop" data-action="close-modals">
-        <div class="modal-card room-modal-card room-modal-wide" data-stop-prop="1" role="dialog" aria-modal="true">
+        <div class="modal-card room-modal-card room-modal-wide" id="bot-manager-modal" data-stop-prop="1" role="dialog" aria-modal="true">
           <div class="modal-head hg-hatch"><div class="modal-head-left"><h3 class="modal-title">${esc(chat ? chat.name : d ? c.botEdit || "Edit Bot" : c.botsTitle || "My Bots")}</h3></div>
             <button type="button" class="btn btn-icon btn-compact" data-action="close-modals" aria-label="${esc(c.cancelBtn || "Cancel")}" ${state.botSaving ? "disabled" : ""}>${ICONS.close}</button>
           </div>
           ${chat ? `<form id="bot-chat-form" class="modal-form"><div class="modal-body">
             <div id="bot-chat-history">${renderBotChatHistory(chat)}</div>
-            <div class="field-group"><label class="field-label" for="bot-chat-input">${esc(c.botChatInput || "Type a message")}</label><textarea class="field-input field-textarea" id="bot-chat-input" name="content" rows="3" ${chat.pending ? "disabled" : ""} required>${esc(chat.draft || "")}</textarea></div>
-            <div class="field-hint" id="bot-chat-status">${esc(chat.pending ? chat.pendingStatus === "running" ? c.botChatWorking || "Working" : c.botChatUncertain || "Result unconfirmed; refresh the status first" : "")}</div>
-          </div><div class="modal-foot"><button type="button" class="btn" data-action="refresh-bot-chat">${esc(c.botChatRefresh || "Refresh status")}</button><button type="submit" class="btn btn-gold" ${chat.pending || state.botSaving ? "disabled" : ""}>${esc(c.botChatSend || "Send")}</button></div></form>` : d ? `<form id="bot-editor-form" class="modal-form"><div class="modal-body"><fieldset style="border:0;padding:0;margin:0;min-width:0" ${state.botSaving ? "disabled" : ""}>
+            <div class="field-group"><label class="field-label" for="bot-chat-input">${esc(c.botChatInput || "Type a message")}</label><textarea class="field-input field-textarea" id="bot-chat-input" name="content" rows="3" ${chat.pending || !chat.permissionReady ? "disabled" : ""} required>${esc(chat.draft || "")}</textarea></div>
+            <div class="field-hint" id="bot-chat-status">${esc(chat.pending ? chat.pendingStatus === "running" ? c.botChatWorking || "Working" : c.botChatUncertain || "Result unconfirmed; refresh the status first" : chat.permissionReady ? "" : c.botPermissionUnverified || "Session permissions cannot be verified; sending is unavailable")}</div>
+          </div><div class="modal-foot"><button type="button" class="btn" data-action="refresh-bot-chat">${esc(c.botChatRefresh || "Refresh status")}</button><button type="submit" class="btn btn-gold" ${chat.pending || state.botSaving || !chat.permissionReady ? "disabled" : ""}>${esc(c.botChatSend || "Send")}</button></div></form>` : d ? `<form id="bot-editor-form" class="modal-form"><div class="modal-body"><fieldset style="border:0;padding:0;margin:0;min-width:0" ${state.botSaving ? "disabled" : ""}>
             <div class="field-group"><label class="field-label" for="bot-name">${esc(c.botName || "Bot name")}</label><input class="field-input" id="bot-name" name="name" value="${esc(d.name || "")}" required /></div>
-            <div class="field-group"><label class="field-label" for="bot-engine">${esc(c.templateEngineLabel || "Engine")}</label><select class="field-input" id="bot-engine" name="engine" required>${engine ? "" : `<option value="" selected disabled>${esc(c.noInstalledEnginesHint || "No installed AI engines available")}</option>`}${engines.map((item) => `<option value="${esc(item.engine)}"${item.engine === engine ? " selected" : ""}>${esc(engineLabel(item.engine))}</option>`).join("")}</select></div>
-            <div class="field-group"><label class="field-label" for="bot-model">${esc(c.templateModelLabel || "Model")}</label><select class="field-input" id="bot-model" name="model"><option value="">${esc(UI_COPY.session.effortDefault || "Default")}</option>${d.defaultModel && engine === d.defaultEngine && !models.some((item) => item.id === d.defaultModel) ? `<option value="${esc(d.defaultModel)}" selected>${esc(d.defaultModel)}</option>` : ""}${models.map((item) => `<option value="${esc(item.id)}"${item.id === d.defaultModel ? " selected" : ""}>${esc(item.label || item.id)}</option>`).join("")}</select></div>
+            <div class="field-group"><label class="field-label" for="bot-engine">${esc(c.templateEngineLabel || "Engine")}</label><select class="field-input" id="bot-engine" name="engine" required ${engineLocked ? "disabled" : ""}>${engine ? "" : `<option value="" selected disabled>${esc(c.noInstalledEnginesHint || "No installed AI engines available")}</option>`}${engine && !engineAvailable ? `<option value="${esc(engine)}" selected>${esc(engineLabel(engine))}</option>` : ""}${engines.map((item) => `<option value="${esc(item.engine)}"${item.engine === engine ? " selected" : ""}>${esc(engineLabel(item.engine))}</option>`).join("")}</select>${engineLocked ? `<input type="hidden" name="engine" value="${esc(engine)}" /><span class="field-hint">${esc(d.runtime?.sessionId ? c.botEngineLocked || "Switching engines requires session handoff" : c.botUnavailable || "Bot is not ready")}</span>` : ""}</div>
+            <div class="field-group"><label class="field-label" for="bot-model">${esc(c.templateModelLabel || "Model")}</label><select class="field-input" id="bot-model" name="model"><option value="">${esc(UI_COPY.session.modelDefault || "Default")}</option>${d.defaultModel && engine === d.defaultEngine && !models.some((item) => item.id === d.defaultModel) ? `<option value="${esc(d.defaultModel)}" selected>${esc(modelDisplayLabel(engine, d.defaultModel))}</option>` : ""}${models.map((item) => `<option value="${esc(item.id)}"${item.id === d.defaultModel ? " selected" : ""}>${esc(modelDisplayLabel(engine, item.id))}</option>`).join("")}</select></div>
             <div class="field-group" id="bot-effort-group" ${efforts.length ? "" : 'style="display:none"'}><label class="field-label" for="bot-effort">${esc(UI_COPY.session.effortLabel || "Reasoning")}</label><select class="field-input" id="bot-effort" name="effort"><option value="">${esc(UI_COPY.session.effortDefault || "Default")}</option>${d.defaultEffort && engine === d.defaultEngine && !efforts.includes(d.defaultEffort) ? `<option value="${esc(d.defaultEffort)}" selected>${esc(d.defaultEffort)}</option>` : ""}${efforts.map((value) => `<option value="${esc(value)}"${value === d.defaultEffort ? " selected" : ""}>${esc(effortDisplayLabel(value))}</option>`).join("")}</select></div>
-            <div class="field-group"><label class="field-label" for="bot-permission">${esc(c.botPermissions || "Permissions")}</label><select class="field-input" id="bot-permission" name="permission" required ${perm?.options?.length ? "" : "disabled"}><option value="">${esc(c.botPermissionsUnavailable || "Permissions unavailable")}</option>${(perm?.options || []).map((item) => `<option value="${esc(item.id)}"${item.id === perm.selected ? " selected" : ""}>${esc(UI_COPY.session[item.labelKey] || item.label || item.id)}</option>`).join("")}</select></div>
+            <div class="field-group"><label class="field-label" for="bot-permission">${esc(c.botPermissions || "Permissions")}</label><select class="field-input" id="bot-permission" name="permission" ${canPreservePermission ? "" : "required"} ${perm?.options?.length ? "" : "disabled"}><option value="">${esc(c.botPermissionsUnavailable || "Permissions unavailable")}</option>${(perm?.options || []).map((item) => `<option value="${esc(item.id)}"${item.id === perm.selected ? " selected" : ""}>${esc(UI_COPY.session[item.labelKey] || item.label || item.id)}</option>`).join("")}</select><button type="button" class="btn btn-compact" id="bot-permission-retry" data-action="refresh-bot-permission" ${perm?.options?.length ? 'style="display:none"' : ""}>${esc(UI_COPY.session.retryDetail || "Retry")}</button></div>
             <div class="field-group"><label class="field-label" for="bot-soul">${esc(c.botSoul || "Soul")}</label><textarea class="field-input field-textarea" id="bot-soul" name="soul" rows="3">${esc(d.soul || "")}</textarea></div>
             <div class="field-group"><label class="field-label" for="bot-memory">${esc(c.botMemory || "Memory")}</label><textarea class="field-input field-textarea" id="bot-memory" name="memory" maxlength="8000" rows="3">${esc(d.memory || "")}</textarea><span class="field-hint">${esc(c.botMemoryManual || "Automatic memory is unavailable; edit it manually")}</span></div>
-          </fieldset></div><div class="modal-foot"><button type="button" class="btn" data-action="close-modals" ${state.botSaving ? "disabled" : ""}>${esc(c.cancelBtn || "Cancel")}</button><button class="btn btn-gold" type="submit" ${state.botSaving || !perm?.selected ? "disabled" : ""}>${esc(state.botSaving ? wbCopy().filesSaving || "Saving..." : c.saveBtn || "Save")}</button></div></form>` : `
-          <div class="modal-body"><div class="room-tpl-list">${state.botList.map((bot) => `<div class="mobile-contact-row is-split"><button type="button" class="mobile-contact-main-btn" data-action="chat-bot" data-bot-id="${esc(bot.botId)}">${esc(bot.name || bot.botId)}</button><button type="button" class="btn btn-compact" data-action="edit-bot" data-bot-id="${esc(bot.botId)}">${esc(c.botEdit || "Edit Bot")}</button></div>`).join("")}</div></div>
+            ${d.agentsSupported ? `<div class="field-group"><label class="field-label" for="bot-agents">${esc(c.botAgents || "Behavior rules (optional)")}</label><textarea class="field-input field-textarea" id="bot-agents" name="agents" rows="3">${esc(d.agents || "")}</textarea></div>` : ""}
+          </fieldset></div><div class="modal-foot"><button type="button" class="btn" data-action="close-modals" ${state.botSaving ? "disabled" : ""}>${esc(c.cancelBtn || "Cancel")}</button><button class="btn btn-gold" type="submit" ${state.botSaving || (!perm?.selected && !canPreservePermission) ? "disabled" : ""}>${esc(state.botSaving ? wbCopy().filesSaving || "Saving..." : c.saveBtn || "Save")}</button></div></form>` : `
+          <div class="modal-body"><div class="room-tpl-list">${state.botList.map((bot) => `<div class="mobile-contact-row is-split"><button type="button" class="mobile-contact-main-btn" data-action="chat-bot" data-bot-id="${esc(bot.botId)}" ${bot.enabled === false ? "disabled" : ""}>${esc(bot.name || bot.botId)}</button><button type="button" class="btn btn-compact" data-action="edit-bot" data-bot-id="${esc(bot.botId)}">${esc(c.botEdit || "Edit Bot")}</button></div>`).join("")}</div></div>
           <div class="modal-foot"><button type="button" class="btn btn-gold" data-action="create-bot">${esc(c.botCreate || "Create Bot")}</button></div>`}
         </div>
       </div>`;
   }
   if (state.roomModal) {
     return renderRoomModalsMarkup({ state, copy: roomCopy(), wbCopy: wbCopy(), icons: ICONS, engineLabel, renderEngineIcon: renderEngineIconMarkup,
-      modelOptions: resolveModelOptionsForEngine,
+      modelOptions: (engine) => resolveModelOptionsForEngine(engine).map((item) => ({ ...item, label: modelDisplayLabel(engine, item.id) })),
       effortOptions: (engine, model) => resolveEngineCatalog(engine)?.supportsEffort ? resolveEffortOptionsForEngine(engine, model) : [],
       formatEffort: effortDisplayLabel,
-      effortLabel: UI_COPY.session.effortLabel, defaultLabel: UI_COPY.session.effortDefault });
+      effortLabel: UI_COPY.session.effortLabel, defaultLabel: UI_COPY.session.effortDefault, modelDefaultLabel: UI_COPY.session.modelDefault });
   }
   if (state.showAppInstallModal) {
     const wb = wbCopy();
@@ -24682,7 +24781,8 @@ function renderModalsMarkup() {
               ${!contact ? `<div class="field-group">
                 <label class="field-label" for="ext-contact-uri">${esc(rc.externalContactUriLabel || "Invite Link or Code")}</label>
                 <input id="ext-contact-uri" name="uri" type="text" class="field-input" data-protocol-paste-ignore="1" value="${esc(state.externalContactDraft)}" placeholder="${esc(rc.externalContactUriPlaceholder || "Paste localmcp:// invite link or 8-char code")}" ${state.addingExternalContact ? "disabled" : ""} required />
-                ${isEmbeddedAndroidShell() ? `<button type="button" class="btn btn-compact" data-action="scan-external-contact">${ICONS.qrCode}<span>${esc(rc.connectScanBtn || "Scan QR")}</span></button>` : ""}
+                ${isEmbeddedAndroidShell() || canScanExternalContactInBrowser() ? `<button type="button" class="btn btn-compact" data-action="${state.externalContactCameraActive ? "stop-contact-camera" : "scan-external-contact"}">${ICONS.qrCode}<span>${esc(state.externalContactCameraActive ? rc.cancelBtn || "Cancel" : rc.connectScanBtn || "Scan QR")}</span></button>` : ""}
+                ${state.externalContactCameraActive ? '<video id="ext-contact-camera" autoplay muted playsinline style="width:100%;max-height:240px;object-fit:contain"></video>' : ""}
                 <div id="ext-contact-preview" class="field-hint" aria-live="polite">${previewValid ? esc(preview.text) : ""}</div>
               </div>` : `
               <div class="field-group">
@@ -27225,7 +27325,7 @@ document.addEventListener("click", async (e) => {
     const stored = state.botDeliveries.get(botDeliveryKey(id));
     const pending = stored && /^[a-zA-Z0-9_-]{1,128}$/.test(String(stored.id || "")) && ["session", "messages"].includes(stored.endpoint) ? stored : null;
     state.botEditor = null;
-    state.botChat = { id, name: result.data.bot.name || id, runtime: result.data.runtime || {}, timeline: [], draft: "", pending };
+    state.botChat = { id, name: result.data.bot.name || id, runtime: result.data.runtime || {}, permissions: result.data.bot.permissions || {}, permissionReady: !result.data.runtime?.sessionId, timeline: [], draft: "", pending };
     state.botManagerOpen = true;
     render({ skipHistorySync: true });
     await refreshBotChat();
@@ -27236,6 +27336,12 @@ document.addEventListener("click", async (e) => {
   if (action === "refresh-bot-chat") {
     await refreshBotChat();
     scheduleBotChatRefresh();
+    return;
+  }
+
+  if (action === "refresh-bot-permission") {
+    const engine = document.getElementById("bot-engine")?.value || "";
+    if (engine) await loadBotPermissionOptions(engine, state.botEditor?.permissions?.engineModes?.[engine] || "");
     return;
   }
 
@@ -27253,7 +27359,7 @@ document.addEventListener("click", async (e) => {
         pushToast(result.data?.error || roomCopy().botUnavailable || "Bot is not ready", true);
         return;
       }
-      state.botEditor = { ...result.data.bot, runtime: result.data.runtime, soul: result.data.soul || "", memory: result.data.memory || "" };
+      state.botEditor = { ...result.data.bot, originalEngine: result.data.bot.defaultEngine || "", runtime: result.data.runtime, soul: result.data.soul || "", memory: result.data.memory || "", agentsSupported: typeof result.data.agents === "string", agents: result.data.agents || "" };
       state.botManagerOpen = true;
     } else {
       state.botEditor = { name: "", soul: "", memory: "", permissions: { engineModes: {} } };
@@ -27274,8 +27380,16 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "scan-external-contact") {
-    state.externalContactScanPending = true;
-    if (!startMobileQrScan()) state.externalContactScanPending = false;
+    if (isEmbeddedAndroidShell()) {
+      state.externalContactScanPending = true;
+      if (!startMobileQrScan()) state.externalContactScanPending = false;
+    } else await startExternalContactCamera();
+    return;
+  }
+
+  if (action === "stop-contact-camera") {
+    stopExternalContactCamera();
+    render({ skipHistorySync: true });
     return;
   }
 
@@ -30452,8 +30566,8 @@ document.addEventListener("change", async (e) => {
         state.botEditor.defaultModel = "";
         state.botEditor.defaultEffort = "";
       }
-      model.replaceChildren(new Option(UI_COPY.session.effortDefault || "Default", ""));
-      for (const item of resolveModelOptionsForEngine(engine)) model.add(new Option(item.label || item.id, item.id));
+      model.replaceChildren(new Option(UI_COPY.session.modelDefault || "Default", ""));
+      for (const item of resolveModelOptionsForEngine(engine)) model.add(new Option(modelDisplayLabel(engine, item.id), item.id));
       void loadBotPermissionOptions(engine, state.botEditor?.permissions?.engineModes?.[engine] || "");
     }
     if (e.target.id === "bot-model" && state.botEditor) {
@@ -30476,7 +30590,8 @@ document.addEventListener("change", async (e) => {
   if (e.target.id === "bot-permission") {
     if (state.botPermissionState) state.botPermissionState.selected = e.target.value;
     const save = document.querySelector('#bot-editor-form button[type="submit"]');
-    if (save) save.disabled = !e.target.value;
+    const canPreserve = Boolean(state.botEditor?.botId && state.botEditor.originalEngine === document.getElementById("bot-engine")?.value);
+    if (save) save.disabled = state.botSaving || (!e.target.value && !canPreserve);
     return;
   }
   if (e.target.id === "tpl-engine" || e.target.id === "tpl-model") {
@@ -30485,8 +30600,8 @@ document.addEventListener("change", async (e) => {
     const effort = document.getElementById("tpl-effort");
     const group = document.getElementById("tpl-effort-group");
     if (e.target.id === "tpl-engine" && model) {
-      model.replaceChildren(new Option(UI_COPY.session.effortDefault || "Default", ""));
-      for (const item of resolveModelOptionsForEngine(engine)) model.add(new Option(item.label || item.id, item.id));
+      model.replaceChildren(new Option(UI_COPY.session.modelDefault || "Default", ""));
+      for (const item of resolveModelOptionsForEngine(engine)) model.add(new Option(modelDisplayLabel(engine, item.id), item.id));
     }
     if (effort) {
       const values = resolveEngineCatalog(engine)?.supportsEffort ? resolveEffortOptionsForEngine(engine, model?.value || "") : [];
@@ -30650,8 +30765,8 @@ document.addEventListener("input", async (e) => {
     state.externalContactEditDraft[key] = e.target.value;
     return;
   }
-  if (state.botEditor && ["bot-name", "bot-soul", "bot-memory"].includes(e.target.id)) {
-    const key = e.target.id === "bot-name" ? "name" : e.target.id === "bot-soul" ? "soul" : "memory";
+  if (state.botEditor && ["bot-name", "bot-soul", "bot-memory", "bot-agents"].includes(e.target.id)) {
+    const key = e.target.id === "bot-name" ? "name" : e.target.id === "bot-soul" ? "soul" : e.target.id === "bot-memory" ? "memory" : "agents";
     state.botEditor[key] = e.target.value;
     return;
   }
@@ -30691,6 +30806,7 @@ document.addEventListener("input", async (e) => {
           c.externalContactUnverified || "Link details are unverified",
           `${c.externalContactPreviewName || "Name"}: ${info.name || unknown}`,
           `${c.externalContactPreviewDevice || "Device"}: ${info.platform || unknown}`,
+          `${c.externalContactPreviewOwner || "Owner"}: ${unknown}`,
           `${c.externalContactPreviewStatus || "Status"}: ${unknown}`,
         ].join(" · ");
         state.externalContactPreview = { uri: raw, text: previewText };
@@ -32128,7 +32244,7 @@ document.addEventListener("submit", async (e) => {
   if (e.target.id === "bot-chat-form") {
     e.preventDefault();
     const chat = state.botChat;
-    if (!chat || chat.pending || state.botSaving) return;
+    if (!chat || chat.pending || state.botSaving || !chat.permissionReady) return;
     const content = String(new FormData(e.target).get("content") || "").trim();
     if (!content) return;
     chat.refreshSeq = (chat.refreshSeq || 0) + 1;
@@ -32137,7 +32253,12 @@ document.addEventListener("submit", async (e) => {
     chat.pending = pending;
     chat.pendingStatus = "running";
     state.botDeliveries.set(deliveryKey, pending);
-    persistBotDeliveries();
+    if (!persistBotDeliveries()) {
+      state.botDeliveries.delete(deliveryKey);
+      chat.pending = null;
+      pushToast(roomCopy().botStorageUnavailable || "Cannot save delivery status; check browser storage", true);
+      return;
+    }
     state.botSaving = true;
     render({ skipHistorySync: true });
     try {
@@ -32168,9 +32289,11 @@ document.addEventListener("submit", async (e) => {
     if (state.botSaving || !state.botEditor) return;
     const fd = new FormData(e.target);
     const engine = String(fd.get("engine") || "").trim();
-    const mode = String(fd.get("permission") || "").trim();
+    const mode = String(fd.get("permission") || state.botEditor.permissions?.engineModes?.[engine] || "").trim();
     const name = String(fd.get("name") || "").trim();
-    if (!name || !engine || !mode) return;
+    const canPreservePermission = Boolean(state.botEditor.botId && state.botEditor.originalEngine === engine);
+    if (!name || !engine || (!mode && !canPreservePermission)) return;
+    if (!canPreservePermission && (state.botPermissionState?.engine !== engine || state.botPermissionState?.selected !== mode)) return;
     const d = state.botEditor;
     const deviceId = state.activeDeviceId || state.deviceId || "";
     const requireSameDevice = () => {
@@ -32179,25 +32302,34 @@ document.addEventListener("submit", async (e) => {
     const model = String(fd.get("model") || "");
     const effortGroup = document.getElementById("bot-effort-group");
     const effort = effortGroup?.style.display === "none" && d.defaultEngine === engine && d.defaultModel === model ? d.defaultEffort || "" : String(fd.get("effort") || "");
-    const body = { name, defaultEngine: engine, defaultModel: model, defaultEffort: effort, permissions: { engineModes: { ...(d.permissions?.engineModes || {}), [engine]: mode } } };
-    Object.assign(d, body, { soul: String(fd.get("soul") || ""), memory: String(fd.get("memory") || "") });
+    const engineModes = { ...(d.permissions?.engineModes || {}) };
+    if (mode) engineModes[engine] = mode;
+    const body = { name, defaultEngine: engine, defaultModel: model, defaultEffort: effort, permissions: { engineModes } };
+    Object.assign(d, { name, defaultEngine: engine, defaultModel: model, defaultEffort: effort, soul: String(fd.get("soul") || ""), memory: String(fd.get("memory") || ""), ...(d.agentsSupported ? { agents: String(fd.get("agents") || "") } : {}) });
     state.botSaving = true;
     render({ skipHistorySync: true });
     try {
       if (!d.botId && !d.createId) d.createId = createClientMsgId();
       if (!d.botId && d.createAttempted) {
         const existing = await apiFetch(`/api/ui/bots/${encodeURIComponent(d.createId)}`);
-        if (existing.ok && existing.data?.bot) d.botId = d.createId;
+        if (existing.ok && existing.data?.bot) {
+          d.botId = d.createId;
+          d.permissions = existing.data.bot.permissions || d.permissions;
+        }
         else if (existing.status !== 404) throw new Error(existing.data?.error || roomCopy().botUnavailable || "Bot is not ready");
       }
       requireSameDevice();
       const creating = !d.botId;
       if (creating) d.createAttempted = true;
-      const result = await apiFetch(creating ? "/api/ui/bots" : `/api/ui/bots/${encodeURIComponent(d.botId)}`, { method: creating ? "POST" : "PATCH", body: JSON.stringify(creating ? { ...body, botId: d.createId } : body) });
+      const patchBody = { ...body };
+      if (!creating && JSON.stringify(d.permissions?.engineModes || {}) === JSON.stringify(body.permissions.engineModes)) delete patchBody.permissions;
+      const result = await apiFetch(creating ? "/api/ui/bots" : `/api/ui/bots/${encodeURIComponent(d.botId)}`, { method: creating ? "POST" : "PATCH", body: JSON.stringify(creating ? { ...body, botId: d.createId } : patchBody) });
       if (!result.ok || !result.data?.bot) throw new Error(result.data?.error || roomCopy().botUnavailable || "Bot is not ready");
       d.botId = result.data.bot.botId;
       d.permissions = body.permissions;
-      for (const [name, content] of [["SOUL.md", String(fd.get("soul") || "")], ["MEMORY.md", String(fd.get("memory") || "")]]) {
+      const documents = [["SOUL.md", String(fd.get("soul") || "")], ["MEMORY.md", String(fd.get("memory") || "")]];
+      if (d.agentsSupported) documents.push(["AGENTS.md", String(fd.get("agents") || "")]);
+      for (const [name, content] of documents) {
         requireSameDevice();
         const saved = await apiFetch(`/api/ui/bots/${encodeURIComponent(d.botId)}/documents`, { method: "PUT", body: JSON.stringify({ name, content }) });
         if (!saved.ok) throw new Error(saved.data?.error || roomCopy().botUnavailable || "Bot is not ready");
@@ -32483,6 +32615,7 @@ document.addEventListener("submit", async (e) => {
     const editingId = state.externalContactEditingId;
     if (!uri && !editingId) return;
     if (!editingId && state.externalContactPreview?.uri !== uri) return;
+    stopExternalContactCamera();
     if (editingId) state.externalContactEditDraft = { alias, ownerLabel, defaultEngine, note };
     state.addingExternalContact = true;
     render({ skipHistorySync: true });
@@ -32679,17 +32812,11 @@ document.addEventListener("submit", async (e) => {
   if (e.target.id === "room-template-form") {
     e.preventDefault();
     const fd = new FormData(e.target);
-    const mountsRaw = String(fd.get("mountBoundaries") || "").trim();
     const payload = {
       name: String(fd.get("name") || "").trim(),
       engine: String(fd.get("engine") || "auto").trim(),
       defaultModel: String(fd.get("defaultModel") || "").trim(),
       defaultEffort: String(fd.get("defaultEffort") || "").trim(),
-      sandboxRoot: String(fd.get("sandboxRoot") || "").trim(),
-      mountBoundaries: mountsRaw ? mountsRaw.split(",").map((s) => s.trim()).filter(Boolean) : [],
-      policyMd: String(fd.get("policyMd") || "").trim(),
-      policyAckToken: String(fd.get("policyAckToken") || "").trim(),
-      rolePrompt: String(fd.get("rolePrompt") || "").trim(),
     };
     const res = await apiFetch("/api/ui/bot-templates", {
       method: "POST",

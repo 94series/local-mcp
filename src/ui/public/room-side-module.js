@@ -1004,7 +1004,7 @@ export function renderRoomRightPaneMarkup({
   `;
 }
 
-export function renderRoomModalsMarkup({ state, copy = {}, wbCopy = {}, icons = {}, engineLabel = (e) => e, renderEngineIcon = null, modelOptions = () => [], effortOptions = () => [], formatEffort = (e) => e, effortLabel = "Reasoning", defaultLabel = "Default" } = {}) {
+export function renderRoomModalsMarkup({ state, copy = {}, wbCopy = {}, icons = {}, engineLabel = (e) => e, renderEngineIcon = null, modelOptions = () => [], effortOptions = () => [], formatEffort = (e) => e, effortLabel = "Reasoning", defaultLabel = "Default", modelDefaultLabel = "Default" } = {}) {
   const modal = state.roomModal;
   if (!modal) return "";
 
@@ -1140,7 +1140,7 @@ export function renderRoomModalsMarkup({ state, copy = {}, wbCopy = {}, icons = 
                 <div class="field-group">
                   <label class="field-label" for="tpl-model">${esc(copy.templateModelLabel || "Default Model")}</label>
                   <select id="tpl-model" name="defaultModel" class="field-input">
-                    <option value="">${esc(defaultLabel)}</option>
+                    <option value="">${esc(modelDefaultLabel)}</option>
                     ${models.map((m) => `<option value="${esc(m.id)}">${esc(m.label || m.id)}</option>`).join("")}
                   </select>
                 </div>
@@ -1150,28 +1150,6 @@ export function renderRoomModalsMarkup({ state, copy = {}, wbCopy = {}, icons = 
                     <option value="">${esc(defaultLabel)}</option>
                     ${efforts.map((e) => `<option value="${esc(e)}">${esc(formatEffort(e))}</option>`).join("")}
                   </select>
-                </div>
-                <div class="field-group">
-                  <label class="field-label" for="tpl-sandbox">${esc(copy.templateSandboxLabel || "Sandbox Root")}</label>
-                  <input id="tpl-sandbox" name="sandboxRoot" type="text" class="field-input" value="${esc(state.allowedRoots?.[0] || "")}" />
-                </div>
-              </div>
-              <div class="field-group">
-                <label class="field-label" for="tpl-mounts">${esc(copy.templateMountsLabel || "Mount Boundaries (comma)")}</label>
-                <input id="tpl-mounts" name="mountBoundaries" type="text" class="field-input" />
-              </div>
-              <div class="field-group">
-                <label class="field-label" for="tpl-policy">${esc(copy.templatePolicyLabel || "POLICY.md")}</label>
-                <textarea id="tpl-policy" name="policyMd" rows="2" class="field-input field-textarea"></textarea>
-              </div>
-              <div class="room-form-grid">
-                <div class="field-group">
-                  <label class="field-label" for="tpl-ack">${esc(copy.templateAckLabel || "POLICY_ACK Token")}</label>
-                  <input id="tpl-ack" name="policyAckToken" type="text" class="field-input" />
-                </div>
-                <div class="field-group">
-                  <label class="field-label" for="tpl-role">${esc(copy.templateRoleLabel || "Role Directive")}</label>
-                  <input id="tpl-role" name="rolePrompt" type="text" class="field-input" />
                 </div>
               </div>
             </form>

@@ -66,10 +66,32 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
     const page = await context.newPage();
     page.setDefaultTimeout(15000);
     await page.setViewportSize({ width, height });
+    if (width === 375) {
+      await page.addInitScript((value) => {
+        window.__cameraRequests = 0;
+        window.BarcodeDetector = class { async detect() { return [{ rawValue: value }]; } };
+        Object.defineProperty(navigator.mediaDevices, "getUserMedia", { configurable: true, value: async () => {
+          window.__cameraRequests++;
+          const canvas = document.createElement("canvas");
+          canvas.width = 40; canvas.height = 40;
+          canvas.getContext("2d").fillRect(0, 0, 40, 40);
+          const stream = canvas.captureStream(5);
+          window.__testCameraTrack = stream.getVideoTracks()[0];
+          return stream;
+        } });
+      }, invite);
+    }
     const errors = [];
+    let expectedPermissionErrors = 0;
     page.on("pageerror", (error) => errors.push(error.message));
     page.on("console", (message) => {
-      if (message.type() === "error" && !/ERR_CONNECTION_RESET/.test(message.text())) errors.push(message.text());
+      if (message.type() !== "error" || /ERR_CONNECTION_RESET/.test(message.text())) return;
+      const location = message.location().url;
+      if (width === 375 && location.includes("/api/ui/bots/permission-options?engine=claude") && message.text() === "Failed to load resource: the server responded with a status of 503 (Service Unavailable)") {
+        expectedPermissionErrors += 1;
+        return;
+      }
+      errors.push(message.text());
     });
     let joins = 0;
     let updateBody;
@@ -83,13 +105,26 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
     let chatSent = null;
     let chatFollowup = null;
     let chatUncertain = false;
+    let permissionLive = true;
+    let permissionFail = false;
+    let offlinePatch;
     const botDocuments = [];
     await page.route("**/api/ui/bots**", async (route) => {
         const request = route.request();
         const pathname = new URL(request.url()).pathname;
-        if (pathname.endsWith("/permission-options")) return route.fulfill({ json: { ok: true, available: true, mode: "on-request", options: [{ id: "on-request", label: "On Request" }] } });
-        if (pathname === "/api/ui/bots" && request.method() === "GET") return route.fulfill({ json: { ok: true, bots: [{ botId: "saved-bot", name: "Pinned Bot", defaultEngine: "codex" }] } });
-        if (pathname === "/api/ui/bots/saved-bot" && request.method() === "GET") return route.fulfill({ json: { ok: true, bot: { botId: "saved-bot", name: "Pinned Bot", defaultEngine: "codex", permissions: { engineModes: { codex: "on-request" } } }, runtime: chatRuntime, soul: "Saved soul", memory: "Saved memory" } });
+        if (pathname.endsWith("/permission-options")) {
+          if (permissionFail) return route.fulfill({ status: 503, json: { ok: false } });
+          const query = new URL(request.url()).searchParams;
+          return route.fulfill({ json: query.get("engine") === "old-engine" ? { ok: true, available: false, options: [] } : { ok: true, available: true, live: query.has("sessionId") && permissionLive, mode: "on-request", options: [{ id: "on-request", label: "On Request" }] } });
+        }
+        if (pathname === "/api/ui/bots" && request.method() === "GET") return route.fulfill({ json: { ok: true, bots: [{ botId: "saved-bot", name: "Pinned Bot", defaultEngine: "codex" }, { botId: "offline-bot", name: "Offline Bot", defaultEngine: "old-engine" }] } });
+        if (pathname === "/api/ui/bots/offline-bot" && request.method() === "GET") return route.fulfill({ json: { ok: true, bot: { botId: "offline-bot", name: "Offline Bot", defaultEngine: "old-engine", permissions: { engineModes: { "old-engine": "safe" } } }, runtime: {}, soul: "Offline soul", memory: "Offline memory" } });
+        if (pathname === "/api/ui/bots/offline-bot" && request.method() === "PATCH") {
+          offlinePatch = request.postDataJSON();
+          return route.fulfill({ json: { ok: true, bot: { botId: "offline-bot", ...offlinePatch, permissions: { engineModes: { "old-engine": "safe" } } } } });
+        }
+        if (pathname === "/api/ui/bots/saved-bot" && request.method() === "GET") return route.fulfill({ json: { ok: true, bot: { botId: "saved-bot", name: "Pinned Bot", defaultEngine: "codex", permissions: { engineModes: { codex: "on-request" } } }, runtime: chatRuntime, soul: "Saved soul", memory: "Saved memory", agents: "Saved rules" } });
+        if (pathname === "/api/ui/bots/saved-bot" && request.method() === "PATCH") return route.fulfill({ json: { ok: true, bot: { botId: "saved-bot", ...request.postDataJSON() } } });
         if (pathname === "/api/ui/bots/saved-bot/session" && request.method() === "GET") return route.fulfill({ json: { ok: true, session: { timeline: [{ kind: "assistant", text: "Real session reply" }] } } });
         if (pathname === "/api/ui/bots/saved-bot/session" && request.method() === "POST") {
           chatSent = request.postDataJSON();
@@ -156,10 +191,27 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
     await page.goto(`${origin}/remote/chat`, { waitUntil: "domcontentloaded" });
     await page.locator('[data-action="mobile-switch-tab"][data-mobile-tab="contacts"]').first().evaluate((button) => button.click());
     if (width === 375) {
-      await page.locator('[data-action="edit-bot"][data-bot-id="saved-bot"]').click();
+      await page.locator('[data-action="edit-bot"][data-bot-id="offline-bot"]').click();
+      assert.equal(await page.locator("#bot-engine").isDisabled(), true);
+      await page.locator("#bot-memory").fill("Edited while unavailable");
+      await page.locator('#bot-editor-form button[type="submit"]').click();
+      await page.waitForTimeout(500);
+      assert.equal(Object.hasOwn(offlinePatch, "permissions"), false);
+      assert.ok(botDocuments.some((document) => document.name === "MEMORY.md" && document.content === "Edited while unavailable"));
+      botDocuments.length = 0;
+      await page.locator('#bot-manager-modal [data-action="close-modals"]').last().click();
+      await page.locator("#bot-manager-modal").waitFor({ state: "detached" });
+      await page.locator('[data-tab-panel="contacts"] [data-action="edit-bot"][data-bot-id="saved-bot"]').click();
       assert.equal(await page.locator("#bot-soul").inputValue(), "Saved soul");
       assert.equal(await page.locator("#bot-memory").inputValue(), "Saved memory");
-      await page.locator('[data-action="close-modals"]:visible').last().click();
+      assert.equal(await page.locator("#bot-agents").inputValue(), "Saved rules");
+      await page.locator("#bot-agents").fill("Updated rules");
+      await page.locator('#bot-editor-form button[type="submit"]').click();
+      await page.waitForTimeout(500);
+      assert.ok(botDocuments.some((document) => document.name === "AGENTS.md" && document.content === "Updated rules"));
+      botDocuments.length = 0;
+      await page.locator('#bot-manager-modal [data-action="close-modals"]').last().click();
+      await page.locator("#bot-manager-modal").waitFor({ state: "detached" });
       await page.locator('[data-action="edit-external-contact"]').click();
       const edit = page.locator("#external-contact-modal");
       await edit.locator("#ext-contact-owner").fill("Updated");
@@ -183,7 +235,13 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
       }, invite);
       assert.equal(intercepted, false, "paste must stay in the contact form");
     }
-    await modal.locator("#ext-contact-uri").fill(invite);
+    if (width === 375) {
+      assert.equal(await page.evaluate(() => window.__cameraRequests), 0);
+      await modal.locator('[data-action="scan-external-contact"]').click();
+      await page.waitForFunction(() => document.querySelector("#ext-contact-uri")?.value?.includes("external_device"));
+      assert.equal(await page.evaluate(() => window.__cameraRequests), 1);
+      assert.equal(await page.evaluate(() => window.__testCameraTrack.readyState), "ended");
+    } else await modal.locator("#ext-contact-uri").fill(invite);
     await modal.locator("#ext-contact-preview").getByText(/Remote device/).waitFor();
     assert.equal(joins, 0);
     await page.waitForTimeout(500);
@@ -198,6 +256,7 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
     if (width === 375) {
       await page.locator('[data-action="room-open-templates-modal"]').click();
       const template = page.locator("#room-template-form");
+      assert.equal(await template.locator("#tpl-sandbox, #tpl-mounts, #tpl-policy, #tpl-ack, #tpl-role").count(), 0);
       await template.locator("#tpl-name").fill("Test Bot");
       await template.locator("#tpl-engine").selectOption("claude");
       assert.equal(await template.locator("#tpl-effort-group").isVisible(), false);
@@ -211,6 +270,8 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
       assert.equal(templateBody.engine, "codex");
       assert.equal(templateBody.defaultModel, "model-a");
       assert.equal(templateBody.defaultEffort, "high");
+      assert.equal(Object.hasOwn(templateBody, "sandboxRoot"), false);
+      assert.equal(Object.hasOwn(templateBody, "policyMd"), false);
       await page.locator('[data-action="close-modals"]:visible').last().click();
     }
     await page.locator('[data-action="open-bot-manager"]').click();
@@ -223,6 +284,14 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
     if (width === 375) {
       await botForm.locator("#bot-name").fill("Test Bot");
+      permissionFail = true;
+      const failedPermission = page.waitForResponse((response) => response.url().includes("/permission-options?engine=claude") && response.status() === 503);
+      await botForm.locator("#bot-engine").selectOption("claude");
+      await failedPermission;
+      await botForm.locator("#bot-permission-retry").waitFor({ state: "visible" });
+      permissionFail = false;
+      await botForm.locator("#bot-permission-retry").click();
+      await botForm.locator("#bot-permission-retry").waitFor({ state: "hidden" });
       await botForm.locator("#bot-engine").selectOption("codex");
       await botForm.locator("#bot-model").selectOption("model-a");
       await botForm.locator("#bot-effort").selectOption("high");
@@ -265,6 +334,17 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
     if (width === 375) {
       await chatForm.locator("#bot-chat-input").fill("Hello Bot");
+      await page.evaluate(() => {
+        window.__originalStorageSetItem = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (key, value) {
+          if (key === "lmcp_ui_bot_deliveries") throw new Error("storage unavailable");
+          return window.__originalStorageSetItem.call(this, key, value);
+        };
+      });
+      await chatForm.locator('button[type="submit"]').click();
+      await page.waitForTimeout(200);
+      assert.equal(chatSent, null, "sending must stop if the delivery id cannot be persisted");
+      await page.evaluate(() => { Storage.prototype.setItem = window.__originalStorageSetItem; });
       await chatForm.locator('button[type="submit"]').click();
       await page.waitForTimeout(500);
       assert.equal(chatSent.content, "Hello Bot");
@@ -275,6 +355,13 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
       await page.waitForFunction(() => !document.querySelector('#bot-chat-form button[type="submit"]')?.disabled);
       assert.equal(await chatForm.locator('button[type="submit"]').isDisabled(), false);
       assert.match(await chatForm.locator("#bot-chat-history").innerText(), /Real session reply/);
+      permissionLive = false;
+      await chatForm.locator('[data-action="refresh-bot-chat"]').click();
+      await page.waitForFunction(() => document.querySelector('#bot-chat-form button[type="submit"]')?.disabled);
+      assert.match(await chatForm.locator("#bot-chat-status").innerText(), /无法验证/);
+      permissionLive = true;
+      await chatForm.locator('[data-action="refresh-bot-chat"]').click();
+      await page.waitForFunction(() => !document.querySelector('#bot-chat-form button[type="submit"]')?.disabled);
       await chatForm.locator("#bot-chat-input").fill("Follow up");
       await chatForm.locator('button[type="submit"]').click();
       await page.waitForFunction(() => !document.querySelector('#bot-chat-form button[type="submit"]')?.disabled);
@@ -291,6 +378,7 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
       await page.locator('[data-action="chat-bot"][data-bot-id="saved-bot"]').last().click();
       assert.equal(await page.locator('#bot-chat-form button[type="submit"]').isDisabled(), true);
     }
+    assert.equal(expectedPermissionErrors, width === 375 ? 1 : 0);
     assert.deepEqual(errors, []);
     await page.close();
   }

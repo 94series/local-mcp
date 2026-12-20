@@ -182,7 +182,7 @@ test("Contacts tab and room picker separate own devices from external contacts",
     activeDeviceId: "self_1",
     rooms: [],
     engines: [{ engine: "codex", installed: true, available: true }],
-    bots: [{ botId: "bot_1", name: "My assistant", defaultEngine: "codex" }],
+    bots: [{ botId: "bot_1", name: "My assistant", defaultEngine: "codex" }, { botId: "bot_off", name: "Disabled assistant", enabled: false }],
     templates: [],
     copy: {
       contactsDevicesTag: "Connected Devices",
@@ -199,6 +199,7 @@ test("Contacts tab and room picker separate own devices from external contacts",
   assert.ok(html.includes("contact-add-to-room"));
   assert.ok(html.includes("edit-external-contact"));
   assert.ok(html.indexOf("My assistant") < html.indexOf('data-engine="codex"'));
+  assert.match(html, /data-action="chat-bot" data-bot-id="bot_off" disabled/);
 
   const templateHtml = renderRoomModalsMarkup({
     state: { roomModal: "templates", engines: [{ engine: "codex", installed: true }, { engine: "missing-engine", installed: false }] },
