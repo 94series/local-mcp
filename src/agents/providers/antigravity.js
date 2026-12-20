@@ -915,10 +915,9 @@ export function createAntigravityAdapter({
           !isTranscriptStillAtBaseline(tail, inferred, task, nowMs, staleReplyWaitWindowMs)
         ) {
           return {
-            status: "completed",
+            status: "working",
             pid: null,
-            statusMessage: "Antigravity CLI turn completed",
-            result: { summary: inferred.summary, sessionId: task.sessionId },
+            statusMessage: "Antigravity 已有回复，但无法确认是否属于此任务，请检查会话并明确报告结果。",
           };
         }
         return {
@@ -1137,12 +1136,8 @@ export function createAntigravityAdapter({
           }
         }
         return {
-          status: "completed",
-          statusMessage: "Antigravity turn completed",
-          result: {
-            summary: inferred.summary,
-            sessionId: task.sessionId,
-          },
+          status: "working",
+          statusMessage: "Antigravity 已有回复，但无法确认是否属于此任务，请检查会话并明确报告结果。",
         };
       }
       if (status === "input_required") {

@@ -1436,7 +1436,7 @@ test("antigravity adapter inspect waits for background command and active subage
     assert.equal(res2.status, "working");
     assert.match(res2.statusMessage, /Dispatched researcher subagent/);
 
-    // Phase 3: background task and subagent done -> parent writes final answer -> inspect completes with final answer
+    // A completed planner response alone does not establish which task produced it.
     phase = "done";
     writeParent([
       { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", content: "Fix subscription" },
@@ -1470,8 +1470,24 @@ test("antigravity adapter inspect waits for background command and active subage
       },
     ]);
     const res3 = await adapter.inspect(baseTask);
-    assert.equal(res3.status, "completed");
-    assert.equal(res3.result.summary, "Fixed! Updated Google Play CDN rules to US-AI group.");
+    assert.equal(res3.status, "working");
+    assert.match(res3.statusMessage, /无法确认/);
+
+    for (const entries of [
+      [
+        { source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", content: "Unrelated manual turn" },
+        { source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: "Other turn finished" },
+      ],
+      [
+        { source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", content: "Quoted [Task tsk_test_bg_1]" },
+        { source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: "Quoted task finished" },
+      ],
+    ]) {
+      writeParent(entries);
+      const ambiguous = await adapter.inspect(baseTask);
+      assert.equal(ambiguous.status, "working");
+      assert.match(ambiguous.statusMessage, /无法确认/);
+    }
   } finally {
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }

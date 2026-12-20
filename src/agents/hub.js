@@ -3771,15 +3771,17 @@ export class AgentHub {
       if (TERMINAL_TASK_STATUSES.has(task.status)) {
         throw new Error(`Task ${task.taskId} is already in terminal state '${task.status}'.`);
       }
-      if (result_text) {
-        this.store.appendTaskOutput(task.taskId, `${result_text}\n`);
+      if (action === "complete" && !String(result_text || "").trim() && !String(message || "").trim()) {
+        throw new Error("完成任务需要提供结果或说明。");
       }
+      const reportedOutput = String(result_text || "").trim() ? result_text : action === "complete" ? message : "";
+      if (reportedOutput) this.store.appendTaskOutput(task.taskId, `${reportedOutput}\n`);
       const patch =
         action === "complete"
           ? {
               status: "completed",
               statusMessage: message || "Completed by target agent",
-              result: { summary: result_text || message || "Completed" },
+              result: { summary: reportedOutput },
             }
           : action === "fail"
           ? {

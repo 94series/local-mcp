@@ -14,6 +14,7 @@ import { resolveAcpFinalResult } from "../../src/agents/acp-runner.js";
 import { parseZCodeLine } from "../../src/agents/providers/zcode.js";
 import { parseDoubaoLine } from "../../src/agents/providers/doubao.js";
 import { parseClaudeLine } from "../../src/agents/providers/claude.js";
+import { createAgentTools } from "../../src/tools/agents.js";
 
 test("quota errors are structured and ordinary assistant text is not treated as an error", () => {
   assert.equal(detectQuotaSignal("The documentation describes HTTP 429", { engine: "codex" }), null);
@@ -88,6 +89,34 @@ test("dispatch does not call an engine when its selected model is exhausted", as
     });
     assert.equal(called, false);
     assert.equal(hub.store.listTasks().length, 0);
+  } finally {
+    hub.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("explicit result reports require content and affect only the selected task", async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "localmcp-quota-test-"));
+  const hub = createAgentHub({ baseDir: home, defaultCwd: home, providers: new Map(), quotaService: null });
+  try {
+    const first = hub.store.createTask({ engine: "antigravity" });
+    const second = hub.store.createTask({ engine: "antigravity" });
+    const tool = createAgentTools({
+      config: { state: { allowAgents: true } }, agentHub: hub,
+      auth: { requireCapability: (_name, _enabled, _pin, caller) => { if (!caller?.allowed) throw new Error("denied"); } },
+    }).find((item) => item.name === "agent_result");
+    await assert.rejects(tool.handler({ task_id: first.taskId, action: "complete", result_text: "blocked" }, { authContext: { allowed: false } }), /denied/);
+    await assert.rejects(hub.getOrUpdateResult({ task_id: first.taskId, action: "complete", result_text: " ", message: "\t" }), /需要提供结果或说明/);
+    assert.equal(hub.store.getTask(first.taskId).status, "working");
+    assert.equal(hub.store.readTaskOutput(first.taskId).text, "");
+    const completed = await hub.getOrUpdateResult({ task_id: first.taskId, action: "complete", message: "Message result" });
+    assert.equal(completed.task.status, "completed");
+    assert.equal(completed.task.result.summary, "Message result");
+    assert.match(hub.store.readTaskOutput(first.taskId).text, /Message result/);
+    assert.equal(hub.store.getTask(second.taskId).status, "working");
+    await assert.rejects(hub.getOrUpdateResult({ task_id: first.taskId, action: "complete", result_text: "again" }), /already in terminal state/);
+    const reported = await hub.getOrUpdateResult({ task_id: second.taskId, action: "complete", result_text: "Result text" });
+    assert.equal(reported.task.result.summary, "Result text");
   } finally {
     hub.close();
     rmSync(home, { recursive: true, force: true });

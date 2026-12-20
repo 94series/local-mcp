@@ -849,13 +849,17 @@ test("authoritative cross-engine status calibration prevents old working tasks a
   const postBaseList = listing.sessions.find((s) => s.id === `antigravity:${sidPostBaseline}`);
   assert.equal(reproList?.status, "ready", "list status must not stay poisoned as running");
   assert.equal(reproList?.canStop, false);
-  assert.equal(postBaseList?.status, "ready", "post-baseline DONE log must calibrate stuck working task to ready");
+  assert.equal(postBaseList?.status, "running", "unattributed post-baseline DONE must not complete the task");
+  assert.equal(hub2.store.getTask(postBaseTask.taskId)?.status, "working", "unattributed reply must not complete the task");
 
   const reproDetail = ctl.getSessionDetail(`antigravity:${sidRepro}`);
   const postBaseDetail = ctl.getSessionDetail(`antigravity:${sidPostBaseline}`);
   assert.equal(reproDetail.session?.status, "ready", "detail status must match list ready");
   assert.equal(reproDetail.session?.canStop, false);
-  assert.equal(postBaseDetail.session?.status, "ready", "detail status must match list ready");
+  assert.equal(postBaseDetail.session?.status, "running", "detail must preserve the unverified state");
+  const reported = await hub2.getOrUpdateResult({ task_id: postBaseTask.taskId, action: "complete", result_text: "Explicitly reported result" });
+  assert.equal(reported.task.status, "completed");
+  assert.equal(reported.task.result.summary, "Explicitly reported result");
 });
 
 test("quota overview returns real Codex/other-engine telemetry and model/effort pass-through respects defaults & engine caps", async (t) => {
