@@ -738,7 +738,6 @@ test("authoritative cross-engine status calibration prevents old working tasks a
   const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
   const { createRuntimeConfig } = await import("../src/core/config.js");
   const { createAgentHub } = await import("../src/agents/hub.js");
-  const { captureTranscriptBaseline } = await import("../src/agents/providers/antigravity-transcript.js");
   const { createSessionController, scanWorkBuddySessions } = await import("../src/ui/sessions.js");
 
   const home = await realpath(await temporary(t));
@@ -760,17 +759,18 @@ test("authoritative cross-engine status calibration prevents old working tasks a
   const fourteenHoursAgo = new Date(Date.now() - 14 * 3600 * 1000);
   await utimes(agReproLog, fourteenHoursAgo, fourteenHoursAgo);
 
-  // 2. Capture a real pre-reply baseline before the assistant completes the latest turn.
+  // 2. Seed session where latest task itself is stuck working (pid: null) AFTER DONE was written post-baseline
   const sidPostBaseline = "2e35b1bc-71a7-4138-933e-250f2a3e82f5";
   const agDoneLog = path.join(home, ".gemini", "antigravity", "brain", sidPostBaseline, ".system_generated", "logs", "transcript.jsonl");
   await mkdir(path.dirname(agDoneLog), { recursive: true });
   await writeFile(
     agDoneLog,
-    JSON.stringify({ source: "USER", type: "USER_INPUT", content: "Latest prompt" }) + "\n",
+    [
+      JSON.stringify({ source: "USER", type: "USER_INPUT", content: "Latest prompt" }),
+      JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", content: "Finished cleanly.", tool_calls: [] }),
+    ].join("\n") + "\n",
     "utf8"
   );
-  const beforeReply = new Date(Date.now() - 60_000);
-  await utimes(agDoneLog, beforeReply, beforeReply);
 
   // 3. Seed stale crashed WorkBuddy DB row ('running' 3 hours ago)
   const wbDir = path.join(home, ".workbuddy");
@@ -805,12 +805,9 @@ test("authoritative cross-engine status calibration prevents old working tasks a
     pid: null,
     status: "working",
   });
-  const postBaseline = captureTranscriptBaseline(sidPostBaseline, path.join(home, ".gemini", "antigravity", "brain"));
-  hub1.store.updateTask(postBaseTask.taskId, postBaseline);
-  await writeFile(agDoneLog, [
-    JSON.stringify({ source: "USER", type: "USER_INPUT", content: "Latest prompt" }),
-    JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", content: "Finished cleanly.", tool_calls: [] }),
-  ].join("\n") + "\n", "utf8");
+  hub1.store.updateTask(postBaseTask.taskId, {
+    baseline: { mtimeMs: Date.now() - 60_000, size: 10 },
+  });
 
   // Orphaned ACP task across restart + dead OS pid task
   const acpOrphan = hub1.store.createTask({
