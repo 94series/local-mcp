@@ -3429,7 +3429,10 @@ export class AgentHub {
               launched.remoteStopSupported !== undefined ? launched.remoteStopSupported : task.remoteStopSupported,
           });
           if (launched.needsResultVerification) {
-            task = markTaskResultUnverified(this.store, task, "已尝试向目标界面发送消息，送达和任务结果尚未确认。请先检查目标会话，再决定是否重试或回报结果。") || task;
+            const action = task.sessionId
+              ? "请先检查目标会话，再决定是否重试或回报结果。"
+              : `请先检查目标界面。确认结果后可调用 agent_result(task_id="${task.taskId}", action="complete", result_text="核查结果") 回报；不要盲目重复派发。`;
+            task = markTaskResultUnverified(this.store, task, `已尝试向目标界面发送消息，送达和任务结果尚未确认。${action}`) || task;
           }
         }
         if (task.sessionId) {

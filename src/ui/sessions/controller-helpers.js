@@ -768,7 +768,7 @@ export function resolveSessionTaskCalibration(agentHub, scheduleTaskInspectRecon
         synthesizedVerification = pendingTask?.inputRequests?.result_verification || null;
         showPendingPermission = true;
       } else if (logStagnantPastTask || staleTimeout) {
-        effStatus = existing?.status || "ready";
+        effStatus = rawUiStatus;
         scheduleTaskInspectReconcile(authTask);
       } else {
         effStatus = rawUiStatus;

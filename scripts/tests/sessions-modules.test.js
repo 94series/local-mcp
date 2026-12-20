@@ -734,6 +734,19 @@ test("resolveSessionTaskCalibration ignores stale _logTerminalDone until disk mt
   assert.equal(reconcileCalls.some((c) => !c.opts?.markDone), true);
 });
 
+test("stale session preview cannot make an unresolved task appear ready", () => {
+  const now = Date.now();
+  const calls = [];
+  const task = { taskId: "stale-task", engine: "antigravity", sessionId: "session", status: "working", createdAt: new Date(now - 3_600_000).toISOString(), lastUpdatedAt: new Date(now - 3_600_000).toISOString() };
+  const result = resolveSessionTaskCalibration(
+    { acpManager: null }, (item, opts) => calls.push({ item, opts }), [task],
+    { engine: "antigravity", available: true, desktopRunning: false },
+    { status: "ready", sourceMtimeMs: now - 3_600_000, preview: "old answer" }, now
+  );
+  assert.equal(result.effStatus, "running");
+  assert.ok(calls.every(({ opts }) => !opts?.markDone));
+});
+
 test("Antigravity waiting ask_question parses stringified questions JSON, sets canStop=true, and preserves state through SQLite controller", async (t) => {
   clearSummaryCache();
   const home = await makeTempDir(t);

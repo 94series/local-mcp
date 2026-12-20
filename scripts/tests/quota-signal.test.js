@@ -109,6 +109,7 @@ test("desktop delivery stays unverified across restart until explicitly reported
     const receipt = await first.dispatchTask({ engine: "gemini", prompt: "hello", cwd: home, wait_seconds: 1 });
     const taskId = receipt.task.taskId;
     assert.equal(receipt.task.status, "input_required");
+    assert.match(receipt.task.statusMessage, /agent_result\(task_id=/);
     assert.match(first.store.readTaskOutput(taskId).text, /Delivered to desktop/);
     assert.match(first.store.readTaskOutput(taskId).text, /结果尚未确认/);
     assert.equal(deliveries, 1);
@@ -199,6 +200,26 @@ test("verification report rejects a task whose input request changed", async () 
       { requireResultVerification: { engine: "gemini", sessionId: "session-a", requestId } }
     ), /待核查任务状态已改变/);
     assert.equal(hub.store.getTask(task.taskId).inputRequests.result_verification.requestId, "new-request");
+  } finally {
+    hub.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("unverified transition does not replace an existing approval or terminal result", () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "localmcp-quota-test-"));
+  const hub = createAgentHub({ baseDir: home, defaultCwd: home, providers: new Map(), quotaService: null });
+  try {
+    const task = hub.store.createTask({ engine: "gemini" });
+    const approval = { approval: { kind: "approval", summary: "Keep this approval" } };
+    hub.store.updateTask(task.taskId, { status: "input_required", pid: 99999999, inputRequests: approval });
+    markTaskResultUnverified(hub.store, task);
+    assert.deepEqual(hub.store.getTask(task.taskId).inputRequests, approval);
+    assert.equal(hub.store.readTaskOutput(task.taskId).text, "");
+    hub.store.updateTask(task.taskId, { status: "completed", result: { summary: "verified" } });
+    markTaskResultUnverified(hub.store, task);
+    assert.equal(hub.store.getTask(task.taskId).result.summary, "verified");
+    assert.equal(hub.store.readTaskOutput(task.taskId).text, "");
   } finally {
     hub.close();
     rmSync(home, { recursive: true, force: true });
