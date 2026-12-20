@@ -2262,18 +2262,23 @@ function parseAntigravityModelConfigs(rawConfigs) {
   const thirdPartyModels = [];
   for (const c of list) {
     if (!c || typeof c !== "object") continue;
-    const remFrac = Number(c?.quotaInfo?.remainingFraction);
-    if (!Number.isFinite(remFrac)) continue;
-    const remainingPercent = Math.max(0, Math.min(100, Math.round(remFrac * 1000) / 10));
+    if (!c.quotaInfo || typeof c.quotaInfo !== "object") continue;
+    const rawFraction = c.quotaInfo.remainingFraction;
+    const remFrac = rawFraction == null || typeof rawFraction === "boolean" ||
+      (typeof rawFraction === "string" && !rawFraction.trim()) ? NaN : Number(rawFraction);
+    const remainingPercent = Number.isFinite(remFrac)
+      ? Math.max(0, Math.min(100, Math.round(remFrac * 1000) / 10))
+      : null;
     const resetAt = String(c?.quotaInfo?.resetTime || "").trim();
     const rawLabel = String(c?.label || c?.modelId || c?.modelOrAlias?.model || "").trim();
     const modelId = String(c?.modelId || c?.modelOrAlias?.model || "").trim();
     const isClaudeOrGpt = /claude|gpt|sonnet|opus|haiku|openai|anthropic|\bo[134]\b/i.test(`${rawLabel} ${modelId}`);
     const entry = {
       id: modelId || rawLabel || `m-${geminiModels.length + thirdPartyModels.length}`,
+      modelIds: modelId ? [modelId] : [],
       baseLabel: rawLabel.replace(/\s*\((?:High|Medium|Low|XHigh|Minimal|Thinking)\)\s*$/i, "").trim() || rawLabel,
       remainingPercent,
-      usedPercent: Math.round((100 - remainingPercent) * 10) / 10,
+      usedPercent: remainingPercent === null ? null : Math.round((100 - remainingPercent) * 10) / 10,
       resetAt,
     };
     if (isClaudeOrGpt) {
@@ -2287,30 +2292,37 @@ function parseAntigravityModelConfigs(rawConfigs) {
     if (entries.length === 0) return [];
     const dedup = new Map();
     for (const e of entries) {
-      const key = `${Math.round(e.remainingPercent * 10)}|${e.resetAt}`;
-      if (!dedup.has(key)) dedup.set(key, e);
+      const key = e.remainingPercent === null ? `unknown|${e.id}|${e.resetAt}` : `${Math.round(e.remainingPercent * 10)}|${e.resetAt}`;
+      if (!dedup.has(key)) dedup.set(key, { ...e, modelIds: [...e.modelIds] });
+      else {
+        const ids = dedup.get(key).modelIds;
+        for (const modelId of e.modelIds) if (!ids.includes(modelId)) ids.push(modelId);
+      }
     }
     const unique = Array.from(dedup.values());
     if (unique.length === 1) {
       const only = unique[0];
       return [
         {
-          id: `${prefix}-quota`,
-          name: "Quota",
+          id: only.remainingPercent === null ? `${prefix}-${sanitizeQuotaText(only.id, 32)}` : `${prefix}-quota`,
+          name: only.remainingPercent === null ? sanitizeQuotaText(only.baseLabel || "Quota", 64) : "Quota",
           window: "Quota",
           remainingPercent: only.remainingPercent,
           usedPercent: only.usedPercent,
           resetAt: only.resetAt,
+          ...(only.modelIds.length ? { modelIds: only.modelIds } : {}),
         },
       ];
     }
-    return unique.slice(0, 4).map((e, idx) => ({
+    let knownCount = 0;
+    return unique.filter((e) => e.remainingPercent === null || knownCount++ < 4).map((e, idx) => ({
       id: `${prefix}-${idx}-${sanitizeQuotaText(e.id, 32)}`,
       name: sanitizeQuotaText(e.baseLabel || "Quota", 64),
       window: "Quota",
       remainingPercent: e.remainingPercent,
       usedPercent: e.usedPercent,
       resetAt: e.resetAt,
+      ...(e.modelIds.length ? { modelIds: e.modelIds } : {}),
     }));
   };
 
@@ -2336,9 +2348,11 @@ function parseAntigravityQuotaGroups(rawGroups) {
     description: sanitizeQuotaText(g.description || "", 120),
     buckets: (Array.isArray(g.buckets) ? g.buckets : []).filter((b) => !b.disabled).map((b) => {
       const fraction = b.remainingFraction ?? b.remaining_fraction;
-      const rem = fraction != null && fraction !== "" && Number.isFinite(Number(fraction))
+      const rem = fraction != null && typeof fraction !== "boolean" &&
+        !(typeof fraction === "string" && !fraction.trim()) && Number.isFinite(Number(fraction))
         ? Math.max(0, Math.min(100, Math.round(Number(fraction) * 1000) / 10))
         : null;
+      const modelIds = Array.isArray(b.modelIds) ? b.modelIds : typeof b.modelId === "string" ? [b.modelId] : [];
       return {
         id: String(b.bucketId || b.id || ""),
         name: sanitizeQuotaText(b.displayName || b.name || "", 80),
@@ -2347,6 +2361,7 @@ function parseAntigravityQuotaGroups(rawGroups) {
         usedPercent: rem !== null ? Math.round((100 - rem) * 10) / 10 : null,
         resetAt: String(b.resetTime || b.reset_time || ""),
         description: sanitizeQuotaText(b.description || "", 120),
+        ...(modelIds.length ? { modelIds: modelIds.filter((id) => typeof id === "string" && id.trim()).map((id) => id.trim()) } : {}),
       };
     }),
   })).filter((g) => g.buckets.length > 0);
@@ -2428,7 +2443,23 @@ export async function collectAntigravityHubQuota({
     userStatus?.userTier?.name || userStatus?.planStatus?.planInfo?.planName || "",
     48
   );
-  const groups = summaryGroups.length > 0 ? summaryGroups : parseAntigravityModelConfigs(modelConfigs);
+  const modelGroups = parseAntigravityModelConfigs(modelConfigs);
+  const groups = summaryGroups.length > 0 ? summaryGroups : modelGroups;
+  if (summaryGroups.length > 0) {
+    for (const modelGroup of modelGroups) {
+      const unknown = modelGroup.buckets.filter((bucket) => bucket.remainingPercent === null);
+      if (!unknown.length) continue;
+      const target = groups.find((group) => group.name.toLowerCase() === modelGroup.name.toLowerCase());
+      if (!target) {
+        groups.push({ name: modelGroup.name, buckets: unknown });
+      } else {
+        for (const bucket of unknown) {
+          const ids = bucket.modelIds || [];
+          if (!ids.length || !target.buckets.some((existing) => ids.every((id) => existing.modelIds?.includes(id)))) target.buckets.push(bucket);
+        }
+      }
+    }
+  }
   if (groups.length === 0) {
     return { quotaStatus: "unavailable", groups: [], planType, error: "" };
   }
@@ -3695,6 +3726,7 @@ function mergeUsageSummary(base, localUsage) {
 }
 
 function normalizePercentValue(raw) {
+  if (raw == null || typeof raw === "boolean" || (typeof raw === "string" && !raw.trim())) return null;
   const n = Number(raw);
   if (!Number.isFinite(n)) return null;
   return Math.max(0, Math.min(100, Math.round(n * 10) / 10));
@@ -3709,6 +3741,7 @@ function formatTierEntry(label, bucket) {
     label: sanitizeQuotaText(label || "quota", 64),
     remainingPct,
     usedPct,
+    ...(Array.isArray(bucket?.modelIds) && bucket.modelIds.length ? { modelIds: bucket.modelIds.filter((id) => typeof id === "string" && id.trim()).map((id) => id.trim()) } : {}),
     ...(bucket?.resetAt || bucket?.resetTime ? { resetAt: String(bucket.resetAt || bucket.resetTime) } : {}),
   };
 }

@@ -2228,7 +2228,7 @@ test("mesh.mjs multi-target collab parsing, antigravity outboundCollabHints, tur
 });
 
 test("Antigravity GetUserStatus direct RPC, GetCommandModelConfigs fallback, and agy CLI synergy", async (t) => {
-  const { collectAntigravityQuota } = await import("../src/ui/engine-quota.js");
+  const { collectAntigravityQuota, formatCompactEngineQuota } = await import("../src/ui/engine-quota.js");
   const { createServer: createHttpServer } = await import("node:http");
 
   const home = await realpath(await temporary(t));
@@ -2238,6 +2238,7 @@ test("Antigravity GetUserStatus direct RPC, GetCommandModelConfigs fallback, and
   let useFallbackOnly = false;
   let userTier = null;
   let summaryAvailable = false;
+  let unknownGemini = false;
   const server = createHttpServer((req, res) => {
     if (req.headers["x-codeium-csrf-token"] !== "test-csrf-token-ag") {
       res.writeHead(403, { "content-type": "application/json" });
@@ -2247,7 +2248,7 @@ test("Antigravity GetUserStatus direct RPC, GetCommandModelConfigs fallback, and
     if (req.url?.endsWith("/RetrieveUserQuotaSummary") && summaryAvailable) {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ response: { groups: [{ displayName: "Gemini Models", buckets: [
-        { bucketId: "gw", displayName: "Weekly", window: "weekly", remainingFraction: 0.42 },
+        { bucketId: "gw", displayName: "Weekly", window: "weekly", remainingFraction: 0.42, modelIds: ["gemini-weekly-model"] },
         { bucketId: "g5", displayName: "Five Hour", window: "5h", remainingFraction: 0.96 },
         { bucketId: "disabled", window: "5h", remainingFraction: 1, disabled: true },
         { bucketId: "unknown", displayName: "Unknown", remainingFraction: null },
@@ -2268,8 +2269,13 @@ test("Antigravity GetUserStatus direct RPC, GetCommandModelConfigs fallback, and
             ...(userTier ? { userTier } : {}),
             cascadeModelConfigData: {
               clientModelConfigs: [
-                { label: "Gemini 4 Neon (High)", modelId: "gemini-4-neon-high", quotaInfo: { remainingFraction: 0.42, resetTime: "2026-12-14T01:22:04Z" } },
-                { label: "Orchestrator (Neon)", modelId: "gemini-pro-orchestrator-neon", quotaInfo: { remainingFraction: 0.42, resetTime: "2026-12-14T01:22:04Z" } },
+                ...(unknownGemini ? [
+                  ...["neon", "carbon", "helium", "hydrogen", "argon"].map((name) => ({ label: `Gemini ${name}`, modelId: `gemini-${name}`, quotaInfo: { resetTime: "2026-12-14T01:22:04Z" } })),
+                  { label: "Gemini Empty", modelId: "gemini-empty", quotaInfo: { remainingFraction: 0, resetTime: "2026-12-14T01:22:04Z" } },
+                ] : [
+                  { label: "Gemini 4 Neon (High)", modelId: "gemini-4-neon-high", quotaInfo: { remainingFraction: 0.42, resetTime: "2026-12-14T01:22:04Z" } },
+                  { label: "Orchestrator (Neon)", modelId: "gemini-pro-orchestrator-neon", quotaInfo: { remainingFraction: 0.42, resetTime: "2026-12-14T01:22:04Z" } },
+                ]),
                 { label: "Claude Sonnet 5.5 (High)", modelId: "claude-sonnet-5-5-high", quotaInfo: { remainingFraction: 0.9, resetTime: "2026-12-12T08:17:59Z" } },
               ],
             },
@@ -2316,8 +2322,25 @@ test("Antigravity GetUserStatus direct RPC, GetCommandModelConfigs fallback, and
   assert.equal(hubOnly.groups.length, 2);
   assert.equal(hubOnly.groups[0].name, "Gemini Models");
   assert.equal(hubOnly.groups[0].buckets[0].remainingPercent, 42);
+  assert.deepEqual(hubOnly.groups[0].buckets[0].modelIds, ["gemini-4-neon-high", "gemini-pro-orchestrator-neon"]);
   assert.equal(hubOnly.groups[1].name, "Claude and GPT models");
   assert.equal(hubOnly.groups[1].buckets[0].remainingPercent, 90);
+
+  unknownGemini = true;
+  const unknownQuota = await collectAntigravityQuota({ homeDir: home, env: {}, timeoutMs: 2000 });
+  const geminiBuckets = unknownQuota.groups.find((group) => group.name === "Gemini Models").buckets;
+  assert.equal(geminiBuckets.length, 6);
+  for (const bucket of geminiBuckets.filter((item) => item.name !== "Gemini Empty")) {
+    assert.equal(bucket.remainingPercent, null);
+    assert.equal(bucket.usedPercent, null);
+    assert.deepEqual(bucket.modelIds, [`gemini-${bucket.name.split(" ")[1]}`]);
+  }
+  assert.equal(geminiBuckets.find((item) => item.name === "Gemini Empty").remainingPercent, 0);
+  const compact = formatCompactEngineQuota(unknownQuota);
+  assert.equal(compact.tiers.filter((tier) => tier.remainingPct === null && tier.usedPct === null).length, 5);
+  assert.deepEqual(compact.tiers.find((tier) => tier.label.includes("Gemini neon")).modelIds, ["gemini-neon"]);
+  assert.equal(compact.tiers.find((tier) => tier.label.includes("Gemini Empty")).remainingPct, 0);
+  unknownGemini = false;
 
   userTier = { id: "g1-ultra-tier", name: "Google AI Ultra" };
   const ultraQuota = await collectAntigravityQuota({ homeDir: home, env: {}, timeoutMs: 2000 });
@@ -2349,6 +2372,20 @@ test("Antigravity GetUserStatus direct RPC, GetCommandModelConfigs fallback, and
   assert.equal(hubPreferred.groups[0].buckets[1].remainingPercent, 96);
   assert.equal(hubPreferred.groups[0].buckets[2].remainingPercent, null);
   assert.equal(hubPreferred.groups[0].buckets[2].usedPercent, null);
+
+  unknownGemini = true;
+  const mixedQuota = await collectAntigravityQuota({ homeDir: home, env: {}, timeoutMs: 2000 });
+  const mixedBuckets = mixedQuota.groups.find((group) => group.name === "Gemini Models").buckets;
+  assert.equal(mixedBuckets.find((bucket) => bucket.id === "gw").remainingPercent, 42);
+  assert.deepEqual(mixedBuckets.find((bucket) => bucket.id === "gw").modelIds, ["gemini-weekly-model"]);
+  for (const name of ["neon", "carbon", "helium", "hydrogen", "argon"]) {
+    const bucket = mixedBuckets.find((item) => item.name === `Gemini ${name}`);
+    assert.ok(bucket);
+    assert.equal(bucket.remainingPercent, null);
+    assert.equal(bucket.usedPercent, null);
+    assert.deepEqual(bucket.modelIds, [`gemini-${name}`]);
+  }
+  unknownGemini = false;
 
   summaryAvailable = false;
   const cliFailureFallback = await collectAntigravityQuota({
