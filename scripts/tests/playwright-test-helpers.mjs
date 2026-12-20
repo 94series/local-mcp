@@ -13,12 +13,8 @@ export async function launchRequiredChromium(t, pw) {
   const missingExecutable = errors.every((error) =>
     /executable.*(?:doesn.t exist|does not exist|not found)|distribution.*not found|browser.*not installed/i.test(String(error?.message || error))
   );
-  if (missingExecutable) {
-    if (process.env.CI) {
-      assert.fail("[CI Playwright Gate] No Chromium executable is installed in CI");
-    }
-    t?.skip?.("No Chromium executable is installed in this environment");
-    return null;
+  if (missingExecutable && process.env.CI) {
+    assert.fail("[CI Playwright Gate] No Chromium executable is installed in CI");
   }
   throw new AggregateError(errors, "Unable to launch Chromium for the browser test");
 }
