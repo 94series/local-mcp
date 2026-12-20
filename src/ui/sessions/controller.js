@@ -2346,6 +2346,7 @@ export function createSessionController({
       usageSummaryMap.set("antigravity", {
         ...(agBase || { engine: "antigravity", sessionCount: 0, sessionsWithUsage: 0 }),
         totalTokensObserved: Number(agUsage?.totalTokens || 0),
+        usageCoverage: "retained_local_logs",
         ...(agUsage ? {
           inputTokens: agUsage.inputTokens,
           outputTokens: agUsage.outputTokens,

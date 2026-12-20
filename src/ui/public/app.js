@@ -23110,6 +23110,7 @@ function renderQuotaModalMarkup() {
                   : ""
               }
             </div>
+            ${u.usageCoverage === "retained_local_logs" ? `<div class="field-hint">${esc(s.quotaLocalLogCoverage)}</div>` : ""}
           </section>
         `;
       })
