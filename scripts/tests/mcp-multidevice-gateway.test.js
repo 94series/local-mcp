@@ -371,6 +371,7 @@ test("single-machine mode keeps tools/list 100% identical with zero token bloat,
   assert.equal(classifyToolPermission("mouse_click", { x: 1, y: 1 }).allowedInReadonly, false);
   assert.equal(classifyToolPermission("agent_dispatch", { prompt: "do work" }).allowedInReadonly, false);
   assert.equal(classifyToolPermission("transfer_file", { action: "stat", path: "a" }).allowedInReadonly, true);
+  assert.equal(classifyToolPermission("transfer_file", { path: "a" }).allowedInReadonly, true);
   assert.equal(classifyToolPermission("transfer_file", { action: "delete", path: "a" }).allowedInReadonly, false);
   assert.equal(isUiRequestAllowedInReadonly("GET", "/api/ui/sessions").allowed, true);
   assert.equal(isUiRequestAllowedInReadonly("POST", "/api/ui/stream/subscribe").allowed, true);
@@ -532,6 +533,13 @@ test("dual real server instances route MCP tools, enforce target readonly & allo
   assert.equal(remoteRead.isError, undefined);
   assert.equal(remoteRead.structuredContent.content, "hello-from-device-B");
   assert.equal(remoteRead.structuredContent.remoteDevice.deviceId, deviceIdB);
+
+  const remoteDefaultStat = (
+    await callMcpA("tools/call", { name: "transfer_file", arguments: { device: "mac-b", path: "remote-b.txt" } })
+  ).result;
+  assert.equal(remoteDefaultStat.isError, undefined);
+  assert.equal(remoteDefaultStat.structuredContent.action, "stat");
+  assert.equal(remoteDefaultStat.structuredContent.exists, true);
 
   const remoteList = (
     await callMcpA("tools/call", { name: "list_directory", arguments: { device: deviceIdB, path: "." } })

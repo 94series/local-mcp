@@ -22,6 +22,27 @@ import { createAuthService } from "../../src/core/auth.js";
 import { createAuditLogger } from "../../src/core/audit.js";
 import { root, temporary } from "./backend-test-helpers.mjs";
 
+test("tool descriptions retain file link entry and audit records byte counts without arguments", async (t) => {
+  const dir = await temporary(t);
+  const config = createRuntimeConfig({ cwd: dir, env: { SECRET_KEY: randomUUID() } });
+  const registry = createToolRegistry({
+    config,
+    auth: createAuthService({ config }),
+    audit: createAuditLogger({ auditDir: config.state.auditDir }),
+    agentHub: createAgentHub({ baseDir: path.join(dir, "tasks"), defaultCwd: dir, providers: new Map() }),
+  });
+  const descriptor = registry.descriptorsFor({ kind: "secret-key" }).find((tool) => tool.name === "expose_port");
+  assert.match(descriptor.description, /\/f\/<token>/);
+  const args = { path: "private-name.txt" };
+  const result = await registry.callTool({ params: { name: "transfer_file", arguments: args } }, { kind: "secret-key" });
+  assert.equal(result.isError, undefined);
+  const auditText = await readFile(path.join(config.state.auditDir, "actions.jsonl"), "utf8");
+  const entry = auditText.trim().split("\n").map(JSON.parse).find((item) => item.tool === "transfer_file");
+  assert.equal(entry.reqBytes, Buffer.byteLength(JSON.stringify(args)));
+  assert.equal(entry.resBytes, Buffer.byteLength(JSON.stringify(result)));
+  assert.doesNotMatch(auditText, /private-name\.txt/);
+});
+
 test("canonical paths contain reads and writes across directory links", async t => {
   const dir = await temporary(t);
   const root = path.join(dir, "allowed");

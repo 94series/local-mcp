@@ -55,6 +55,30 @@ async function createTestRegistry(t, rootDir, extraEnv = {}) {
   return { config, registry, callSearch };
 }
 
+test("search_files warns when the implicit walk depth leaves deeper results unsearched", async (t) => {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "lmcp-search-depth-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const deepDir = path.join(root, ...Array.from({ length: 13 }, (_, i) => `d${i}`));
+  await mkdir(deepDir, { recursive: true });
+  await writeFile(path.join(deepDir, "deep-needle.txt"), "needle");
+  await writeFile(path.join(root, "shallow-needle.txt"), "needle");
+  const { callSearch } = await createTestRegistry(t, root);
+
+  const limited = (await callSearch({ path: root, pattern: "*needle*", sortBy: "name" })).structuredContent;
+  assert.equal(limited.engine, "walk");
+  assert.deepEqual(limited.matches.map((m) => m.path), ["shallow-needle.txt"]);
+  assert.equal(limited.incomplete, true);
+  assert.equal(limited.depthLimitReached, true);
+  assert.equal(limited.maxDepthApplied, 12);
+  assert.equal(limited.hasMore, false, "a depth limit must not advertise a nonexistent next page");
+  assert.match(limited.warnings.join(" "), /default maxDepth 12.*incomplete/);
+
+  const deeper = (await callSearch({ path: root, pattern: "*needle*", sortBy: "name", maxDepth: 14 })).structuredContent;
+  assert.equal(deeper.matches.length, 2);
+  assert.equal(deeper.incomplete, undefined);
+  assert.equal(deeper.depthLimitReached, undefined);
+});
+
 test("search-filters normalizes excludeDirs, resolves skipDirs, and handles relative path matching", () => {
   assert.deepEqual(
     normalizeExcludeDirs(["  ./foo/bar/  ", "\\baz\\qux\\", "", ".", "..", "foo/bar", "a//b"]),

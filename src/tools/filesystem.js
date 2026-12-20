@@ -1179,7 +1179,7 @@ export function createFilesystemTools({ config, auth }) {
           modifiedBefore: { type: "string" },
           createdAfter: { type: "string" },
           createdBefore: { type: "string" },
-          maxDepth: { type: "integer", minimum: 1 },
+          maxDepth: { type: "integer", minimum: 1, description: "Walk defaults to 12; increase to search deeper" },
           sortBy: { type: "string", enum: ["relevance", "mtime", "ctime", "size", "name"] },
           sortOrder: { type: "string", enum: ["asc", "desc"] },
         },
@@ -1310,6 +1310,7 @@ export function createFilesystemTools({ config, auth }) {
         let truncated = false;
         let contentTimedOut = false;
         let searchTimedOut = false;
+        let defaultDepthLimitReached = false;
         let filesScanned = 0;
         let dirsVisited = 0;
         let skippedDirs = 0;
@@ -1503,8 +1504,12 @@ export function createFilesystemTools({ config, auth }) {
               }
             }
 
-            if (isDir && !isSymlink && depth < effectiveMaxDepth && dirsVisited < maxDirs) {
-              await visit(fullPath, depth + 1, maxDirs, deadlineMs);
+            if (isDir && !isSymlink && dirsVisited < maxDirs) {
+              if (depth < effectiveMaxDepth) {
+                await visit(fullPath, depth + 1, maxDirs, deadlineMs);
+              } else if (searchOpts.maxDepth == null) {
+                defaultDepthLimitReached = true;
+              }
             }
           }
         }
@@ -1707,6 +1712,10 @@ export function createFilesystemTools({ config, auth }) {
         if (searchTimedOut) {
           warnings.push("Search walk reached time budget; narrow path or pass maxDepth to explore deeper.");
         }
+        const depthLimited = engine === "walk" && defaultDepthLimitReached;
+        if (depthLimited) {
+          warnings.push(`Search walk stopped at default maxDepth ${DEFAULT_SEARCH_MAX_DEPTH}; results may be incomplete. Set maxDepth to search deeper.`);
+        }
         if (hasQuery && searchOpts.applyDefaultContentTextFilter && (skippedNonTextFiles > 0 || matches.length === 0)) {
           warnings.push("Content search defaulted to common text/code extensions; pass explicit extensions or ['*'] to include other formats.");
         }
@@ -1736,6 +1745,7 @@ export function createFilesystemTools({ config, auth }) {
           filesScanned,
           offset,
           count: matches.length,
+          ...(depthLimited ? { incomplete: true, depthLimitReached: true, maxDepthApplied: DEFAULT_SEARCH_MAX_DEPTH } : {}),
           truncated,
           hasMore: truncated,
           nextOffset: truncated ? offset + matches.length : null,

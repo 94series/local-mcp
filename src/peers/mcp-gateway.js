@@ -17,7 +17,7 @@ const MAX_RPC_TIMEOUT_MS = 130_000;
 const DEFAULT_HTTP_PROXY_TIMEOUT_MS = 30_000;
 const MAX_HTTP_PROXY_BODY_BYTES = 16 * 1024 * 1024;
 const MAX_DEVICE_DESC_CHARS = 140;
-const SHORT_DEVICE_DESC = "Peer id (omit=local).";
+const SHORT_DEVICE_DESC = "See localmcp_info; omit=local.";
 
 const READONLY_ALLOWED_TOOLS = new Set([
   "computer_status",
@@ -132,7 +132,7 @@ export function classifyToolPermission(toolName, args = {}) {
   }
 
   if (name === "transfer_file") {
-    const action = String(safeArgs.action || "").trim().toLowerCase();
+    const action = String(safeArgs.action || "stat").trim().toLowerCase();
     if (action === "stat" || action === "read_chunk") {
       return { allowedInReadonly: true, reason: "" };
     }
