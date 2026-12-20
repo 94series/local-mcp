@@ -11426,6 +11426,10 @@ html.dark .toast-item.is-error {
   flex-shrink: 0;
 }
 
+.rtt-popover-foot .rtt-popover-probe-btn {
+  width: 128px;
+}
+
 @media (hover: hover) {
   .topbar .topbar-more-probe-btn:hover:not(:disabled),
   .rtt-popover-foot .rtt-popover-probe-btn:hover:not(:disabled) {
