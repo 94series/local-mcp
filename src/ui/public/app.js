@@ -24860,6 +24860,10 @@ function renderModalsMarkup() {
             ${
               sm.loading
                 ? `<div class="share-modal-loading"><span class="status-dot" style="background:var(--gold)"></span><span>${esc(UI_COPY.session?.loadingDetail || "Loading...")}</span></div>`
+                : sm.privacyBlocked
+                  ? `<div class="share-disabled-banner">${esc(sh.privacyPending || "Sharing is paused until the private Bot session can be identified.")}</div><div class="field-hint">${esc(sh.privacyPendingDetail || "If the task and its session cannot be found, sharing stays paused.")}</div><button type="button" class="btn btn-compact" data-action="share-privacy-recover" ${sm.busy ? "disabled" : ""}>${esc(sh.privacyRetry || "Check again")}</button>`
+                : sm.loadFailed
+                  ? `<div class="share-disabled-banner">${esc(sh.loadFailed || "Unable to check sharing status. Close and try again.")}</div>`
                 : !sm.enabled
                   ? `<div class="share-disabled-banner">${esc(sh.disabledHint || "Public sharing is disabled in desktop settings")}</div>`
                   : `
@@ -24911,10 +24915,12 @@ function renderModalsMarkup() {
             }
           </div>
           <div class="modal-foot share-modal-foot">
-            <a class="btn btn-compact" href="${esc(exportHref)}" download>${ICONS.download}<span>${esc(sh.exportHtmlBtn || "Export Offline HTML")}</span></a>
+            ${sm.privacyBlocked || sm.loading || sm.loadFailed ? "" : `<a class="btn btn-compact" href="${esc(exportHref)}" download>${ICONS.download}<span>${esc(sh.exportHtmlBtn || "Export Offline HTML")}</span></a>`}
             <div class="share-modal-foot-right">
               ${
-                sm.enabled && active
+                sm.privacyBlocked
+                  ? `<button type="button" class="btn btn-compact" data-action="close-modals">${esc(sh.closeBtn || "Close")}</button>`
+                : sm.enabled && active
                   ? `
                     <button type="button" class="btn btn-danger btn-compact" data-action="share-revoke" ${sm.busy ? "disabled" : ""}>${ICONS.trash}<span>${esc(sh.revokeBtn || "Revoke")}</span></button>
                     <button type="button" class="btn btn-gold btn-compact" data-action="share-refresh" ${sm.busy ? "disabled" : ""}>${ICONS.refresh}<span>${esc(sm.busy ? sh.updatingBtn || "Updating..." : sh.updateSnapshotBtn || "Update Snapshot")}</span></button>
@@ -30386,14 +30392,17 @@ document.addEventListener("click", async (e) => {
       ttlKey: "7d",
       allowDownload: true,
     };
+    const shareModal = state.shareModal;
     render();
     try {
       const res = await apiFetch(`/api/ui/shares?sessionId=${encodeURIComponent(sid)}`);
-      if (!state.shareModal || state.shareModal.sessionId !== sid) return;
+      if (state.shareModal !== shareModal) return;
       const bodyData = res?.data || {};
+      if (!res?.ok) throw new Error(bodyData.error || "Failed to load share info");
       const existing = res?.ok && Array.isArray(bodyData.shares) && bodyData.shares.length > 0 ? bodyData.shares[0] : null;
       state.shareModal.loading = false;
       state.shareModal.enabled = bodyData.enabled !== false;
+      state.shareModal.privacyBlocked = bodyData.publicSharingBlocked === true;
       state.shareModal.activeShare = existing;
       if (existing) {
         state.shareModal.mode = existing.mode || "snapshot";
@@ -30402,11 +30411,13 @@ document.addEventListener("click", async (e) => {
       }
       render();
     } catch (err) {
-      if (state.shareModal) {
+      if (state.shareModal === shareModal) {
         state.shareModal.loading = false;
+        state.shareModal.enabled = false;
+        state.shareModal.loadFailed = true;
         render();
       }
-      pushToast(err?.message || "Failed to load share info", true);
+      if (state.shareModal === shareModal) pushToast(err?.message || "Failed to load share info", true);
     }
     return;
   }
@@ -30414,6 +30425,23 @@ document.addEventListener("click", async (e) => {
   if (action === "share-set-mode" && state.shareModal) {
     state.shareModal.mode = actionEl.dataset.mode === "live" ? "live" : "snapshot";
     render();
+    return;
+  }
+
+  if (action === "share-privacy-recover" && state.shareModal?.privacyBlocked && !state.shareModal.busy) {
+    const sm = state.shareModal;
+    sm.busy = true;
+    render();
+    try {
+      const result = await apiFetch("/api/ui/bots/privacy/recover", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      if (!result?.ok || result.data?.ok !== true || typeof result.data.publicSharingBlocked !== "boolean") throw new Error(result?.data?.error || "Privacy check failed");
+      if (state.shareModal !== sm) return;
+      sm.privacyBlocked = result.data.publicSharingBlocked;
+    } catch (err) {
+      if (state.shareModal === sm) pushToast(err?.message || "Privacy check failed", true);
+    } finally {
+      if (state.shareModal === sm) { sm.busy = false; render(); }
+    }
     return;
   }
 
@@ -30440,6 +30468,7 @@ document.addEventListener("click", async (e) => {
         }),
       });
       const bodyData = res?.data || {};
+      if (bodyData.code === "BOT_PRIVACY_PENDING" && state.shareModal === sm) sm.privacyBlocked = true;
       if (!res?.ok || !bodyData.share) {
         throw new Error(bodyData.error || "Failed to create share");
       }
@@ -30478,6 +30507,7 @@ document.addEventListener("click", async (e) => {
         }),
       });
       const bodyData = res?.data || {};
+      if (bodyData.code === "BOT_PRIVACY_PENDING" && state.shareModal === sm) sm.privacyBlocked = true;
       if (!res?.ok || !bodyData.share) {
         throw new Error(bodyData.error || "Failed to update share");
       }

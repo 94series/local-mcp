@@ -480,7 +480,7 @@ test("Mobile & Tablet Playwright E2E verifies Android Back layering, manual clos
   const cookiePair = (loginRes.headers.get("set-cookie") || "").split(";", 1)[0];
 
   const pyScript = `
-import sys, time
+import sys, time, json
 from playwright.sync_api import sync_playwright
 
 origin = sys.argv[1]
@@ -559,10 +559,27 @@ with sync_playwright() as p:
     page.wait_for_timeout(50)
     assert page.evaluate("() => document.getElementById('cockpit-body').classList.contains('right-panel-open')")
 
+    # A private Bot task blocks sharing until the server confirms recovery.
+    recoveries = []
+    def privacy_recovery(route):
+        recoveries.append(route.request.post_data_json)
+        route.fulfill(status=200, content_type="application/json", body=json.dumps({"ok": True, "publicSharingBlocked": len(recoveries) == 1}))
+    page.route('**/api/ui/shares?*', lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps({"ok": True, "enabled": True, "publicSharingBlocked": True, "shares": []})))
+    page.route('**/api/ui/bots/privacy/recover', privacy_recovery)
+
     # Open modal over right panel (share modal triggered cleanly over right drawer)
     page.locator('#detail-header-region [data-action="open-share-modal"]').evaluate('el => el.click()')
     page.wait_for_selector('.modal-card', timeout=5000)
-    page.wait_for_timeout(50)
+    page.wait_for_selector('[data-action="share-privacy-recover"]', timeout=5000)
+    assert page.locator('[data-action="share-create"]').count() == 0
+    assert page.locator('a[href*="/api/ui/shares/export"]').count() == 0
+    page.click('[data-action="share-privacy-recover"]')
+    page.wait_for_timeout(100)
+    assert page.locator('[data-action="share-privacy-recover"]').count() == 1
+    page.click('[data-action="share-privacy-recover"]')
+    page.wait_for_selector('[data-action="share-create"]', timeout=5000)
+    assert recoveries == [{}, {}], f"Unexpected privacy recovery requests: {recoveries}"
+    assert page.locator('a[href*="/api/ui/shares/export"]').count() == 1
 
     # Back #1: must close modal ONLY, right panel remains open
     page.evaluate("() => history.back()")
