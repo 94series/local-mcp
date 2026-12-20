@@ -635,11 +635,15 @@ async function route(req, res) {
       return sendNotFoundJson(res);
     }
   } else {
+    const isHealthProbe =
+      url.pathname === "/health" &&
+      (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS");
     const isMobileUiCrossOriginRequest =
-      (url.pathname.startsWith("/api/ui/") || url.pathname.startsWith("/api/mobile/")) &&
+      ((url.pathname.startsWith("/api/ui/") || url.pathname.startsWith("/api/mobile/")) &&
       (req.method === "OPTIONS" ||
         isTrustedMobileOrigin(req.headers.origin) ||
-        Boolean(auth.extractBearerToken?.(req)));
+        Boolean(auth.extractBearerToken?.(req)))) ||
+      (isHealthProbe && isTrustedMobileOrigin(req.headers.origin));
     const isAuthedDesktopEmbedUi = isEmbeddableUiOrAssetPath(url.pathname) && hasVerifiedOwnerUiBearer(req);
     if (
       auth.isDirectLoopback(req) &&
@@ -651,6 +655,7 @@ async function route(req, res) {
     }
     if (req.headers.origin !== undefined) {
       const isUiRoute =
+        isHealthProbe ||
         url.pathname === "/" ||
         url.pathname === "/join" ||
         url.pathname.startsWith("/join/") ||
