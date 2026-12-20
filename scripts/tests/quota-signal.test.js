@@ -146,6 +146,33 @@ test("late inspection cannot overwrite a verified task-specific report", async (
   }
 });
 
+test("verification report rejects a task whose input request changed", async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "localmcp-quota-test-"));
+  const hub = createAgentHub({ baseDir: home, defaultCwd: home, providers: new Map(), quotaService: null });
+  try {
+    const task = hub.store.createTask({ engine: "gemini", sessionId: "session-a" });
+    const requestId = markTaskResultUnverified(hub.store, task).inputRequests.result_verification.requestId;
+    hub.store.updateTask(task.taskId, { inputRequests: { approval: { kind: "approval", summary: "Different request" } } });
+    await assert.rejects(hub.getOrUpdateResult(
+      { task_id: task.taskId, action: "complete", result_text: "stale result" },
+      { requireResultVerification: { engine: "gemini", sessionId: "session-a", requestId } }
+    ), /待核查任务状态已改变/);
+    const current = hub.store.getTask(task.taskId);
+    assert.equal(current.status, "input_required");
+    assert.equal(current.inputRequests.approval.summary, "Different request");
+    assert.doesNotMatch(hub.store.readTaskOutput(task.taskId).text, /stale result/);
+    hub.store.updateTask(task.taskId, { inputRequests: { result_verification: { kind: "result_verification", requestId: "new-request" } } });
+    await assert.rejects(hub.getOrUpdateResult(
+      { task_id: task.taskId, action: "complete", result_text: "stale result" },
+      { requireResultVerification: { engine: "gemini", sessionId: "session-a", requestId } }
+    ), /待核查任务状态已改变/);
+    assert.equal(hub.store.getTask(task.taskId).inputRequests.result_verification.requestId, "new-request");
+  } finally {
+    hub.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("Antigravity completion cannot use the user message as a response", () => {
   const entries = [{ type: "USER_INPUT", source: "USER_EXPLICIT", content: "hi" }, { type: "TASK_COMPLETE", content: "" }];
   const state = inferAntigravityState(entries, Date.now());

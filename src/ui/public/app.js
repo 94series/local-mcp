@@ -30087,7 +30087,7 @@ document.addEventListener("click", async (e) => {
       const res = await apiFetch("/api/ui/sessions/verify-result", {
         method: "POST",
         timeoutMs: HTTP_WRITE_TIMEOUT_MS,
-        body: JSON.stringify({ id: sid, taskId: pq.taskId, resultText: customText }),
+        body: JSON.stringify({ id: sid, taskId: pq.taskId, requestId: pq.requestId, resultText: customText }),
       }).catch((err) => ({ ok: false, data: { error: err?.message } }));
       if (res.ok) await loadCockpitData();
       else pushToast(res.data?.error || UI_COPY.session.verifyResultFailed, true);

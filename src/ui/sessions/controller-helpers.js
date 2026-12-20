@@ -836,7 +836,7 @@ export function resolveSessionTaskCalibration(agentHub, scheduleTaskInspectRecon
     : null;
   const pendingQuestion = showPendingPermission
     ? (authTask.inputRequests?.result_verification
-        ? { taskId: authTask.taskId, resultVerification: true, questions: [{ question: authTask.inputRequests.result_verification.summary, options: [] }] }
+        ? { taskId: authTask.taskId, requestId: authTask.inputRequests.result_verification.requestId, resultVerification: true, questions: [{ question: authTask.inputRequests.result_verification.summary, options: [] }] }
         : null) || authTask.inputRequests?.codex_question ||
       authTask.inputRequests?.antigravity_question ||
       existing?.pendingQuestion ||

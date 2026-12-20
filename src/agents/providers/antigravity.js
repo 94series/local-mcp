@@ -27,6 +27,7 @@ import {
 } from "../projects.js";
 import { sanitizeSensitiveText } from "../store.js";
 import { detectQuotaSignal, formatQuotaSystemMessage, formatUnverifiedResultMessage } from "../quota-signal.js";
+import { randomUUID } from "node:crypto";
 import {
   ANTIGRAVITY_PERMISSION_PRESETS,
   buildAntigravityInteractionPayload,
@@ -908,7 +909,7 @@ export function createAntigravityAdapter({
           status: "input_required",
           pid: null,
           statusMessage: message,
-          inputRequests: { result_verification: { kind: "result_verification", taskId: task.taskId, summary: message } },
+          inputRequests: { result_verification: { kind: "result_verification", requestId: randomUUID(), taskId: task.taskId, summary: message } },
         };
       };
       if (task.pid) {

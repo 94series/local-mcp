@@ -1864,17 +1864,20 @@ export function createSessionController({
     return { ok: true };
   }
 
-  async function reportVerifiedTaskResult({ id, taskId, resultText }) {
+  async function reportVerifiedTaskResult({ id, taskId, requestId, resultText }) {
     if (!config.state.allowAgents) throw new Error("电脑端已关闭「智能体调度」权限");
     const { session } = resolveSessionTarget(id);
     const task = agentHub.store.getTask(String(taskId || ""));
     const text = String(resultText || "").trim();
     if (!session || !task || task.engine !== session.engine || task.sessionId !== session.sessionId ||
-        task.status !== "input_required" || !task.inputRequests?.result_verification) {
+        task.status !== "input_required" || !requestId || task.inputRequests?.result_verification?.requestId !== requestId) {
       throw new Error("待核查任务不存在或不属于此会话");
     }
     if (!text) throw new Error("请输入已核查的任务结果");
-    const result = await agentHub.getOrUpdateResult({ task_id: task.taskId, action: "complete", result_text: text });
+    const result = await agentHub.getOrUpdateResult(
+      { task_id: task.taskId, action: "complete", result_text: text },
+      { requireResultVerification: { engine: session.engine, sessionId: session.sessionId, requestId } }
+    );
     emitChange({ type: "task_result_reported", sessionId: id, taskId: task.taskId });
     return result;
   }

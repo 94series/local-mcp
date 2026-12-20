@@ -4521,7 +4521,7 @@ export function createUiRouter({
     if (req.method === "POST" && pathname === "/api/ui/sessions/verify-result") {
       try {
         const body = await readJsonBody(req);
-        const result = await sessionCtl.reportVerifiedTaskResult({ id: String(body.id || ""), taskId: String(body.taskId || ""), resultText: String(body.resultText || "") });
+        const result = await sessionCtl.reportVerifiedTaskResult({ id: String(body.id || ""), taskId: String(body.taskId || ""), requestId: String(body.requestId || ""), resultText: String(body.resultText || "") });
         await audit.record({ tool: "ui_session_verify_result", ok: true, authKind: "ui-session" });
         sendJson(res, 200, result, SECURITY_HEADERS);
       } catch (err) {

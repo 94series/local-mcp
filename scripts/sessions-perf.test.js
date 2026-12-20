@@ -847,12 +847,14 @@ test("authoritative cross-engine status calibration prevents old working tasks a
   });
   t.after(() => ctl.close());
 
-  await assert.rejects(ctl.reportVerifiedTaskResult({ id: `antigravity:${sidPostBaseline}`, taskId: tOld1.taskId, resultText: "wrong session" }), /不属于此会话/);
-  await assert.rejects(ctl.reportVerifiedTaskResult({ id: `antigravity:${sidRepro}`, taskId: tOld1.taskId, resultText: " " }), /请输入/);
-  const late = await ctl.reportVerifiedTaskResult({ id: `antigravity:${sidRepro}`, taskId: tOld1.taskId, resultText: "Reported for turn 1" });
+  const oldRequest1 = hub2.store.getTask(tOld1.taskId).inputRequests.result_verification.requestId;
+  const oldRequest2 = hub2.store.getTask(tOld2.taskId).inputRequests.result_verification.requestId;
+  await assert.rejects(ctl.reportVerifiedTaskResult({ id: `antigravity:${sidPostBaseline}`, taskId: tOld1.taskId, requestId: oldRequest1, resultText: "wrong session" }), /不属于此会话/);
+  await assert.rejects(ctl.reportVerifiedTaskResult({ id: `antigravity:${sidRepro}`, taskId: tOld1.taskId, requestId: oldRequest1, resultText: " " }), /请输入/);
+  const late = await ctl.reportVerifiedTaskResult({ id: `antigravity:${sidRepro}`, taskId: tOld1.taskId, requestId: oldRequest1, resultText: "Reported for turn 1" });
   assert.equal(late.task.result.summary, "Reported for turn 1");
-  await assert.rejects(ctl.reportVerifiedTaskResult({ id: `antigravity:${sidRepro}`, taskId: tOld1.taskId, resultText: "repeat" }), /待核查任务/);
-  await ctl.reportVerifiedTaskResult({ id: `antigravity:${sidRepro}`, taskId: tOld2.taskId, resultText: "Reported for turn 2" });
+  await assert.rejects(ctl.reportVerifiedTaskResult({ id: `antigravity:${sidRepro}`, taskId: tOld1.taskId, requestId: oldRequest1, resultText: "repeat" }), /待核查任务/);
+  await ctl.reportVerifiedTaskResult({ id: `antigravity:${sidRepro}`, taskId: tOld2.taskId, requestId: oldRequest2, resultText: "Reported for turn 2" });
   assert.equal(hub2.store.getTask(tNewDone.taskId).status, "completed");
 
   const listing = ctl.listSessions({ view: "recent", limit: 20 });

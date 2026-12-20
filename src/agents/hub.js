@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import { randomUUID } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { AgentStore, DEFAULT_TASK_TTL_MS, TERMINAL_TASK_STATUSES } from "./store.js";
@@ -14,7 +15,7 @@ export function markTaskResultUnverified(store, task) {
     status: "input_required",
     statusMessage: message,
     pid: null,
-    inputRequests: { result_verification: { kind: "result_verification", taskId: task.taskId, summary: message } },
+    inputRequests: { result_verification: { kind: "result_verification", requestId: randomUUID(), taskId: task.taskId, summary: message } },
   });
 }
 import {
@@ -3733,12 +3734,17 @@ export class AgentHub {
       from_agent = "",
       from_session = "",
     },
-    { caller = null } = {}
+    { caller = null, requireResultVerification = null } = {}
   ) {
     const { resolvedFromAgent } = resolveCallerOrigin({ from_agent, from_session }, caller);
     let task = this.store.getTask(task_id);
     if (!task) {
       throw new Error(`Task not found or expired: ${task_id}`);
+    }
+    if (requireResultVerification && (task.status !== "input_required" || !task.inputRequests?.result_verification?.requestId ||
+        task.inputRequests.result_verification.requestId !== requireResultVerification.requestId ||
+        task.engine !== requireResultVerification.engine || task.sessionId !== requireResultVerification.sessionId)) {
+      throw new Error("待核查任务状态已改变或不属于此会话");
     }
 
     if (action === "cancel") {
