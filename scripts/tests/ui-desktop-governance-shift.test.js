@@ -477,6 +477,26 @@ with sync_playwright() as p:
     page.wait_for_selector('[data-settings-tab="skills"]', timeout=3000)
     page.click('[data-settings-tab="skills"]')
     page.wait_for_selector("section button.font-mono", timeout=5000)
+    # Rewind the real CSS entrance animation and compare both endpoints so a
+    # slow first frame cannot hide a movement of the scope controls.
+    scope_entrance = page.evaluate("""() => {
+        const view = document.querySelector('.hg-library-view');
+        view.style.animation = 'none';
+        void view.offsetWidth;
+        view.style.animation = '';
+        const motion = view.getAnimations().find(a => a.animationName === 'hg-fade-in');
+        if (!motion) throw new Error('Expected library fade animation');
+        motion.pause();
+        motion.currentTime = 0;
+        const boxes = () => Array.from(view.querySelectorAll('section button.font-mono'), b => b.getBoundingClientRect().toJSON());
+        const start = boxes();
+        motion.finish();
+        return { start, end: boxes() };
+    }""")
+    assert len(scope_entrance["start"]) >= 2, "Expected skill scope tabs during entrance"
+    assert len(scope_entrance["start"]) == len(scope_entrance["end"])
+    for k in range(len(scope_entrance["start"])):
+        assert_box_same(scope_entrance["start"][k], scope_entrance["end"][k], f"desktop-skills-entrance-tab-{k}")
     page.wait_for_timeout(180)
     scope_rects_0 = page.evaluate("""() => Array.from(document.querySelectorAll('section button.font-mono')).map(b => b.getBoundingClientRect())""")
     assert len(scope_rects_0) >= 2, f"Expected >=2 skill scope tabs, got {len(scope_rects_0)}"

@@ -1193,7 +1193,7 @@ function LibraryPage({
   return (
     <section
       key={section}
-      className="hg-view-enter hg-page-flow-wide flex h-full min-w-0 flex-col gap-4 overflow-x-hidden overflow-y-auto"
+      className="hg-view-enter hg-library-view hg-page-flow-wide flex h-full min-w-0 flex-col gap-4 overflow-x-hidden overflow-y-auto"
       aria-busy={busy || isInitialLoading}
     >
       <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border pb-2.5">

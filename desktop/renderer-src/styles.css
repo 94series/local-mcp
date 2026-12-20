@@ -1248,6 +1248,10 @@
   animation: hg-view-in var(--motion-fast) var(--ease-out-expo);
 }
 
+.hg-view-enter.hg-library-view {
+  animation-name: hg-fade-in;
+}
+
 .hg-modal-backdrop {
   animation: hg-fade-in var(--motion-base) var(--ease-out-expo);
 }
