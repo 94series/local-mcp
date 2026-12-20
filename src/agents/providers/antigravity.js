@@ -26,7 +26,7 @@ import {
   toStandardFileUri,
 } from "../projects.js";
 import { sanitizeSensitiveText } from "../store.js";
-import { detectQuotaSignal, formatQuotaSystemMessage, formatUnverifiedResultMessage } from "../quota-signal.js";
+import { detectQuotaSignal, formatUnverifiedResultMessage } from "../quota-signal.js";
 import { randomUUID } from "node:crypto";
 import {
   ANTIGRAVITY_PERMISSION_PRESETS,
@@ -942,11 +942,10 @@ export function createAntigravityAdapter({
         const boundary = newEntries.findLastIndex((entry) => entry.type === "USER_INPUT");
         for (const entry of newEntries.slice(boundary + 1)) {
           if (!/error|failed/i.test(`${entry.type || ""} ${entry.status || ""}`)) continue;
-          const signal = detectQuotaSignal(entry.content || "", { engine: "antigravity", model: task.model, errorContext: true });
+          const signal = detectQuotaSignal(entry.content || "", { engine: "antigravity", errorContext: true });
           if (!signal) continue;
-          const message = formatQuotaSystemMessage(signal);
-          await this.cancel(task, "").catch(() => {});
-          return { status: "failed", statusMessage: message, error: { code: -32000, message, quota: signal } };
+          const message = `会话中出现额度或限流提示，尚不能确认是否属于此任务，请检查会话。原始提示：${signal.rawExcerpt}`;
+          return { status: task.status, statusMessage: message, unattributedQuota: signal };
         }
       }
       const findRunningPendingSubagent = async (pendingIds, parentMtimeMs, activeHub, nowMs) => {

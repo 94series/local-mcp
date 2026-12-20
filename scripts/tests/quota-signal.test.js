@@ -1,11 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { once } from "node:events";
 import { detectQuotaSignal, exhaustedQuotaForModel, formatQuotaSystemMessage } from "../../src/agents/quota-signal.js";
 import { inferAntigravityState } from "../../src/agents/providers/antigravity-transcript.js";
+import { createAntigravityAdapter } from "../../src/agents/providers/antigravity.js";
 import { AgentStore } from "../../src/agents/store.js";
 import { spawnAsyncCli, formatCuaDispatchResult } from "../../src/agents/providers/cli-runner.js";
 import { createAgentHub, markTaskResultUnverified } from "../../src/agents/hub.js";
@@ -273,6 +274,46 @@ test("Antigravity completion cannot use the user message as a response", () => {
   const state = inferAntigravityState(entries, Date.now());
   assert.equal(state.status, "failed");
   assert.equal(state.summary, "");
+});
+
+test("shared Antigravity quota errors do not fail or cancel an unrelated task", async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "localmcp-quota-transcript-"));
+  const sessionId = "11111111-2222-4333-8444-555555555551";
+  const logDir = path.join(home, ".gemini", "antigravity", "brain", sessionId, ".system_generated", "logs");
+  mkdirSync(logDir, { recursive: true });
+  const transcript = path.join(logDir, "transcript.jsonl");
+  try {
+    for (const intervening of ["concurrent task", "manual input"]) {
+      const rows = [
+        { source: "USER", type: "USER_INPUT", content: "original task" },
+        { source: "USER", type: "USER_INPUT", content: intervening },
+        { source: "SYSTEM", type: "ERROR", status: "ERROR", content: "RESOURCE_EXHAUSTED (code 429): quota reached. Resets in 5h7m2s" },
+      ];
+      writeFileSync(transcript, rows.map((row) => JSON.stringify(row)).join("\n") + "\n", "utf8");
+      for (let restart = 0; restart < 2; restart++) {
+        const adapter = createAntigravityAdapter({ homeDir: home, execAgentApi: async () => ({ stdout: "{}", stderr: "" }) });
+        let cancels = 0;
+        adapter.cancel = async () => { cancels++; };
+        const task = { taskId: "tsk_original", engine: "antigravity", sessionId, status: "working", baselineLineCount: 1, model: "original-model" };
+        const result = await adapter.inspect(task);
+        assert.equal(result.status, "working");
+        assert.equal(result.error, undefined);
+        assert.equal(result.unattributedQuota.model, "");
+        assert.equal(result.unattributedQuota.resetAt, "");
+        assert.match(result.statusMessage, /尚不能确认是否属于此任务/);
+        assert.equal(cancels, 0);
+      }
+      const historicalAdapter = createAntigravityAdapter({ homeDir: home, execAgentApi: async () => ({ stdout: "{}", stderr: "" }) });
+      let historicalCancels = 0;
+      historicalAdapter.cancel = async () => { historicalCancels++; };
+      const historical = await historicalAdapter.inspect({ taskId: "tsk_later", engine: "antigravity", sessionId, status: "working", baselineLineCount: rows.length });
+      assert.equal(historical.unattributedQuota, undefined);
+      assert.notEqual(historical.status, "completed");
+      assert.equal(historicalCancels, 0);
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });
 
 test("CLI zero exit with no assistant output fails and emits a system message", async () => {
