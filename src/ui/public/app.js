@@ -1100,6 +1100,9 @@ const state = {
   botTemplates: [],
   activeRoomId: "",
   activeRoomDetail: null,
+  roomFilePreviewRoomId: "",
+  roomFilePreviewPath: "",
+  roomFilePreviewVisible: false,
   roomRightTab: "nodes",
   roomMasterMenuOpen: false,
   roomComposerPopover: "",
@@ -10353,12 +10356,12 @@ async function ensureSkillsLoaded({ force = false, background = false } = {}) {
 }
 
 function getActiveWorkspaceCwd() {
-  return state.activeDetail?.cwd || state.allowedRoots[0] || "";
+  return (state.activeRoomId && state.activeRoomDetail?.room?.cwd) || state.activeDetail?.cwd || state.allowedRoots[0] || "";
 }
 
 function getActiveWorkspaceProjectContextKey() {
-  const detail = state.activeDetail || state.sessions.find((s) => s.id === state.selectedId) || null;
-  const cwd = detail?.cwd || state.allowedRoots[0] || "";
+  const detail = state.activeRoomId ? null : state.activeDetail || state.sessions.find((s) => s.id === state.selectedId) || null;
+  const cwd = (state.activeRoomId && state.activeRoomDetail?.room?.cwd) || detail?.cwd || state.allowedRoots[0] || "";
   return resolveWorkspaceContextKey({
     cwd,
     projectKey: detail?.projectKey || "",
@@ -11427,6 +11430,9 @@ function applyOpenedWorkspaceFileData(
     routeKind,
     relPath: derivedRel,
   };
+  if (state.roomFilePreviewRoomId === state.activeRoomId && state.roomFilePreviewPath === normalizedPath) {
+    state.roomFilePreviewPath = state.openFile.path || normalizedPath;
+  }
   ensureRightFileTab(
     {
       path: state.openFile.path || normalizedPath,
@@ -11484,6 +11490,7 @@ async function openWorkspaceFile(
     } catch {}
   }
   const reqSeq = ++openFileReqSeq;
+  const requestRoomId = state.activeRoomId || "";
   const ctrl = new AbortController();
   openFileAbort = ctrl;
 
@@ -11512,6 +11519,11 @@ async function openWorkspaceFile(
   state.fileDraft = "";
 
   if (openRightPanel) {
+    if (state.activeRoomId && state.activeRoomDetail) {
+      state.roomFilePreviewRoomId = state.activeRoomId;
+      state.roomFilePreviewPath = normalizedPath;
+      state.roomFilePreviewVisible = true;
+    }
     const wasOpen = state.rightPanelOpen;
     const overlayMode = isDrawerRightViewport();
     const inlineSnap = !wasOpen ? captureTimelineLockSnapshot({ force: true, persistLock: overlayMode }) : null;
@@ -11618,6 +11630,12 @@ async function openWorkspaceFile(
     res = { ok: false, data: { error: err?.message || "Failed to read file" } };
   }
   if (reqSeq !== openFileReqSeq || ctrl.signal.aborted) return;
+  if (requestRoomId && state.activeRoomId !== requestRoomId) {
+    if (openFileAbort === ctrl) openFileAbort = null;
+    state.fileLoadingTarget = null;
+    state.filesLoading = false;
+    return;
+  }
   if (openFileAbort === ctrl) openFileAbort = null;
   state.fileLoadingTarget = null;
   state.filesLoading = false;
@@ -12192,6 +12210,7 @@ function insertTextAtShellCursor(rawInsert) {
 
 async function syncRightPanelForSession({ force = false, reloadFiles = false } = {}) {
   if (!state.rightPanelOpen) return;
+  if (state.activeRoomId && state.activeRoomDetail) return;
   void ensureWorkspaceKit()
     .then(() => {
       if (state.rightPanelOpen) patchRightPane();
@@ -20614,6 +20633,20 @@ function renderRightLauncherMarkup() {
 
 function renderRightPaneMarkup() {
   if (state.activeRoomId && state.activeRoomDetail) {
+    const roomFilePreviewAvailable = state.roomFilePreviewRoomId === state.activeRoomId &&
+      Boolean(state.roomFilePreviewPath && state.roomFilePreviewPath === (state.openFile?.path || state.fileLoadingTarget?.path));
+    if (state.roomFilePreviewVisible && roomFilePreviewAvailable) {
+      const wb = wbCopy();
+      const title = state.openFile?.name || state.fileLoadingTarget?.name || wb.tabFiles || "Files";
+      const roomLabel = roomCopy().groupInfoTitle || "Group Info";
+      return `
+        <div class="right-pane-head hg-hatch">
+          <div class="room-info-pane-title">${ICONS.folder}<span>${esc(title)}</span></div>
+          <button type="button" class="btn btn-icon btn-compact" data-action="room-show-info" title="${esc(roomLabel)}" aria-label="${esc(roomLabel)}">${ICONS.users}</button>
+          <button type="button" class="btn btn-icon btn-compact" data-action="toggle-right-panel" aria-label="${esc(wb.toolsClose || "Close")}">${ICONS.close}</button>
+        </div>
+        <div class="right-pane-body" data-rendered-tab="files" data-rendered-scroll-key="${esc(getRightTabScrollKey("files"))}">${renderRightFilesMarkup()}</div>`;
+    }
     return renderRoomRightPaneMarkup({
       detail: state.activeRoomDetail,
       modelsByEngine: state.modelsByEngine,
@@ -20630,6 +20663,7 @@ function renderRightPaneMarkup() {
       editingAnnouncement: state.roomEditingAnnouncement,
       editingNickname: state.roomEditingNickname,
       addingHuman: state.roomAddingHuman,
+      filePreviewAvailable: roomFilePreviewAvailable,
       engineLabel,
       renderEngineIcon: renderEngineIconMarkup,
       copy: roomCopy(),
@@ -27373,6 +27407,13 @@ document.addEventListener("click", async (e) => {
     if (hadOverlay && !isOverlayDrawerActive()) {
       restoreLockedTimelinePosition({ releaseLock: true });
     }
+    return;
+  }
+
+  if (action === "room-show-info" || action === "room-show-file-preview") {
+    state.roomFilePreviewVisible = action === "room-show-file-preview" && state.roomFilePreviewRoomId === state.activeRoomId;
+    if (state.roomFilePreviewVisible) state.rightTab = "files";
+    patchRightPane();
     return;
   }
 

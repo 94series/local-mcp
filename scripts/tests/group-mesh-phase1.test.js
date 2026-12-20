@@ -1206,6 +1206,10 @@ test("Group Mesh Playwright 7-viewport real browser layout, zero overflow, >=13p
   const agLogs = path.join(home, ".gemini", "antigravity", "brain", agSid, ".system_generated", "logs");
   mkdirSync(agLogs, { recursive: true });
   mkdirSync(repo, { recursive: true });
+  const roomCwd = path.join(repo, "room-workspace");
+  mkdirSync(roomCwd, { recursive: true });
+  const roomPreviewPath = path.join(roomCwd, "room-preview-test.md");
+  writeFileSync(roomPreviewPath, "ROOM_PREVIEW_84_CONTENT\n", "utf8");
   writeFileSync(
     path.join(agLogs, "transcript.jsonl"),
     [
@@ -1274,7 +1278,7 @@ test("Group Mesh Playwright 7-viewport real browser layout, zero overflow, >=13p
   agProvider.getLiveInteraction = async (sessionId) => ({ sessionId, runStatus: "IDLE", idle: true, activeBackgroundTasks: [], pendingSubagentIds: [] });
 
   // Pre-seed a room with Master + Worker bound to real Antigravity session + 1 sample Bot message for drilldown test
-  const seeded = router.roomService.createRoom({ title: "Mesh Squad", cwd: repo });
+  const seeded = router.roomService.createRoom({ title: "Mesh Squad", cwd: roomCwd });
   const m1 = router.roomService.bindExistingSessionMember(seeded.room.id, {
     alias: "lead",
     engine: "antigravity",
@@ -1289,7 +1293,7 @@ test("Group Mesh Playwright 7-viewport real browser layout, zero overflow, >=13p
   });
   await router.roomService.postAgentMessage(seeded.room.id, {
     memberId: m1.id,
-    content: "Stage 1 complete. Click telemetry strip to inspect full tool stream.",
+    content: `Stage 1 complete. Click telemetry strip to inspect full tool stream. [Preview file](${pathToFileURL(roomPreviewPath).href}) [Relative preview](./room-preview-test.md)`,
     telemetry: { toolCount: 3, durationMs: 1420 },
   });
   await router.roomService.createPendingQuestion({
@@ -1315,7 +1319,7 @@ test("Group Mesh Playwright 7-viewport real browser layout, zero overflow, >=13p
     await hub.close();
     srv.closeAllConnections?.();
     await new Promise((r) => srv.close(r));
-    rmSync(tmpRoot, { recursive: true, force: true });
+    rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   const origin = `http://127.0.0.1:${srv.address().port}`;
@@ -1407,6 +1411,34 @@ with sync_playwright() as p:
     page.wait_for_selector(f'.room-list-item[data-room-id="{room_id}"]', timeout=5000)
     page.click(f'.room-list-item[data-room-id="{room_id}"]')
     page.wait_for_selector('.room-header-trigger', timeout=5000)
+    page.wait_for_selector('.room-msg-agent [data-action="open-file-link"]', timeout=5000)
+    before_scroll = page.locator('#timeline-region').evaluate('(el) => el.scrollTop')
+    page.locator('.room-msg-agent [data-action="open-file-link"]').first.click()
+    page.wait_for_selector('[data-rendered-tab="files"]', timeout=8000)
+    try:
+        page.wait_for_function("() => document.querySelector('[data-rendered-tab=files]')?.textContent.includes('ROOM_PREVIEW_84_CONTENT')", timeout=8000)
+    except Exception:
+        diag = page.locator('#right-pane-region').inner_text(timeout=1000)
+        raise AssertionError(f"File preview failed: {diag}; errors={errors}; http_errors={http_errors}")
+    for vw, vh in ((375,812), (768,1024), (1024,768), (1180,820), (1440,900), (2560,1080), (812,375)):
+        page.set_viewport_size({"width": vw, "height": vh})
+        page.wait_for_timeout(150)
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1"), f"Room file preview overflow at {vw}x{vh}"
+        info = page.locator('[data-action="room-show-info"]').bounding_box()
+        assert info and info['x'] >= -1 and info['y'] >= -1 and info['x'] + info['width'] <= vw + 1 and info['y'] + info['height'] <= vh + 1, f"Room info control outside viewport {vw}x{vh}: {info}"
+    page.set_viewport_size({"width": 1440, "height": 900})
+    page.click('[data-action="room-show-info"]')
+    page.wait_for_selector('[data-rendered-tab="room-info"]', timeout=5000)
+    page.locator('.room-msg-agent [data-action="open-file-link"]').nth(1).click()
+    page.wait_for_function("() => document.querySelector('[data-rendered-tab=files]')?.textContent.includes('ROOM_PREVIEW_84_CONTENT')", timeout=8000)
+    page.click('[data-action="room-show-info"]')
+    page.wait_for_selector('[data-rendered-tab="room-info"]', timeout=5000)
+    page.click('[data-action="room-show-file-preview"]')
+    page.wait_for_selector('[data-rendered-tab="files"]', timeout=5000)
+    assert 'ROOM_PREVIEW_84_CONTENT' in page.locator('[data-rendered-tab="files"]').inner_text()
+    page.click('[data-action="room-show-info"]')
+    page.wait_for_selector('[data-rendered-tab="room-info"]', timeout=5000)
+    assert abs(page.locator('#timeline-region').evaluate('(el) => el.scrollTop') - before_scroll) <= 2, 'Room timeline shifted during preview switching'
     # Minimalist WeChat/QQ-clean header: idle room MUST NOT display a permanent red stop button or noisy 0/10 chain counter
     assert page.locator('.room-kill-btn').count() == 0, "Idle room header must not render a permanent stop button"
     assert page.locator('.room-quick-chips').count() == 0, "Group composer must not render bulky room-quick-chips strip"

@@ -397,6 +397,7 @@ export function renderRoomRightPaneMarkup({
   editingAnnouncement = false,
   editingNickname = false,
   addingHuman = false,
+  filePreviewAvailable = false,
   engineLabel = (e) => e,
   renderEngineIcon = null,
   copy = {},
@@ -728,6 +729,7 @@ export function renderRoomRightPaneMarkup({
         <span>${esc(copy.groupInfoTitle || "Group Info")}</span>
         <span class="room-info-head-count">${esc(memberCountText)}</span>
       </div>
+      ${filePreviewAvailable ? `<button type="button" class="btn btn-icon btn-compact" data-action="room-show-file-preview" title="${esc(wbCopy.tabFiles || "Files")}" aria-label="${esc(wbCopy.tabFiles || "Files")}">${icons.folder || ""}</button>` : ""}
       <button type="button" class="btn btn-icon btn-compact" data-action="toggle-right-panel" aria-label="${esc(wbCopy.toolsClose || "Close")}">${icons.close || "×"}</button>
     </div>
     <div class="right-pane-body" data-rendered-tab="room-info">
