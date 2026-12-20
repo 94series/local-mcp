@@ -1962,6 +1962,17 @@ test("cross-device audit records preserve targetDevice, remoteTool, peerDeviceId
     assert.equal(entry.correlationId, undefined);
   }
   assert.ok(!JSON.stringify(forgedRecords).includes(forged));
+  // An untrusted remote result cannot smuggle a secret through the error code.
+  mockTransportA.sendRpc = async () => ({ result: { isError: true, structuredContent: { code: forged } } });
+  const forgedResult = await regA.callTool(
+    { params: { name: "read_file", arguments: { device: "mac-b", path: filePathCanary } } },
+    { kind: "secret-key", caller: { id: forged } }
+  );
+  assert.equal(forgedResult.isError, true);
+  const forwardedEntry = auditA.recent(1)[0];
+  assert.equal(forwardedEntry.errorCode, "REMOTE_TOOL_ERROR");
+  assert.equal(forwardedEntry.caller, undefined);
+  assert.ok(!JSON.stringify(forwardedEntry).includes(forged));
   await auditA.record({ tool: "peer_tool_forward", errorCode: forged, ok: false });
   assert.equal(auditA.recent(1)[0].errorCode, undefined);
 
