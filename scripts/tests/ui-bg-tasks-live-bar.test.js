@@ -670,6 +670,8 @@ with sync_playwright() as p:
     assert '<oai-mem-citation>' in page.locator('.turn-assistant').last.inner_text()
     for width, height in [(375,812),(768,1024),(1024,768),(1180,820),(1440,900),(2560,1080),(812,375)]:
         page.set_viewport_size({'width':width,'height':height})
+        page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+        card.locator('summary').wait_for(state='visible', timeout=5000)
         assert page.evaluate('document.documentElement.scrollWidth - innerWidth') <= 1, (width,height)
         rect = card.locator('summary').bounding_box()
         assert rect and rect['x'] >= 0 and rect['x'] + rect['width'] <= width + 1, (width,height,rect)
