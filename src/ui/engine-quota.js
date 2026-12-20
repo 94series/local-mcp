@@ -778,6 +778,11 @@ function readZCodeLocalDbStats(baseDir) {
     latestModel: "",
     latestContextTokens: 0,
     totalTokensObserved: 0,
+    usageAvailable: false,
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    cacheCreationTokens: 0,
     latestUpdatedAt: "",
     byProvider: new Map(),
   };
@@ -796,17 +801,27 @@ function readZCodeLocalDbStats(baseDir) {
     } catch {}
 
     try {
+      const usageColumns = new Set(db.prepare("PRAGMA table_info(model_usage)").all().map((column) => column.name));
+      const cacheRead = usageColumns.has("cache_read_input_tokens") ? "COALESCE(cache_read_input_tokens, 0)" : "0";
+      const cacheCreation = usageColumns.has("cache_creation_input_tokens") ? "COALESCE(cache_creation_input_tokens, 0)" : "0";
+      const completedFilter = usageColumns.has("status") ? "WHERE COALESCE(status, '') != 'running'" : "";
       const rows = db
         .prepare(
           `SELECT provider_id, model_id,
                   COUNT(*) AS calls,
-                  SUM(CASE WHEN computed_total_tokens > 0 THEN computed_total_tokens ELSE input_tokens + output_tokens END) AS tot_tok,
+                  SUM(MAX(0, COALESCE(input_tokens, 0) - ${cacheRead} - ${cacheCreation}) + COALESCE(output_tokens, 0) + ${cacheRead} + ${cacheCreation}) AS tot_tok,
+                  SUM(MAX(0, COALESCE(input_tokens, 0) - ${cacheRead} - ${cacheCreation})) AS fresh_tok,
+                  SUM(COALESCE(output_tokens, 0)) AS output_tok,
+                  SUM(${cacheRead}) AS cache_read_tok,
+                  SUM(${cacheCreation}) AS cache_creation_tok,
                   MAX(started_at) AS max_at
            FROM model_usage
+           ${completedFilter}
            GROUP BY provider_id, model_id
            ORDER BY max_at DESC`
         )
         .all();
+      out.usageAvailable = true;
       for (const r of rows) {
         const pid = String(r.provider_id || "").trim();
         const mid = String(r.model_id || "").trim();
@@ -814,6 +829,10 @@ function readZCodeLocalDbStats(baseDir) {
         const tot = Number(r.tot_tok || 0);
         const maxAt = Number(r.max_at || 0);
         out.totalTokensObserved += tot;
+        out.inputTokens += Number(r.fresh_tok || 0);
+        out.outputTokens += Number(r.output_tok || 0);
+        out.cacheReadTokens += Number(r.cache_read_tok || 0);
+        out.cacheCreationTokens += Number(r.cache_creation_tok || 0);
         if (!out.latestModel && mid) out.latestModel = mid;
         if (maxAt > 0 && (!out.latestUpdatedAt || maxAt > Date.parse(out.latestUpdatedAt))) {
           out.latestUpdatedAt = new Date(maxAt).toISOString();
@@ -833,7 +852,7 @@ function readZCodeLocalDbStats(baseDir) {
       }
       const latestCompleted = db
         .prepare(
-          "SELECT model_id, input_tokens FROM model_usage WHERE input_tokens > 0 ORDER BY started_at DESC LIMIT 1"
+          `SELECT model_id, input_tokens FROM model_usage ${completedFilter ? `${completedFilter} AND` : "WHERE"} input_tokens > 0 ORDER BY started_at DESC LIMIT 1`
         )
         .get();
       if (latestCompleted) {
@@ -1484,6 +1503,12 @@ export async function collectZCodeQuota({
       latestModel: dbStats.latestModel || defaultModelId,
       latestContextTokens: dbStats.latestContextTokens,
       totalTokensObserved: dbStats.totalTokensObserved,
+      usageAvailable: dbStats.usageAvailable,
+      inputTokens: dbStats.inputTokens,
+      outputTokens: dbStats.outputTokens,
+      cacheReadTokens: dbStats.cacheReadTokens,
+      cacheCreationTokens: dbStats.cacheCreationTokens,
+      inputTokenSemantics: 2,
       latestUpdatedAt: dbStats.latestUpdatedAt,
     },
   };
@@ -3702,7 +3727,7 @@ function emptyUsageSummary(engine) {
   };
 }
 
-function mergeUsageSummary(base, localUsage) {
+function mergeUsageSummary(base, localUsage, { preferLocalUsage = false } = {}) {
   const cleanBaseModel = isPlaceholderModelName(base?.latestModel) ? "" : base?.latestModel || "";
   const cleanLocalModel = isPlaceholderModelName(localUsage?.latestModel) ? "" : localUsage?.latestModel || "";
   if (!localUsage) {
@@ -3714,9 +3739,18 @@ function mergeUsageSummary(base, localUsage) {
     latestModel: cleanBaseModel || cleanLocalModel || "",
     latestContextTokens: Number(base.latestContextTokens || 0) || Number(localUsage.latestContextTokens || 0),
     totalTokensObserved:
-      Number(base.totalTokensObserved || 0) > 0
+      preferLocalUsage && localUsage.usageAvailable
+        ? Number(localUsage.totalTokensObserved || 0)
+        : Number(base.totalTokensObserved || 0) > 0
         ? Number(base.totalTokensObserved)
         : Number(localUsage.totalTokensObserved || 0),
+    ...(preferLocalUsage && localUsage.usageAvailable ? {
+      inputTokens: localUsage.inputTokens,
+      outputTokens: localUsage.outputTokens,
+      cacheReadTokens: localUsage.cacheReadTokens,
+      cacheCreationTokens: localUsage.cacheCreationTokens,
+      inputTokenSemantics: localUsage.inputTokenSemantics,
+    } : {}),
     latestUpdatedAt: base.latestUpdatedAt || localUsage.latestUpdatedAt || "",
   };
 }
@@ -4364,7 +4398,7 @@ export function createQuotaService({
             officialAuth: zcodeQuota.officialAuth,
             buckets: zcodeQuota.buckets || [],
             providers: zcodeQuota.providers || [],
-            usageSummary: mergeUsageSummary(u, zcodeQuota.localUsage),
+            usageSummary: mergeUsageSummary(u, zcodeQuota.localUsage, { preferLocalUsage: true }),
           };
         }
 
