@@ -96,6 +96,8 @@ export function extractDshNewReply(records, task) {
     const evtData = rec?.event?.data || rec?.data;
     const msg = rec?.message || evtData?.message || (evtType === "user/message" && evtData ? evtData : rec);
     if (msg?.role === "user" || evtType === "user/message") {
+      const sourceKind = String(msg?.source?.kind || "");
+      if (["agent-instructions", "runtime-context", "skill-catalog", "time-context"].includes(sourceKind)) continue;
       const parts = Array.isArray(msg?.content) ? msg.content : [];
       const userText = typeof msg?.content === "string" ? msg.content : parts.filter((p) => p?.type === "text" && p?.text).map((p) => p.text).join("\n");
       if (matchedUser || dshTextFingerprint(userText) !== task.dshExpectedUserHash) return "";

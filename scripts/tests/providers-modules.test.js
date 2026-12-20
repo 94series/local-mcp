@@ -2629,6 +2629,13 @@ test("DSH HTTP captures a pre-send baseline and never reuses an earlier assistan
   records = [oldUser, oldAssistant, newUser];
   records.push(newAssistant);
   assert.equal((await dsh.inspect(task)).result.summary, "new answer");
+  const runtimeMessages = ["agent-instructions", "runtime-context", "skill-catalog", "time-context"].map((kind) => ({
+    event: { type: "user/message", data: { role: "user", source: { kind }, content: [{ type: "text", text: "injected context" }] } },
+  }));
+  records = [oldUser, oldAssistant, newUser, ...runtimeMessages, newAssistant];
+  assert.equal((await dsh.inspect(task)).result.summary, "new answer", "runtime context must not mask the user's prompt");
+  records = [oldUser, oldAssistant, newUser, { event: { type: "user/message", data: { role: "user", source: { kind: "unknown" }, content: "other question" } } }, newAssistant];
+  assert.match((await dsh.inspect(task)).result.summary, /without a new assistant reply/, "unknown message sources remain ambiguous");
   records = [newAssistant];
   assert.match((await dsh.inspect(task)).result.summary, /without a new assistant reply/, "missing baseline anchor must fail closed");
   records = [newUser, newAssistant];
