@@ -1554,7 +1554,15 @@ export function createRoomService({
       const liveRoom = repo.getRoom(room.id);
       if (!liveRoom) throw new Error(`Room not found: ${room.id}`);
       // The preflight itself must never create a member or update a room.
-      const members = repo.listMembers(room.id);
+      const storedMembers = repo.listMembers(room.id);
+      const profile = repo.getOwnerProfile({ createIfMissing: false });
+      const existingOwner = storedMembers.find(
+        (m) => isHumanMember(m) && (m.role === "owner" || (profile?.ownerId && m.ownerId === profile.ownerId))
+      );
+      const members = existingOwner ? storedMembers : [
+        { id: "__pending_room_owner__", alias: profile?.alias || "me", kind: "human", role: "owner" },
+        ...storedMembers,
+      ];
       const aiMembers = members.filter((m) => !isHumanMember(m));
       const master = getMasterMember(room.id);
       const parsedMentions = parseMessageMentions(bodyText || text, members);

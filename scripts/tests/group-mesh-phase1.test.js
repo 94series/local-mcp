@@ -115,6 +115,44 @@ test("readonly group messages allow humans while rejecting agent routing before 
   assert.equal(dispatchCalls, 0);
 });
 
+test("legacy rooms resolve a missing owner without preflight writes", async (t) => {
+  const rawDb = openUiDb(":memory:");
+  assert.equal(rawDb.rooms.getOwnerProfile({ createIfMissing: false }), null);
+  assert.ok(rawDb.rooms.getOwnerProfile().ownerId);
+  rawDb.close();
+
+  for (const allowAgents of [false, true]) {
+    const config = { state: { allowAgents, deviceId: "legacy-test-device", serverName: "Test" } };
+    let dispatchCalls = 0;
+    const service = createRoomService({
+      config,
+      agentHub: { dispatchTask: async () => { dispatchCalls += 1; throw new Error("unexpected dispatch"); } },
+      enableScheduleTimer: false,
+    });
+    t.after(() => service.close());
+    service.saveOwnerProfile({ alias: "legacyowner", displayName: "Legacy Owner" });
+    const room = service.createRoom({ title: "Legacy room" }).room;
+    service.bindExistingSessionMember(room.id, { alias: "bot", engine: "codex", sessionId: "legacy-bot", role: "master" });
+    const owner = service.repo.listMembers(room.id).find((member) => member.kind === "human" && member.role === "owner");
+    assert.ok(owner);
+    service.repo.removeMember(owner.id);
+    const beforeMembers = service.repo.listMembers(room.id);
+    if (!allowAgents) {
+      const beforeRoom = service.repo.getRoom(room.id);
+      await assert.rejects(service.postHumanMessage(room.id, { content: "@bot review" }), /ALLOW_AGENTS/);
+      assert.deepEqual(service.repo.listMembers(room.id), beforeMembers, "rejected preflight must not restore owner");
+      assert.deepEqual(service.repo.getRoom(room.id), beforeRoom);
+      assert.equal(service.repo.listMessages(room.id).length, 0);
+      assert.equal(service.repo.listActiveChains(room.id).length, 0);
+    }
+    const result = await service.postHumanMessage(room.id, { content: "@legacyowner hello" });
+    assert.deepEqual(result.dispatches, []);
+    assert.equal(result.message.content, "@legacyowner hello");
+    assert.ok(service.repo.listMembers(room.id).some((member) => member.kind === "human" && member.role === "owner"));
+    assert.equal(dispatchCalls, 0);
+  }
+});
+
 function createMockAgentProvider(engineName, onDispatch) {
   let seq = 0;
   return {
