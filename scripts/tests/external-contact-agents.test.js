@@ -327,7 +327,7 @@ test("external room posts require the authenticated peer's own membership", asyn
     const audit = createAuditLogger({ auditDir: config.state.auditDir });
     roomService = createRoomService({ config, peerStore, enableScheduleTimer: false });
     const room = roomService.createRoom({ title: "Room" }).room;
-    roomService.bindExistingSessionMember(room.id, { deviceId: "peer_alice", engine: "codex", alias: "alice" });
+    const aliceMember = roomService.bindExistingSessionMember(room.id, { deviceId: "peer_alice", engine: "codex", alias: "alice" });
     roomService.bindExistingSessionMember(room.id, { deviceId: "peer_bob", engine: "codex", alias: "bob" });
     const hub = { roomService };
     gateway = createPeerMcpGateway({ config, auth, audit, peerStore });
@@ -347,6 +347,25 @@ test("external room posts require the authenticated peer's own membership", asyn
     gateway.attach({ registry: { callTool: async (_request, context) => ({ structuredContent: { permission: context.permission, scope: context.scope } }) } });
     const context = await post("peer_alice", "alice");
     assert.deepEqual(context.structuredContent, { permission: "readonly", scope: "local.read" });
+
+    const artifactDir = config.state.artifactDir;
+    fs.mkdirSync(artifactDir, { recursive: true });
+    fs.writeFileSync(path.join(artifactDir, "peers.json"), JSON.stringify({ peers: [
+      { deviceId: "peer_alice", contactType: "contact", permission: "full" },
+      { deviceId: "peer_other", contactType: "contact", permission: "full" },
+    ] }));
+    const fallbackGateway = createPeerMcpGateway({ config, auth, audit });
+    try {
+      fallbackGateway.attach({ registry: createToolRegistry({ config, auth, audit, agentHub: hub, peerGateway: fallbackGateway, cwd: tmpDir }) });
+      const fallbackPost = (device, alias) => fallbackGateway.executeInboundToolCall({ peerDeviceId: device, permission: "full", name: "agent_notify", arguments: { action: "room_post", room_id: room.id, message: "replay", from_agent: alias } });
+      assert.equal((await fallbackPost("peer_other", "alice")).isError, true);
+      assert.equal((await fallbackPost("peer_alice", "bob")).isError, true);
+      assert.equal((await fallbackPost("peer_alice", "alice")).isError, undefined);
+      assert.equal(roomService.removeMember(room.id, aliceMember.id), true);
+      assert.equal((await fallbackPost("peer_alice", "alice")).isError, true, "replayed post must fail after membership removal");
+      fallbackGateway.attach({ registry: { callTool: async (_request, ctx) => ({ structuredContent: { permission: ctx.permission, scope: ctx.scope } }) } });
+      assert.deepEqual((await fallbackPost("peer_alice", "alice")).structuredContent, { permission: "readonly", scope: "local.read" });
+    } finally { fallbackGateway.close(); }
   } finally {
     roomService?.close();
     gateway?.close();

@@ -2017,7 +2017,7 @@ export function createPeerMcpGateway({
         await audit?.record?.({ tool: auditToolName, peerDeviceId: resolved.peerDeviceId || undefined, ...(cleanCorrelationId ? { correlationId: cleanCorrelationId } : {}), forwarded: true, permission: "readonly", denied: true, errorCode: "PEER_PERMISSION_DENIED", ok: false, authKind: "peer", durationMs: Date.now() - started, ...(effectiveCallerId ? { caller: effectiveCallerId } : {}) });
         return buildStructuredErrorResult("PEER_PERMISSION_DENIED", contactCheck.reason || "This operation is unavailable to external contacts.", { permission: "readonly", tool: toolName });
       }
-      effectiveAuthContext = { ...effectiveAuthContext, peerDeviceId: resolved.peerDeviceId, contactType: "contact", externalRoomPost: true };
+      effectiveAuthContext = { ...effectiveAuthContext, permission: "readonly", scope: "local.read", peerDeviceId: resolved.peerDeviceId, contactType: "contact", externalRoomPost: true };
       return boundRegistry.callTool({ params: { name: toolName, arguments: safeArgs } }, effectiveAuthContext);
     }
     if (resolved.permission === "readonly") {
