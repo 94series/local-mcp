@@ -1827,7 +1827,7 @@ test("cross-device audit records preserve targetDevice, remoteTool, peerDeviceId
   assert.equal(aReadOk.ok, true);
   assert.equal(aReadOk.denied, undefined);
   assert.equal(aReadOk.errorCode, undefined);
-  assert.equal(aReadOk.caller, "codex:audit-caller-a");
+  assert.equal(aReadOk.caller, undefined);
 
   assert.equal(aWriteDenied.tool, "peer_tool_forward");
   assert.equal(aWriteDenied.remoteTool, "write_file");
@@ -1838,7 +1838,7 @@ test("cross-device audit records preserve targetDevice, remoteTool, peerDeviceId
   assert.equal(aWriteDenied.ok, false);
   assert.equal(aWriteDenied.denied, true);
   assert.equal(aWriteDenied.errorCode, "PEER_PERMISSION_DENIED");
-  assert.equal(aWriteDenied.caller, "codex:audit-caller-a");
+  assert.equal(aWriteDenied.caller, undefined);
 
   assert.equal(aCmdDenied.tool, "peer_tool_forward");
   assert.equal(aCmdDenied.remoteTool, "run_command");
@@ -1863,7 +1863,7 @@ test("cross-device audit records preserve targetDevice, remoteTool, peerDeviceId
   assert.match(aHttpReadOk.correlationId, /^corr_[0-9a-f]{16}$/);
   assert.equal(aHttpReadOk.forwarded, true);
   assert.equal(aHttpReadOk.ok, true);
-  assert.equal(aHttpReadOk.caller, "claude:http-caller-a");
+  assert.equal(aHttpReadOk.caller, undefined);
 
   // Target B: 4 inbound records correlated 1:1 with A via exact correlationId
   assert.equal(fileB.entries.length, 4);
@@ -1920,6 +1920,51 @@ test("cross-device audit records preserve targetDevice, remoteTool, peerDeviceId
     assert.ok(!combinedAuditText.includes(forbidden), `Audit logs must never contain sensitive data: ${forbidden}`);
   }
 
+  // A remote peer cannot claim a local agent identity or upgrade its permission.
+  const forged = "SENSITIVE_CALLER_TOKEN_81";
+  const forgedMeta = { caller: { id: forged, explicit: true, kind: "secret-key", scope: "local.control" }, correlationId: forged };
+  const forgedRpc = await bRpcHandler({ jsonrpc: "2.0", id: 81, method: "tools/call", params: {
+    name: "write_file", arguments: { path: writePathCanary, content: writeCanary }, _meta: forgedMeta,
+  } }, { peerDeviceId: cfgA.state.deviceId });
+  assert.equal(forgedRpc.result.structuredContent.code, "PEER_PERMISSION_DENIED");
+  const forgedHttp = await fetch(`http://127.0.0.1:${portB}/api/peers/inbound/mcp`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-peer-token": peerTokenAB,
+      "x-localmcp-peer-id": cfgA.state.deviceId, "x-localmcp-caller": forged },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 82, method: "tools/call", params: {
+      name: "write_file", arguments: { path: writePathCanary, content: writeCanary }, _meta: forgedMeta,
+    } }),
+  });
+  assert.equal(forgedHttp.status, 200);
+  assert.equal((await forgedHttp.json()).result.structuredContent.code, "PEER_PERMISSION_DENIED");
+  const originalCallTool = regB.callTool;
+  let inboundContext;
+  regB.callTool = async (request, context) => {
+    inboundContext = context;
+    return originalCallTool(request, context);
+  };
+  const forgedRead = await bRpcHandler({ jsonrpc: "2.0", id: 83, method: "tools/call", params: {
+    name: "read_file", arguments: { path: filePathCanary }, _meta: forgedMeta,
+  } }, { peerDeviceId: cfgA.state.deviceId });
+  assert.equal(forgedRead.result.isError, undefined);
+  assert.equal(inboundContext.caller.id, `peer:${cfgA.state.deviceId}`);
+  assert.equal(inboundContext.caller.explicit, false);
+  assert.equal(inboundContext.scope, "local.read");
+  regB.callTool = originalCallTool;
+  const secretTool = await bRpcHandler({ jsonrpc: "2.0", id: 84, method: "tools/call", params: {
+    name: forged, arguments: {}, _meta: forgedMeta,
+  } }, { peerDeviceId: cfgA.state.deviceId });
+  assert.equal(secretTool.result.structuredContent.code, "PEER_PERMISSION_DENIED");
+  const forgedRecords = auditB.recent(4);
+  for (const entry of forgedRecords) {
+    assert.equal(entry.peerDeviceId, cfgA.state.deviceId);
+    assert.equal(entry.caller, `peer:${cfgA.state.deviceId}`);
+    assert.equal(entry.correlationId, undefined);
+  }
+  assert.ok(!JSON.stringify(forgedRecords).includes(forged));
+  await auditA.record({ tool: "peer_tool_forward", errorCode: forged, ok: false });
+  assert.equal(auditA.recent(1)[0].errorCode, undefined);
+
   // 7. Direct auditFields allowlist hardening check against arbitrary/injected fields
   await auditA.record({
     tool: "peer_tool_forward",
@@ -1945,7 +1990,7 @@ test("cross-device audit records preserve targetDevice, remoteTool, peerDeviceId
   assert.equal(latestMem.targetDevice, "dev_safe_1");
   assert.equal(latestMem.errorCode, undefined);
   assert.equal(latestMem.permission, undefined);
-  assert.ok(!/[\r\n{}"]/.test(latestMem.correlationId));
+  assert.equal(latestMem.correlationId, undefined);
   for (const droppedKey of ["args", "body", "command", "secret", "token", "reason"]) {
     assert.equal(latestMem[droppedKey], undefined);
   }

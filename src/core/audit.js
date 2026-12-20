@@ -28,6 +28,10 @@ function readTailLines(filePath, maxBytes = 128 * 1024) {
 }
 
 const AUDIT_SAFE_PERMISSIONS = new Set(["readonly", "readwrite", "full"]);
+const AUDIT_SAFE_ERROR_CODES = new Set([
+  "REMOTE_TOOL_ERROR", "PEER_CALL_FAILED", "PEER_PERMISSION_DENIED", "PEER_REVOKED",
+  "PEER_REJECTED", "PEER_RECONNECTING", "PEER_OFFLINE", "PEER_TIMEOUT", "PEER_NO_ENDPOINT",
+]);
 
 function sanitizeAuditString(value, maxLen = 160) {
   if (typeof value !== "string") return "";
@@ -47,7 +51,7 @@ function sanitizeAuditCode(value, maxLen = 64) {
   if (typeof value !== "string") return "";
   const trimmed = value.trim();
   if (!trimmed || trimmed.length > maxLen) return "";
-  return /^[A-Za-z0-9_.:-]+$/.test(trimmed) ? trimmed : "";
+  return AUDIT_SAFE_ERROR_CODES.has(trimmed) ? trimmed : "";
 }
 
 function auditFields({
@@ -71,7 +75,7 @@ function auditFields({
   const safeRemoteTool = sanitizeAuditIdentifier(remoteTool, 128);
   const safeTargetDevice = sanitizeAuditIdentifier(targetDevice ?? targetDeviceId, 128);
   const safePeerDeviceId = sanitizeAuditIdentifier(peerDeviceId, 128);
-  const safeCorrelationId = sanitizeAuditIdentifier(correlationId, 96);
+  const safeCorrelationId = /^corr_[0-9a-f]{16}$/.test(correlationId || "") ? correlationId : "";
   const safePermission =
     typeof permission === "string" && AUDIT_SAFE_PERMISSIONS.has(permission.trim())
       ? permission.trim()
