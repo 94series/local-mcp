@@ -277,6 +277,11 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
       await template.locator("#tpl-model").selectOption("model-a");
       assert.equal(await template.locator("#tpl-effort-group").isVisible(), true);
       await template.locator("#tpl-effort").selectOption("high");
+      await page.evaluate(() => window.dispatchEvent(new StorageEvent("storage", { key: "lmcp_ui_agent_idle_stop_minutes", newValue: "5" })));
+      assert.equal(await template.locator("#tpl-name").inputValue(), "Test Bot");
+      assert.equal(await template.locator("#tpl-engine").inputValue(), "codex");
+      assert.equal(await template.locator("#tpl-model").inputValue(), "model-a");
+      assert.equal(await template.locator("#tpl-effort").inputValue(), "high");
       assert.equal(await template.locator('#tpl-engine option[value="not-installed"]').count(), 0);
       const templateSaved = page.waitForResponse((response) => response.url().endsWith("/api/ui/bot-templates") && response.request().method() === "POST");
       await page.locator('button[form="room-template-form"]').click();
@@ -331,11 +336,17 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
       const retryForm = page.locator("#bot-editor-form");
       await retryForm.locator("#bot-name").fill("Retry safely");
       await retryForm.locator("#bot-permission").selectOption("on-request");
+      const failedCreate = page.waitForEvent("requestfailed", (request) => request.url().endsWith("/api/ui/bots") && request.method() === "POST");
       await retryForm.locator('button[type="submit"]').click();
-      await retryForm.locator('button[type="submit"]').waitFor({ state: "visible" });
-      await page.waitForTimeout(700);
+      await failedCreate;
+      await page.waitForFunction(() => {
+        const button = document.querySelector('#bot-editor-form button[type="submit"]');
+        return button && !button.disabled;
+      });
+      const recoveredCreate = page.waitForResponse((response) => response.url().endsWith(`/api/ui/bots/${encodeURIComponent(uncertainBot.botId)}`) && response.request().method() === "GET");
       await retryForm.locator('button[type="submit"]').click();
-      await page.waitForTimeout(500);
+      await recoveredCreate;
+      await page.locator('[data-action="create-bot"]').waitFor({ state: "visible" });
       assert.equal(botPosts, 2, "uncertain creation must not submit a second create");
     } else {
       await page.locator('[data-action="close-modals"]:visible').last().click();
