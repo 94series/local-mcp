@@ -324,10 +324,10 @@ with sync_playwright() as p:
 
         # 5. Verify top-center floating Toast stack (max 3 items, top-[44px], left 2.5px semantic bar, click-to-dismiss)
         page.evaluate("""() => {
-            window.__emitMockToast('Info notice 1', false, 6000);
-            window.__emitMockToast('Info notice 2', false, 6000);
-            window.__emitMockToast('Info notice 3', false, 6000);
-            window.__emitMockToast('Conflict downgrade warning', true, 6000);
+            window.__emitMockToast('Info notice 1', false, 60000);
+            window.__emitMockToast('Info notice 2', false, 60000);
+            window.__emitMockToast('Info notice 3', false, 60000);
+            window.__emitMockToast('Conflict downgrade warning', true, 60000);
         }""")
         page.wait_for_selector('[data-toast-item="true"]', timeout=3000)
         toast_info = page.evaluate("""() => {
@@ -357,9 +357,12 @@ with sync_playwright() as p:
         assert toast_info["lastRadius"] <= 3.1 and toast_info["lastFont"] >= 12.9, f"{lang_code}: Toast design tokens failed: {toast_info}"
 
         page.locator('[data-toast-item="true"]').last.click()
-        page.wait_for_timeout(240)
-        remaining_toasts = page.locator('[data-toast-item="true"]').count()
-        assert remaining_toasts == 2, f"{lang_code}: Expected 2 toasts after dismiss click, got {remaining_toasts}"
+        page.wait_for_function("""() => {
+            const texts = Array.from(document.querySelectorAll('[data-toast-item="true"]'), el => el.textContent.trim());
+            return texts.length === 2 && texts.includes('Info notice 2') && texts.includes('Info notice 3');
+        }""", timeout=5000)
+        remaining_toasts = page.locator('[data-toast-item="true"]').all_inner_texts()
+        assert len(remaining_toasts) == 2 and all('Conflict downgrade warning' not in text for text in remaining_toasts), f"{lang_code}: Wrong toasts after dismiss click: {remaining_toasts}"
 
         assert not errors, f"{lang_code}: Page errors detected: {errors}"
         ctx.close()

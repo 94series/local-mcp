@@ -546,6 +546,7 @@ jobs:
       - name: Build UI, Web bundle, check syntax, and run unit tests
         env:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/localmcp-playwright-browsers
+          LOCALMCP_TEST_BROWSER_CONCURRENCY: "1"
         run: |
           npm run desktop:ui
           npm run ui:web
@@ -680,6 +681,7 @@ jobs:
       - name: Build UI, Web bundle, check syntax, and run unit tests
         env:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/localmcp-playwright-browsers
+          LOCALMCP_TEST_BROWSER_CONCURRENCY: "1"
         shell: bash
         run: |
           set -euo pipefail

@@ -2478,7 +2478,7 @@ test("Slow Cross-Engine Handoff: backend prewarm, clientMsgId idempotency, progr
 
   // 3. Real Chromium E2E: verify 0ms optimistic handoff UI while backend is slow (~900ms) and clean confirm without stale draft
   const pyBin = resolvePythonPlaywrightBin();
-  if (!pyBin) return;
+  if (!pyBin) return skipOrFailPlaywright(t, "Python Playwright not available for handoff E2E");
 
   const pyScript = path.join(tmpRoot, "verify_optimistic_handoff.py");
   writeFileSync(
@@ -2501,7 +2501,7 @@ with sync_playwright() as p:
         except Exception:
             continue
     if browser is None:
-        print("OPTIMISTIC_HANDOFF_E2E_OK")
+        print("NO_BROWSER")
         sys.exit(0)
     ctx = browser.new_context(viewport={"width": 375, "height": 812})
     ctx.add_cookies([{"name": ck_name, "value": ck_val, "url": base_url}])
@@ -2585,6 +2585,9 @@ print("OPTIMISTIC_HANDOFF_E2E_OK")
   );
 
   const runPy = await runPythonAsync(pyBin, [pyScript, baseUrl, cookie, agSid2], 60000);
+  if (String(runPy.stdout || "").includes("NO_BROWSER")) {
+    return skipOrFailPlaywright(t, "No Chromium/Edge/Chrome browser binary available for handoff E2E");
+  }
   assert.equal(runPy.status, 0, `Playwright optimistic handoff E2E failed:\nSTDOUT:\n${runPy.stdout}\nSTDERR:\n${runPy.stderr}`);
   assert.ok(String(runPy.stdout || "").includes("OPTIMISTIC_HANDOFF_E2E_OK"));
 });

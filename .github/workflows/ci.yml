@@ -18,7 +18,9 @@ jobs:
   verify:
     name: Check, Test & UI Build (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 30
+    env:
+      LOCALMCP_TEST_BROWSER_CONCURRENCY: "1"
     strategy:
       fail-fast: false
       matrix:
