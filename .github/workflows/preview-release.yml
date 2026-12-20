@@ -513,8 +513,6 @@ jobs:
     name: Build & E2E-Verify Windows x64 Preview (MSI & Portable)
     runs-on: windows-latest
     timeout-minutes: 35
-    env:
-      PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/localmcp-playwright-browsers
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -539,11 +537,15 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install Playwright Chromium
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/localmcp-playwright-browsers
         run: |
           npx playwright install chromium
           python -m playwright install chromium
 
       - name: Build UI, Web bundle, check syntax, and run unit tests
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/localmcp-playwright-browsers
         run: |
           npm run desktop:ui
           npm run ui:web
@@ -641,8 +643,6 @@ jobs:
     name: Build & E2E-Verify macOS arm64 Preview (DMG & ZIP)
     runs-on: [self-hosted, macOS, ARM64, localmcp-mac]
     timeout-minutes: 35
-    env:
-      PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/localmcp-playwright-browsers
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -671,11 +671,15 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install Playwright Chromium
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/localmcp-playwright-browsers
         run: |
           npx playwright install chromium
           python3 -m playwright install chromium
 
       - name: Build UI, Web bundle, check syntax, and run unit tests
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/localmcp-playwright-browsers
         shell: bash
         run: |
           set -euo pipefail
