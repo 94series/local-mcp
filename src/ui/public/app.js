@@ -17036,7 +17036,7 @@ function buildAskCardMarkupForDetail(detail) {
     UI_COPY,
     ICONS,
     selectedAskOptions: state.selectedAskOptionsBySession.get(detail.id) || null,
-    canReply: Boolean(detail.canReply && agentsAllowed),
+    canReply: Boolean((detail.canReply || detail.pendingQuestion?.resultVerification) && agentsAllowed),
     canStop: Boolean(detail.canStop && agentsAllowed),
     sending: state.sending,
     stopping: state.stopping,
@@ -30079,6 +30079,21 @@ document.addEventListener("click", async (e) => {
     const selMap = state.selectedAskOptionsBySession.get(sid);
     const customInputEl = document.getElementById("ask-custom-input");
     const customText = customInputEl ? String(customInputEl.value || "").trim() : "";
+    if (pq?.resultVerification) {
+      if (!customText) {
+        pushToast(UI_COPY.session.verifyResultRequired, true);
+        return;
+      }
+      const res = await apiFetch("/api/ui/sessions/verify-result", {
+        method: "POST",
+        timeoutMs: HTTP_WRITE_TIMEOUT_MS,
+        body: JSON.stringify({ id: sid, taskId: pq.taskId, resultText: customText }),
+      }).catch((err) => ({ ok: false, data: { error: err?.message } }));
+      if (res.ok) await loadCockpitData();
+      else pushToast(res.data?.error || UI_COPY.session.verifyResultFailed, true);
+      render();
+      return;
+    }
     const isLiveStructuredAsk = Boolean(
       (state.activeDetail.engine === "antigravity" && pq?.trajectoryId) ||
         (state.activeDetail.engine === "codex" && pq?.requestId)

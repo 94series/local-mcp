@@ -4518,6 +4518,18 @@ export function createUiRouter({
       return true;
     }
 
+    if (req.method === "POST" && pathname === "/api/ui/sessions/verify-result") {
+      try {
+        const body = await readJsonBody(req);
+        const result = await sessionCtl.reportVerifiedTaskResult({ id: String(body.id || ""), taskId: String(body.taskId || ""), resultText: String(body.resultText || "") });
+        await audit.record({ tool: "ui_session_verify_result", ok: true, authKind: "ui-session" });
+        sendJson(res, 200, result, SECURITY_HEADERS);
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err.message || "结果回报失败" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
     if (req.method === "POST" && pathname === "/api/ui/sessions/stop") {
       try {
         const body = await readJsonBody(req);

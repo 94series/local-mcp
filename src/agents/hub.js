@@ -3,6 +3,20 @@ import os from "node:os";
 import path from "node:path";
 import { AgentStore, DEFAULT_TASK_TTL_MS, TERMINAL_TASK_STATUSES } from "./store.js";
 import { exhaustedQuotaForModel, formatQuotaSystemMessage } from "./quota-signal.js";
+
+export function markTaskResultUnverified(store, task) {
+  if (!task?.taskId) return task;
+  const current = store.getTask(task.taskId);
+  if (!current || current.status !== "working") return current;
+  const message = "同一会话中的其他任务已结束，但无法确认此任务的结果。请检查会话后报告此任务的结果。";
+  store.appendTaskOutput(task.taskId, `\n[system] ${message}\n`);
+  return store.updateTask(task.taskId, {
+    status: "input_required",
+    statusMessage: message,
+    pid: null,
+    inputRequests: { result_verification: { kind: "result_verification", taskId: task.taskId, summary: message } },
+  });
+}
 import {
   createOrRegisterAgentProject,
   discoverAgentProjects,
@@ -922,12 +936,7 @@ export class AgentHub {
         continue;
       }
       if (atStartup && task.status === "working" && newerCompleted && !alivePid && !liveAcp) {
-        this.store.updateTask(task.taskId, {
-          status: "completed",
-          statusMessage: "Superseded by newer completed task on the same session",
-          pid: null,
-          result: { summary: newerCompleted.result?.summary || "Superseded by newer completed task", sessionId: task.sessionId || "" },
-        });
+        markTaskResultUnverified(this.store, task);
       }
     }
 
@@ -3594,6 +3603,7 @@ export class AgentHub {
     let task = this.store.getTask(taskId);
     if (!task) return null;
     if (TERMINAL_TASK_STATUSES.has(task.status)) return task;
+    if (task.status === "input_required" && task.inputRequests?.result_verification) return task;
     if (task.status === "queued" || task.pushing) return task;
     if (task.transport === "acp" || this.acpManager.hasTask(task.taskId)) {
       return task;
@@ -3618,7 +3628,14 @@ export class AgentHub {
         } finally {
           this._inspectingTasks.delete(taskId);
         }
+        const latest = this.store.getTask(taskId);
+        if (latest && (TERMINAL_TASK_STATUSES.has(latest.status) || latest.inputRequests?.result_verification)) {
+          return latest;
+        }
         if (inspected) {
+          if (inspected.inputRequests?.result_verification && !current.inputRequests?.result_verification) {
+            this.store.appendTaskOutput(taskId, `\n[system] ${inspected.statusMessage}\n`);
+          }
           if (current.engine === "antigravity" && inspected.status === "failed" && inspected.error?.message) {
             this.store.appendTaskOutput(taskId, `\n[system] ${inspected.error.message}\n`);
           }

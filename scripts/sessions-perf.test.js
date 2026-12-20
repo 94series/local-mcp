@@ -832,8 +832,11 @@ test("authoritative cross-engine status calibration prevents old working tasks a
   const hub2 = createAgentHub({ baseDir: hubDir, homeDir: home, defaultCwd: workDir });
   assert.equal(hub2.store.getTask(acpOrphan.taskId).status, "failed");
   assert.equal(hub2.store.getTask(deadPidTask.taskId).status, "failed");
-  assert.equal(hub2.store.getTask(tOld1.taskId).status, "completed");
-  assert.equal(hub2.store.getTask(tOld2.taskId).status, "completed");
+  assert.equal(hub2.store.getTask(tOld1.taskId).status, "input_required");
+  assert.equal(hub2.store.getTask(tOld2.taskId).status, "input_required");
+  assert.equal(hub2.store.getTask(tOld1.taskId).result, undefined);
+  assert.equal(hub2.store.getTask(tOld2.taskId).result, undefined);
+  assert.match(hub2.store.readTaskOutput(tOld1.taskId).text, /\[system\].*无法确认此任务/);
 
   const cfg = createRuntimeConfig({ cwd: workDir, env: { ALLOW_AGENTS: "1", ALLOWED_ROOTS: home } });
   const ctl = createSessionController({
@@ -843,6 +846,14 @@ test("authoritative cross-engine status calibration prevents old working tasks a
     dbPath: path.join(home, ".local-mcp", "ui-cache.sqlite"),
   });
   t.after(() => ctl.close());
+
+  await assert.rejects(ctl.reportVerifiedTaskResult({ id: `antigravity:${sidPostBaseline}`, taskId: tOld1.taskId, resultText: "wrong session" }), /不属于此会话/);
+  await assert.rejects(ctl.reportVerifiedTaskResult({ id: `antigravity:${sidRepro}`, taskId: tOld1.taskId, resultText: " " }), /请输入/);
+  const late = await ctl.reportVerifiedTaskResult({ id: `antigravity:${sidRepro}`, taskId: tOld1.taskId, resultText: "Reported for turn 1" });
+  assert.equal(late.task.result.summary, "Reported for turn 1");
+  await assert.rejects(ctl.reportVerifiedTaskResult({ id: `antigravity:${sidRepro}`, taskId: tOld1.taskId, resultText: "repeat" }), /待核查任务/);
+  await ctl.reportVerifiedTaskResult({ id: `antigravity:${sidRepro}`, taskId: tOld2.taskId, resultText: "Reported for turn 2" });
+  assert.equal(hub2.store.getTask(tNewDone.taskId).status, "completed");
 
   const listing = ctl.listSessions({ view: "recent", limit: 20 });
   const reproList = listing.sessions.find((s) => s.id === `antigravity:${sidRepro}`);

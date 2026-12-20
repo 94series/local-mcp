@@ -684,9 +684,7 @@ export function resolveSessionTaskCalibration(agentHub, scheduleTaskInspectRecon
       const newerDone = authTask.status === "completed" && !authTask.result?.steered;
       if (newerDone) {
         scheduleTaskInspectReconcile(older, {
-          markDone: true,
-          reason: "Completed by newer session task",
-          summary: authTask.result?.summary || "",
+          markUnverified: true,
         });
       }
     }
@@ -837,7 +835,9 @@ export function resolveSessionTaskCalibration(agentHub, scheduleTaskInspectRecon
       }
     : null;
   const pendingQuestion = showPendingPermission
-    ? authTask.inputRequests?.codex_question ||
+    ? (authTask.inputRequests?.result_verification
+        ? { taskId: authTask.taskId, resultVerification: true, questions: [{ question: authTask.inputRequests.result_verification.summary, options: [] }] }
+        : null) || authTask.inputRequests?.codex_question ||
       authTask.inputRequests?.antigravity_question ||
       existing?.pendingQuestion ||
       null

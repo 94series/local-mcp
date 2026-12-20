@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { normalizeRunningSendMode } from "../../core/config.js";
-import { formatShortAgentId } from "../../agents/hub.js";
+import { formatShortAgentId, markTaskResultUnverified } from "../../agents/hub.js";
 import { detectAcpAgent, resolveAcpAgentDefinition } from "../../agents/acp-registry.js";
 import {
   detectAntigravityStorageFromPath,
@@ -756,8 +756,12 @@ export function createSessionController({
   const taskReconcileCooldown = new Map();
   const taskReconcileInflight = new Set();
 
-  function scheduleTaskInspectReconcile(task, { reason = "", markDone = false, markCancelled = false, markFailed = false, summary = "" } = {}) {
+  function scheduleTaskInspectReconcile(task, { reason = "", markDone = false, markCancelled = false, markFailed = false, markUnverified = false, summary = "" } = {}) {
     if (closed || !task?.taskId) return;
+    if (markUnverified) {
+      markTaskResultUnverified(agentHub.store, task);
+      return;
+    }
     if (markDone || markCancelled || markFailed) {
       const patch = markDone
         ? {
@@ -1858,6 +1862,21 @@ export function createSessionController({
     followUpQueues.delete(id);
     emitChange({ type: "queue_cleared", sessionId: id });
     return { ok: true };
+  }
+
+  async function reportVerifiedTaskResult({ id, taskId, resultText }) {
+    if (!config.state.allowAgents) throw new Error("电脑端已关闭「智能体调度」权限");
+    const { session } = resolveSessionTarget(id);
+    const task = agentHub.store.getTask(String(taskId || ""));
+    const text = String(resultText || "").trim();
+    if (!session || !task || task.engine !== session.engine || task.sessionId !== session.sessionId ||
+        task.status !== "input_required" || !task.inputRequests?.result_verification) {
+      throw new Error("待核查任务不存在或不属于此会话");
+    }
+    if (!text) throw new Error("请输入已核查的任务结果");
+    const result = await agentHub.getOrUpdateResult({ task_id: task.taskId, action: "complete", result_text: text });
+    emitChange({ type: "task_result_reported", sessionId: id, taskId: task.taskId });
+    return result;
   }
 
   async function stopSession({ id }) {
@@ -3060,6 +3079,7 @@ export function createSessionController({
     setSessionPinned,
     setSessionArchived,
     clearQueue,
+    reportVerifiedTaskResult,
     stopSession,
     respondToPermission,
     close,

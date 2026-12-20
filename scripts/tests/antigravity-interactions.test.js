@@ -1470,7 +1470,7 @@ test("antigravity adapter inspect waits for background command and active subage
       },
     ]);
     const res3 = await adapter.inspect(baseTask);
-    assert.equal(res3.status, "working");
+    assert.equal(res3.status, "input_required");
     assert.match(res3.statusMessage, /无法确认/);
 
     for (const entries of [
@@ -1485,7 +1485,7 @@ test("antigravity adapter inspect waits for background command and active subage
     ]) {
       writeParent(entries);
       const ambiguous = await adapter.inspect(baseTask);
-      assert.equal(ambiguous.status, "working");
+      assert.equal(ambiguous.status, "input_required");
       assert.match(ambiguous.statusMessage, /无法确认/);
     }
   } finally {

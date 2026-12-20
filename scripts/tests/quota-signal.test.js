@@ -8,7 +8,7 @@ import { detectQuotaSignal, exhaustedQuotaForModel, formatQuotaSystemMessage } f
 import { inferAntigravityState } from "../../src/agents/providers/antigravity-transcript.js";
 import { AgentStore } from "../../src/agents/store.js";
 import { spawnAsyncCli } from "../../src/agents/providers/cli-runner.js";
-import { createAgentHub } from "../../src/agents/hub.js";
+import { createAgentHub, markTaskResultUnverified } from "../../src/agents/hub.js";
 import { errorResult } from "../../src/core/protocol.js";
 import { resolveAcpFinalResult } from "../../src/agents/acp-runner.js";
 import { parseZCodeLine } from "../../src/agents/providers/zcode.js";
@@ -118,6 +118,29 @@ test("explicit result reports require content and affect only the selected task"
     const reported = await hub.getOrUpdateResult({ task_id: second.taskId, action: "complete", result_text: "Result text" });
     assert.equal(reported.task.result.summary, "Result text");
   } finally {
+    hub.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("late inspection cannot overwrite a verified task-specific report", async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "localmcp-quota-test-"));
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const provider = { inspect: async () => { await gate; return { status: "completed", result: { summary: "unrelated" } }; } };
+  const hub = createAgentHub({ baseDir: home, defaultCwd: home, providers: new Map([["gemini", provider]]), quotaService: null });
+  try {
+    const task = hub.store.createTask({ engine: "gemini" });
+    const pendingInspect = hub._refreshTask(task.taskId);
+    markTaskResultUnverified(hub.store, task);
+    const report = await hub.getOrUpdateResult({ task_id: task.taskId, action: "complete", result_text: "verified report" });
+    assert.equal(report.task.result.summary, "verified report");
+    release();
+    await pendingInspect;
+    assert.equal(hub.store.getTask(task.taskId).result.summary, "verified report");
+    assert.equal(hub.store.getTask(task.taskId).status, "completed");
+  } finally {
+    release();
     hub.close();
     rmSync(home, { recursive: true, force: true });
   }

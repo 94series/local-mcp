@@ -902,6 +902,15 @@ export function createAntigravityAdapter({
     },
 
     async inspect(task) {
+      const unverifiedReply = () => {
+        const message = "Antigravity 已有回复，但无法确认是否属于此任务，请检查会话并回报核查结果。";
+        return {
+          status: "input_required",
+          pid: null,
+          statusMessage: message,
+          inputRequests: { result_verification: { kind: "result_verification", taskId: task.taskId, summary: message } },
+        };
+      };
       if (task.pid) {
         if (isPidAlive(task.pid)) {
           return { status: "working", statusMessage: "Antigravity agy CLI is running" };
@@ -914,11 +923,7 @@ export function createAntigravityAdapter({
           inferred.status === "completed" &&
           !isTranscriptStillAtBaseline(tail, inferred, task, nowMs, staleReplyWaitWindowMs)
         ) {
-          return {
-            status: "working",
-            pid: null,
-            statusMessage: "Antigravity 已有回复，但无法确认是否属于此任务，请检查会话并明确报告结果。",
-          };
+          return unverifiedReply();
         }
         return {
           status: "failed",
@@ -1135,10 +1140,7 @@ export function createAntigravityAdapter({
             };
           }
         }
-        return {
-          status: "working",
-          statusMessage: "Antigravity 已有回复，但无法确认是否属于此任务，请检查会话并明确报告结果。",
-        };
+        return unverifiedReply();
       }
       if (status === "input_required") {
         return {
