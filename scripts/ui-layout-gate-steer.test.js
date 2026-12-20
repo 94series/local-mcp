@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -156,6 +156,9 @@ test("Running send mode (steer vs queue) and queue-banner Steer Now UI pass Play
           getSessionStatus: async () => ({ status: "busy", busy: true, waiting: false }),
           steer: async ({ message }) => {
             steeredPrompts.push(message);
+            if (message === "Background live steer") {
+              appendFileSync(path.join(agLogs, "transcript.jsonl"), JSON.stringify({ type: "USER_INPUT", source: "USER", status: "DONE", content: message }) + "\n", "utf8");
+            }
             return { delivered: true, steered: true, steerStrategy: "agentapi_inject", transport: "agentapi" };
           },
           pushMessage: async ({ message }) => ({ delivered: true, transport: "agentapi", message }),
@@ -254,6 +257,33 @@ with sync_playwright() as p:
     page.wait_for_function("() => Array.from(document.querySelectorAll('#timeline-region .turn-user')).some(el => el.textContent.includes('Live steer check'))", timeout=5000)
     assert page.locator('.queue-banner').count() == 0, "Steer send must NOT fall into queue banner"
 
+    # A running agent receives the steer while its HTTP acknowledgement is lost.
+    # Simulate switching apps while offline, then reconcile on foreground resume.
+    def send_with_lost_ack(route):
+        route.fetch()
+        route.fulfill(status=502, content_type="application/json", body='{"ok":false}')
+
+    page.route("**/api/ui/sessions/send", send_with_lost_ack, times=1)
+    page.fill('#composer-input', 'Background live steer')
+    with page.expect_response(lambda response: '/api/ui/sessions/send' in response.url and response.status == 502, timeout=10000):
+        page.click('.composer-send-btn')
+        page.evaluate("""() => {
+        Object.defineProperty(document, 'hidden', {configurable: true, value: true});
+        document.dispatchEvent(new Event('visibilitychange'));
+        window.dispatchEvent(new CustomEvent('localmcp:app-lifecycle', {detail: {foreground: false}}));
+        }""")
+    page.evaluate("""() => {
+        Object.defineProperty(document, 'hidden', {configurable: true, value: false});
+        document.dispatchEvent(new Event('visibilitychange'));
+        window.dispatchEvent(new CustomEvent('localmcp:app-lifecycle', {detail: {foreground: true}}));
+        window.dispatchEvent(new Event('focus'));
+    }""")
+    page.wait_for_function("() => Array.from(document.querySelectorAll('#timeline-region .turn-user')).some(el => el.textContent.includes('Background live steer'))", timeout=10000)
+    page.wait_for_function("() => { const button = document.querySelector('.composer-send-btn'); return button && !button.disabled; }", timeout=10000)
+    page.wait_for_function("() => document.getElementById('composer-input')?.value === ''", timeout=10000)
+    assert errors == ["Failed to load resource: the server responded with a status of 502 (Bad Gateway)"], f"Unexpected browser errors during simulated lost ACK: {errors}"
+    errors.clear()
+
     # 2. Switch runningSendMode to 'queue' via Mobile Settings -> Collab & Runtime (policy) subview
     page.click('#detail-header-region [data-action="back-list"]')
     page.wait_for_selector('#mobile-bottom-nav .mobile-bottom-tab[data-mobile-tab="me"]', timeout=5000)
@@ -348,6 +378,214 @@ with sync_playwright() as p:
   }
   assert.equal(pyRes.status, 0, `Playwright steer/queue gate failed:\nSTDOUT:\n${pyRes.stdout}\nSTDERR:\n${pyRes.stderr}`);
   assert.ok(String(pyRes.stdout || "").includes("PLAYWRIGHT_STEER_QUEUE_GATE_OK"));
+  assert.equal(steeredPrompts.filter((message) => message === "Background live steer").length, 1);
   assert.ok(steeredPrompts.includes("Live steer check"), `Expected live steer call, got ${JSON.stringify(steeredPrompts)}`);
   assert.ok(steeredPrompts.includes("Queued item to steer"), `Expected queue-to-steer call, got ${JSON.stringify(steeredPrompts)}`);
+});
+
+test("Codex background steer acknowledgement reconciliation", async (t) => {
+  const pyBin = resolvePythonPlaywrightBin();
+  if (!pyBin) {
+    t.skip("Python playwright package is unavailable in this environment");
+    return;
+  }
+
+  const tmpRoot = mkdtempSync(path.join(os.tmpdir(), "lmcp-ui-steer-gate-"));
+  const home = path.join(tmpRoot, "home");
+  const repo = path.join(tmpRoot, "repo");
+  const agSid = "019c9999-0000-7000-8000-000000000002";
+  const agLogs = path.join(home, ".codex", "sessions", "2026", "12", "16");
+  const cxLog = path.join(agLogs, `rollout-2026-12-16T12-00-00-${agSid}.jsonl`);
+  mkdirSync(agLogs, { recursive: true });
+  mkdirSync(repo, { recursive: true });
+  writeFileSync(cxLog, [
+    JSON.stringify({ type: "session_meta", payload: { id: agSid, cwd: repo, timestamp: new Date().toISOString() } }),
+    JSON.stringify({ type: "response_item", timestamp: new Date().toISOString(), payload: { type: "message", role: "user", content: [{ type: "input_text", text: "Run tests" }] } }),
+    JSON.stringify({ type: "event_msg", timestamp: new Date().toISOString(), payload: { type: "agent_reasoning", text: "Checking..." } }),
+  ].join("\n") + "\n", "utf8");
+
+  const secret = "steer-gate-secret-2026";
+  const steeredPrompts = [];
+  const config = createRuntimeConfig({
+    cwd: repo,
+    homeDir: home,
+    env: {
+      SECRET_KEY: secret,
+      CONNECTION_MODE: "tunnel",
+      LOCAL_CONTROL_ROOTS: repo,
+      ALLOW_AGENTS: "1",
+      ALLOW_WRITES: "1",
+      ALLOW_SHELL: "1",
+      MCP_SERVER_NAME: "SteerGateHost",
+    },
+  });
+  const auth = createAuthService({ config });
+  const audit = createAuditLogger({ auditDir: config.state.auditDir });
+  const hub = createAgentHub({
+    baseDir: config.state.artifactDir,
+    homeDir: home,
+    defaultCwd: repo,
+    getAllowedRoots: () => [repo],
+    resolveAllowedCwd: async (p) => p || repo,
+    audit: async () => {},
+    providers: new Map([
+      [
+        "codex",
+        {
+          probe: () => ({
+            engine: "codex",
+            installed: true,
+            available: true,
+            running: true,
+            supportsPush: true,
+            foregroundPush: true,
+            queueSupported: true,
+            steerSupported: true,
+            transport: "codex_app_server",
+          }),
+          getSessionStatus: async () => ({ status: "busy", busy: true, waiting: false }),
+          steer: async ({ message }) => {
+            steeredPrompts.push(message);
+            appendFileSync(cxLog, JSON.stringify({ type: "response_item", timestamp: new Date().toISOString(), payload: { type: "message", role: "user", content: [{ type: "input_text", text: message }] } }) + "\n", "utf8");
+            return { delivered: true, steered: true, steerStrategy: "turn_steer", transport: "codex_app_server" };
+          },
+          pushMessage: async ({ message }) => ({ delivered: true, transport: "agentapi", message }),
+        },
+      ],
+    ]),
+  });
+  const router = createUiRouter({ config, auth, audit, agentHub: hub, homeDir: home, dbPath: "" });
+  const srv = http.createServer((req, res) => {
+    const u = new URL(req.url || "/", "http://127.0.0.1");
+    void router.handle(req, res, u);
+  });
+  srv.on("upgrade", (req, socket, head) => {
+    router.handleUpgrade(req, socket, head);
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  t.after(async () => {
+    router.close();
+    await hub.close();
+    srv.closeAllConnections?.();
+    await new Promise((r) => srv.close(r));
+    rmSync(tmpRoot, { recursive: true, force: true });
+  });
+
+  const origin = `http://127.0.0.1:${srv.address().port}`;
+  const sessionUrl = `${origin}/remote/chat/${encodeURIComponent(config.state.deviceId)}/codex/session/${agSid}`;
+
+  const loginRes = await fetch(`${origin}/api/ui/login`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ key: secret }),
+  });
+  assert.equal(loginRes.status, 200);
+  const cookiePair = (loginRes.headers.get("set-cookie") || "").split(";", 1)[0];
+  assert.ok(cookiePair.includes("="));
+
+  const pyScript = `
+import sys
+from playwright.sync_api import sync_playwright
+
+origin = sys.argv[1]
+session_url = sys.argv[2]
+cookie_pair = sys.argv[3]
+ck_name, ck_val = cookie_pair.split("=", 1)
+
+with sync_playwright() as p:
+    browser = None
+    for ch in ("msedge", "chrome", None):
+        try:
+            browser = p.chromium.launch(channel=ch, headless=True) if ch else p.chromium.launch(headless=True)
+            break
+        except Exception:
+            continue
+    if browser is None:
+        print("NO_BROWSER")
+        sys.exit(0)
+
+    def inspect_layout(page, label):
+        res = page.evaluate("""() => {
+            const overflow = document.documentElement.scrollWidth - window.innerWidth;
+            const smallFonts = [];
+            for (const el of document.querySelectorAll('*')) {
+                const st = getComputedStyle(el);
+                if (st.display === 'none' || st.visibility === 'hidden') continue;
+                const r = el.getBoundingClientRect();
+                if (r.width <= 0 || r.height <= 0) continue;
+                const hasDirectText = Array.from(el.childNodes).some(n => n.nodeType === 3 && n.textContent.trim().length > 0);
+                if (hasDirectText) {
+                    const fs = parseFloat(st.fontSize);
+                    if (fs < 12.9) smallFonts.push([el.tagName, el.className, fs, el.textContent.trim().slice(0, 30)]);
+                }
+            }
+            return { overflow, smallFonts };
+        }""")
+        assert res["overflow"] <= 1, f"{label}: overflow={res['overflow']}"
+        assert len(res["smallFonts"]) == 0, f"{label}: sub-13px fonts={res['smallFonts'][:5]}"
+
+    ctx = browser.new_context(viewport={"width": 390, "height": 844})
+    ctx.add_cookies([{"name": ck_name, "value": ck_val, "url": origin + "/"}])
+    ctx.add_init_script("try{localStorage.setItem('lmcp_ui_lang', 'zh');}catch{}")
+    page = ctx.new_page()
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+
+    page.goto(session_url, wait_until="networkidle")
+    page.wait_for_selector('#composer-input', timeout=10000)
+
+    # 1. Default mode is steer -> live placeholder + mode hint + live send WITHOUT queue banner
+    ph1 = page.get_attribute('#composer-input', 'placeholder') or ''
+    assert '实时追加引导' in ph1, f"Expected steer placeholder, got {ph1!r}"
+    page.fill('#composer-input', 'Live steer check')
+    hint1 = page.locator('.composer-mode-hint').inner_text()
+    assert '实时追加引导' in hint1, f"Expected steer mode hint, got {hint1!r}"
+    page.click('.composer-send-btn')
+    page.wait_for_function("() => Array.from(document.querySelectorAll('#timeline-region .turn-user')).some(el => el.textContent.includes('Live steer check'))", timeout=5000)
+    assert page.locator('.queue-banner').count() == 0, "Steer send must NOT fall into queue banner"
+
+    # A running agent receives the steer while its HTTP acknowledgement is lost.
+    # Simulate switching apps while offline, then reconcile on foreground resume.
+    def send_with_lost_ack(route):
+        route.fetch()
+        route.fulfill(status=502, content_type="application/json", body='{"ok":false}')
+
+    page.route("**/api/ui/sessions/send", send_with_lost_ack, times=1)
+    page.fill('#composer-input', 'Background live steer')
+    with page.expect_response(lambda response: '/api/ui/sessions/send' in response.url and response.status == 502, timeout=10000):
+        page.click('.composer-send-btn')
+        page.evaluate("""() => {
+        Object.defineProperty(document, 'hidden', {configurable: true, value: true});
+        document.dispatchEvent(new Event('visibilitychange'));
+        window.dispatchEvent(new CustomEvent('localmcp:app-lifecycle', {detail: {foreground: false}}));
+        }""")
+    page.evaluate("""() => {
+        Object.defineProperty(document, 'hidden', {configurable: true, value: false});
+        document.dispatchEvent(new Event('visibilitychange'));
+        window.dispatchEvent(new CustomEvent('localmcp:app-lifecycle', {detail: {foreground: true}}));
+        window.dispatchEvent(new Event('focus'));
+    }""")
+    page.wait_for_function("() => Array.from(document.querySelectorAll('#timeline-region .turn-user')).some(el => el.textContent.includes('Background live steer'))", timeout=10000)
+    page.wait_for_function("() => { const button = document.querySelector('.composer-send-btn'); return button && !button.disabled; }", timeout=10000)
+    page.wait_for_function("() => document.getElementById('composer-input')?.value === ''", timeout=10000)
+    assert errors == ["Failed to load resource: the server responded with a status of 502 (Bad Gateway)"], f"Unexpected browser errors during simulated lost ACK: {errors}"
+    errors.clear()
+
+    assert len(errors) == 0, f"Steer/queue gate browser errors: {errors}"
+    browser.close()
+    print("PLAYWRIGHT_STEER_QUEUE_GATE_OK")
+`;
+
+  const pyFile = path.join(tmpRoot, "layout_gate.py");
+  writeFileSync(pyFile, pyScript, "utf8");
+  const pyRes = await runPythonAsync(pyBin, [pyFile, origin, sessionUrl, cookiePair], 90000);
+  if (String(pyRes.stdout || "").includes("NO_BROWSER")) {
+    t.skip("Playwright Chromium/Edge/Chrome browser binary is unavailable in this environment");
+    return;
+  }
+  assert.equal(pyRes.status, 0, `Playwright steer/queue gate failed:\nSTDOUT:\n${pyRes.stdout}\nSTDERR:\n${pyRes.stderr}`);
+  assert.ok(String(pyRes.stdout || "").includes("PLAYWRIGHT_STEER_QUEUE_GATE_OK"));
+  assert.equal(steeredPrompts.filter((message) => message === "Background live steer").length, 1);
+  assert.ok(steeredPrompts.includes("Live steer check"), `Expected live steer call, got ${JSON.stringify(steeredPrompts)}`);
 });

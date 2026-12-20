@@ -2809,6 +2809,25 @@ test("Issue #46(c): isOptimisticConfirmedByServer deduplicates user bubble when 
   ];
   assert.equal(isOptimisticConfirmedByServer(opt, staleHistory, "ready"), false);
 
+  // A long Codex history can combine tail-based synthetic IDs with a newly
+  // persisted turn using ordinary IDs. An old high ID must not hide that turn.
+  const mixedOpt = { text: "Background delivery", normText: "Background delivery", baseLastSeq: 1_000_000_012, createdAtMs: now };
+  const mixedTimeline = [
+    { seq: 1_000_000_012, kind: "user", text: "Earlier prompt", time: new Date(now - 60_000).toISOString() },
+    { seq: 1280, kind: "user", text: "Background delivery", time: new Date(now + 200).toISOString() },
+  ];
+  assert.equal(isOptimisticConfirmedByServer(mixedOpt, mixedTimeline, "running"), true);
+  assert.equal(isOptimisticConfirmedByServer(mixedOpt, [mixedTimeline[0], { ...mixedTimeline[1], time: new Date(now - 60_000).toISOString() }], "running"), false);
+  assert.equal(isOptimisticConfirmedByServer(mixedOpt, [mixedTimeline[0], { ...mixedTimeline[1], text: "Background delivery different" }], "running"), false);
+  assert.equal(isOptimisticConfirmedByServer(mixedOpt, [mixedTimeline[0], { ...mixedTimeline[1], text: "Background  delivery" }], "running"), false);
+  assert.equal(isOptimisticConfirmedByServer(mixedOpt, [mixedTimeline[0], { ...mixedTimeline[1], time: "" }], "running"), false);
+  assert.equal(isOptimisticConfirmedByServer(
+    { ...mixedOpt, clientMsgId: "pending-A" },
+    [mixedTimeline[0], { ...mixedTimeline[1], clientMsgId: "other-B" }],
+    "running"
+  ), false, "another client's matching text must not confirm this send");
+  assert.equal(isOptimisticConfirmedByServer({ ...mixedOpt, hasAttachments: true }, mixedTimeline, "running"), false);
+
   // Merged handoff chain timeline: old segment turns (seq 1..10) -> handoff_divider -> new segment seq=1 user turn
   const hofOpt = {
     text: "你能针对上面的内容给我一些建议吗？",
@@ -2825,6 +2844,54 @@ test("Issue #46(c): isOptimisticConfirmedByServer deduplicates user bubble when 
     { seq: 1, kind: "user", text: "你能针对上面的内容给我一些建议吗？", handoffShortId: "5ef22843" },
   ];
   assert.equal(isOptimisticConfirmedByServer(hofOpt, mergedChain, "running"), true);
+});
+
+test("mixed Codex timeline confirms a restored draft without erasing later edits", async () => {
+  const appCode = await readFile(path.resolve("src/ui/public/app.js"), "utf8");
+  const extract = (name) => {
+    const match = appCode.match(new RegExp(`function ${name}\\([\\s\\S]*?\\n\\}`));
+    assert.ok(match, `Missing ${name}`);
+    return match[0];
+  };
+  const setup = new Function(`
+    const state = { selectedId: "codex:test", draftBySession: new Map(), pendingClientMsgBySession: new Map(), confirmedClientMsgIdsBySession: new Map(), optimisticMessagesBySession: new Map() };
+    const document = { getElementById: () => null };
+    const patchComposerSendButton = () => {};
+    ${extract("normalizeOptimisticCompareText")}
+    ${extract("clearRestoredDraftIfUntouched")}
+    ${extract("getSessionOptimisticMessages")}
+    ${extract("setSessionOptimisticMessages")}
+    ${extract("isOptimisticConfirmedByServer")}
+    ${extract("reconcileOptimisticWithServer")}
+    return { state, reconcileOptimisticWithServer };
+  `);
+  const { state, reconcileOptimisticWithServer } = setup();
+  const now = Date.now();
+  const sid = "codex:test";
+  const pending = { clientMsgId: "cm-1", restoredDraft: "Background delivery", baseLastSeq: 1_000_000_012, createdAtMs: now };
+  const detail = { id: sid, status: "running", timeline: [
+    { seq: 1_000_000_012, kind: "user", text: "Earlier prompt", time: new Date(now - 60_000).toISOString() },
+    { seq: 1280, kind: "user", text: "Background delivery", time: new Date(now + 200).toISOString() },
+  ] };
+  state.pendingClientMsgBySession.set(sid, pending);
+  state.draftBySession.set(sid, "Background delivery");
+  reconcileOptimisticWithServer(sid, { ...detail, timeline: [detail.timeline[0], { ...detail.timeline[1], clientMsgId: "other-client" }] });
+  assert.equal(state.draftBySession.get(sid), "Background delivery");
+  assert.equal(state.pendingClientMsgBySession.has(sid), true);
+  state.pendingClientMsgBySession.set(sid, { ...pending, hasAttachments: true });
+  reconcileOptimisticWithServer(sid, detail);
+  assert.equal(state.draftBySession.get(sid), "Background delivery");
+  assert.equal(state.pendingClientMsgBySession.has(sid), true);
+  state.pendingClientMsgBySession.set(sid, pending);
+  reconcileOptimisticWithServer(sid, detail);
+  assert.equal(state.draftBySession.get(sid), "");
+  assert.equal(state.pendingClientMsgBySession.has(sid), false);
+
+  state.pendingClientMsgBySession.set(sid, pending);
+  state.draftBySession.set(sid, "New message being written");
+  reconcileOptimisticWithServer(sid, detail);
+  assert.equal(state.draftBySession.get(sid), "New message being written");
+  assert.equal(state.pendingClientMsgBySession.has(sid), false);
 });
 
 test("detail-loader live task fallback renders prompt & output when fresh Codex rollout file only has session_meta", async (t) => {

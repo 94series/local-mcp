@@ -586,6 +586,16 @@ test("Android APK appassets.androidplatform.net CORS, Bearer login, throttled re
   assert.equal(mobileLoginJson.expiresAt, srv.getNow() + 30 * DAY_MS);
   let mobileToken = mobileLoginJson.token;
 
+  const connectionInfo = await fetch(`${origin}/api/ui/connection-info`, {
+    headers: { origin: MOBILE_ORIGIN, "x-localmcp-client": "mobile-app", authorization: `Bearer ${mobileToken}` },
+  });
+  assert.equal(connectionInfo.status, 200);
+  assert.match(connectionInfo.headers.get("cache-control") || "", /no-store/);
+  const info = await connectionInfo.json();
+  assert.equal(info.deviceId, srv.config.state.deviceId);
+  assert.equal(info.secretKey, secret);
+  assert.equal(new URL(info.url).pathname, "/mcp");
+
   // Same-day Bearer request (+2h): succeeds with CORS, NO renewal header spam
   srv.advanceMs(2 * HOUR_MS);
   const mobileSession2h = await fetch(`${origin}/api/ui/session`, {

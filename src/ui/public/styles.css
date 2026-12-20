@@ -2529,6 +2529,30 @@ html.dark .turn-user-toggle {
   border-left: 2px solid var(--border-strong);
 }
 
+.assistant-memory-citation {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  color: var(--muted);
+  background: var(--rail);
+  font-size: 13px;
+}
+
+.assistant-memory-citation > summary {
+  min-height: 32px;
+  padding: 6px 10px;
+  cursor: pointer;
+}
+
+.assistant-memory-citation > pre {
+  margin: 0;
+  padding: 8px 10px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+
 .turn-assistant.is-streaming .md-prose > :last-child::after {
   content: "";
   display: inline-block;
@@ -11959,6 +11983,23 @@ html.dark .toast-item.is-error {
   gap: 2px;
 }
 
+.device-switcher-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.device-switcher-row .device-switcher-option {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.device-switcher-control {
+  flex: 0 0 32px;
+  width: 32px;
+}
+
 .device-switcher-option {
   width: 100%;
   min-height: 38px;
@@ -18089,10 +18130,6 @@ html[data-embed-shell="desktop"] .filter-bar {
     --motion-base: 0ms;
     --motion-nav: 0ms;
   }
-}
-
-@media (max-width: 639px) {
-  .session-pane.is-connect-tab #device-switcher-slot { display: none; }
 }
 
 /* Official AI Engine Brand Icons (offline SVG sprite) */

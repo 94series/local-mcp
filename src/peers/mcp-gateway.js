@@ -1393,6 +1393,8 @@ export function createPeerMcpGateway({
       ...(live?.tier ? { tier: live.tier } : {}),
       ...(typeof live?.rttMs === "number" ? { rttMs: live.rttMs } : {}),
       permission: normalizePeerPermission(raw),
+      contactType: raw.contactType === "contact" ? "contact" : "device",
+      ownerAccess: Boolean(raw.contactType !== "contact" && normalizePeerPermission(raw) !== "readonly" && raw.peerTokenHash && raw.ownerAccessBinding === raw.peerTokenHash),
       lastOnlineAt: lastOnlineAt ? String(lastOnlineAt) : null,
       lastSeenAt: lastSeenAt ? String(lastSeenAt) : null,
       capabilities: live?.capabilities || raw.capabilities || null,

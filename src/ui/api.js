@@ -2300,6 +2300,12 @@ export function createUiRouter({
       }
       const allowProxyTicket = pathname === "/api/ui/stream" || /\/ui\/stream$/.test(pathname);
       const proxyAuth = isPeerUiPath ? resolveUiAuth(req, url, { allowWsTicket: allowProxyTicket }) : null;
+      const isConnectionInfoProxy = /^\/api\/peers\/[^/]+\/ui\/connection-info\/?$/.test(pathname) ||
+        (pathname === "/api/ui/connection-info" && isPeerUiPath);
+      if (isConnectionInfoProxy && (internalP2pAuth || !proxyAuth?.authenticated || proxyAuth.session?.kind === "peer")) {
+        sendJson(res, 403, { ok: false, code: "OWNER_REQUIRED", error: "Owner authorization required." }, SECURITY_HEADERS);
+        return true;
+      }
       if (isPeerUiPath) {
         res._lmcpUiCorsManaged = true;
         const proxyRenewal = proxyAuth?.authenticated
@@ -4201,7 +4207,7 @@ export function createUiRouter({
           sendIdempotencyCache.delete(dedupKey);
           resolveInflightDedup?.({ ok: false, statusCode: 400, result: null });
         }
-        sendJson(res, 400, { ok: false, error: err.message || "跨引擎交接失败" }, SECURITY_HEADERS);
+        sendJson(res, 400, { ok: false, error: err.message || "跨引擎交接失败", ...(String(err?.code || "").startsWith("HANDOFF_") ? { code: err.code } : {}) }, SECURITY_HEADERS);
       }
       return true;
     }
@@ -4368,6 +4374,7 @@ export function createUiRouter({
           {
             ok: false,
             error: err.message || "发送失败",
+            ...(String(err?.code || "").startsWith("HANDOFF_") ? { code: err.code } : {}),
             ...(err?.issue ? { issue: err.issue } : {}),
             ...(err?.engine ? { engine: err.engine } : {}),
             ...(err?.nextStep ? { nextStep: err.nextStep } : {}),
@@ -5877,6 +5884,47 @@ export function createUiRouter({
       } catch (err) {
         sendJson(res, 400, { ok: false, error: err.message || "Failed to close shell" }, SECURITY_HEADERS);
       }
+      return true;
+    }
+
+    if (req.method === "GET" && pathname === "/api/ui/connection-info") {
+      const trustedPeer = peerContext?.localRecord;
+      const trustedForward = Boolean(peerContext && trustedPeer && peerContext.permission === "readwrite" &&
+        trustedPeer.contactType === "device" && trustedPeer.permission === "full" && trustedPeer.peerTokenHash &&
+        trustedPeer.ownerAccessBinding === trustedPeer.peerTokenHash);
+      if ((!isOwner && !trustedForward) || internalP2pAuth) {
+        sendJson(res, 403, { ok: false, code: peerContext ? "OWNER_DEVICE_NOT_CONFIRMED" : "OWNER_REQUIRED", error: "Owner authorization required." }, SECURITY_HEADERS);
+        return true;
+      }
+      let origin = "";
+      if (trustedForward) {
+        const ownEndpoints = peerStore?.getSelfEndpoints?.()?.endpoints || {};
+        const publicUrl = String(config.state.publicMcpUrl || ownEndpoints.publicHttpUrl || "").trim();
+        try {
+          const parsedOrigin = new URL(publicUrl);
+          if ((parsedOrigin.protocol === "https:" || parsedOrigin.protocol === "http:") && !parsedOrigin.username && !parsedOrigin.password) origin = parsedOrigin.origin;
+        } catch {}
+        if (!origin) {
+          const lanAddress = [...(ownEndpoints.lanAddresses || []), ...(ownEndpoints.ipv6Addresses || [])][0];
+          if (lanAddress) {
+            try {
+              const parsedOrigin = new URL(`http://${lanAddress}`);
+              if (!parsedOrigin.username && !parsedOrigin.password) origin = parsedOrigin.origin;
+            } catch {}
+          }
+        }
+      } else {
+        origin = auth.publicOrigin(req).replace(/\/+$/, "");
+      }
+      const secretKey = String(config.state.secretKey || "");
+      const base = origin ? `${origin}/mcp` : "";
+      const url = !base || config.state.connectionMode === "local" || !secretKey
+        ? base
+        : `${base}?secret-key=${encodeURIComponent(secretKey)}`;
+      sendJson(res, 200, { ok: true, deviceId: String(config.state.deviceId || ""), url, secretKey }, {
+        ...SECURITY_HEADERS,
+        "Cache-Control": "no-store",
+      });
       return true;
     }
 

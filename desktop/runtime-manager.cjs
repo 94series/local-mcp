@@ -2068,7 +2068,7 @@ class RuntimeManager extends EventEmitter {
       let manifestMirrors = [];
 
       if (data?.version) {
-        const platformKey = process.platform === "darwin" ? "mac" : process.platform === "win32" ? "win" : "";
+        const platformKey = process.platform === "darwin" ? "mac" : process.platform === "win32" ? "win" : process.platform === "linux" ? "linux" : "";
         const perPlatformVer =
           platformKey && data?.platformVersions && typeof data.platformVersions === "object"
             ? String(data.platformVersions[platformKey] || "").trim()

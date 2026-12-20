@@ -49,6 +49,7 @@ import {
 import {
   parseMobileConnectInput,
   probeBestMobileOrigin,
+  probeMatchingMobileOrigin,
 } from "/assets/mobile-connect-helpers.js";
 import {
   createMobileNotificationGate,
@@ -109,6 +110,7 @@ import {
   resolveUiLocale,
 } from "/assets/copy.js";
 import { escHtml as esc, parseFileLink, renderDiffLines, renderMarkdown } from "/assets/markdown.js";
+import { splitAssistantMemoryCitation } from "/assets/assistant-citation.js";
 import { ensureEngineIconSprite, renderEngineIconMarkup } from "/assets/engine-icons.js";
 import { buildEnvSafeReplacement, detectPotentialSecret } from "/assets/secret-env-helpers.js";
 import {
@@ -161,6 +163,7 @@ import {
   renderRoomRightPaneMarkup,
 } from "/assets/room-side-module.js";
 import {
+  buildOwnDeviceList,
   formatCleanDeviceName,
   renderAskUserQuestionCardMarkup,
   renderDesktopLeftRailMarkup,
@@ -2041,7 +2044,7 @@ function renderTurnMarkdownCached(detailId, item, baseDir = "", { isStreaming = 
   const effectiveBase =
     baseDir || (state.activeDetail?.id === detailId ? state.activeDetail?.cwd : "") || getActiveWorkspaceCwd() || "";
   const mobileFlag = `${isMobileContainerEnv() ? "m" : "w"}:${isAppInBackground() ? "bg" : "fg"}`;
-  const key = `${detailId}|${seqKey}|${item?.kind || ""}|${copyLbl}|${effectiveBase}|${mobileFlag}|${hashTextFnv1a(item?.text || "")}`;
+  const key = `${detailId}|${seqKey}|${item?.kind || ""}|${copyLbl}|${effectiveBase}|${mobileFlag}|${isStreaming ? "stream" : "settled"}|${hashTextFnv1a(item?.text || "")}`;
   if (isStreaming && streamingMdCache.key === key) {
     return streamingMdCache.html;
   }
@@ -2051,7 +2054,10 @@ function renderTurnMarkdownCached(detailId, item, baseDir = "", { isStreaming = 
     markdownHtmlCache.set(key, html);
     return html;
   }
-  const html = renderMarkdown(item?.text || "", {
+  const visibleText = item?.kind === "assistant"
+    ? splitAssistantMemoryCitation(item.text, { isStreaming }).text
+    : item?.text || "";
+  const html = renderMarkdown(visibleText, {
     copyCodeLabel: copyLbl,
     resolveLocalImageUrl: (filePath) => buildMarkdownLocalImageUrl(filePath, effectiveBase),
   });
@@ -3080,7 +3086,7 @@ function dismissToast(id, { immediate = false } = {}) {
 }
 
 function pushToast(message, isError = false, opts = {}) {
-  const text = isError ? localizeVisibleError(message, wbCopy()) : String(message || "").trim();
+  const text = isError && !opts.localized ? localizeVisibleError(message, wbCopy()) : String(message || "").trim();
   if (!text) return "";
   const errFlag = Boolean(isError);
   const durationMs =
@@ -4495,11 +4501,17 @@ function getTargetAllowedEngines() {
   return allowed.map((x) => String(x || "").trim().toLowerCase()).filter(Boolean);
 }
 
-function hasMultiDeviceSwitcher() {
-  const ownDevices = (Array.isArray(state.peersDevices) ? state.peersDevices : []).filter(
-    (d) => d && d.contactType !== "contact"
-  );
-  return ownDevices.length >= 2;
+function getDeviceSwitcherDevices() {
+  const isAndroid = isEmbeddedAndroidShell();
+  const activeMobile = isAndroid ? readActiveMobileDevice() : null;
+  return buildOwnDeviceList({
+    isAndroid,
+    savedDevices: isAndroid ? listSavedMobileDevices() : [],
+    peerDevices: state.peersDevices || [],
+    activeDeviceId: state.activeDeviceId || activeMobile?.deviceId || state.hostDeviceId || state.deviceId || "",
+    activeOrigin: isAndroid ? getMobileApiBaseUrl() || activeMobile?.origin || "" : resolveApiOrigin(),
+    serverName: state.serverName || activeMobile?.alias || "LocalMCP",
+  });
 }
 
 function toActiveDeviceUiUrl(rawUrl) {
@@ -5216,6 +5228,34 @@ function resolveP2pRpcRequest(url, options = {}) {
     return { rpcMethod: rpcName, params: bodyObj };
   }
   return null;
+}
+
+const HANDOFF_ERROR_COPY_KEYS = Object.freeze({
+  HANDOFF_IN_PROGRESS: "handoffErrorInProgress",
+  HANDOFF_STORAGE_UNAVAILABLE: "handoffErrorStorage",
+  HANDOFF_CONFLICT: "handoffErrorConflict",
+  HANDOFF_RESULT_UNKNOWN: "handoffErrorResultUnknown",
+  HANDOFF_SOURCE_UNVERIFIED: "handoffErrorSourceUnverified",
+  HANDOFF_SOURCE_BUSY: "handoffErrorSourceBusy",
+  HANDOFF_SAVE_FAILED: "handoffErrorSave",
+});
+
+function handoffErrorCopy(result) {
+  const code = String(result?.data?.code || "");
+  const key = Object.hasOwn(HANDOFF_ERROR_COPY_KEYS, code) ? HANDOFF_ERROR_COPY_KEYS[code] : "";
+  return key ? String(roomCopy()?.[key] || "") : "";
+}
+
+function localizedHandoffError(result, fallback) {
+  return String(handoffErrorCopy(result) || result?.data?.error || result?.error || fallback);
+}
+
+function handoffSuccessNotice(target, boundary) {
+  const copy = roomCopy();
+  const success = String(copy.handoffSuccessToast || "Handed off to {target}").replace("{target}", target);
+  if (boundary?.sessionIdleVerified === true && boundary?.detachedProcessesVerified === true && boundary?.exclusiveOwnershipVerified === true) return success;
+  const notice = String(copy.handoffBackgroundNotice || "Background tasks may still run, and another client may wake the previous conversation.");
+  return `${success} ${notice}`;
 }
 
 async function apiFetch(url, options = {}) {
@@ -12911,7 +12951,22 @@ function isOptimisticConfirmedByServer(opt, serverTimeline, serverStatus, confir
     const seqNum = Number(turn.seq || 0);
     const isAfterBase =
       dividerFloorIdx >= 0 ? true : baseSeq > 0 && !isResetLiveSeq ? seqNum > baseSeq : true;
-    if (!isAfterBase) continue;
+    if (!isAfterBase) {
+      // Tail snapshots use synthetic high sequence numbers while newly persisted
+      // Codex turns can use ordinary numbers in the same merged timeline.
+      // Require an exact text and a fresh timestamp before crossing domains.
+      const turnTs = Date.parse(turn.time || "") || 0;
+      const turnClientMsgId = String(turn.clientMsgId || "").trim();
+      const isMixedSequenceConfirmation =
+        baseSeq >= 1_000_000_000 && seqNum > 0 && seqNum < 1_000_000_000 &&
+        turn.kind === "user" && opt.createdAtMs > 0 && turnTs >= opt.createdAtMs - 1_000 &&
+        (!optClientMsgId || !turnClientMsgId || turnClientMsgId === optClientMsgId) &&
+        normOpt && String(turn.text || "") === String(opt.text || "") &&
+        !opt.hasAttachments && !(Array.isArray(opt.attachments) && opt.attachments.length) &&
+        !(Array.isArray(turn.attachments) && turn.attachments.length);
+      if (isMixedSequenceConfirmation) return true;
+      continue;
+    }
     if (turn.kind === "user") {
       const turnTs = Date.parse(turn.time || "") || 0;
       const withinResetWindow =
@@ -12984,6 +13039,7 @@ function reconcileOptimisticWithServer(sid, detail) {
       normText: pendingEntry.normText || normalizeOptimisticCompareText(pendingEntry.restoredDraft),
       baseLastSeq: Number(pendingEntry.baseLastSeq || 0),
       createdAtMs: Number(pendingEntry.createdAtMs || 0),
+      hasAttachments: Boolean(pendingEntry.hasAttachments),
     };
     if (isOptimisticConfirmedByServer(pendingProbe, rawServerTimeline, String(detail.status || "ready"), confirmedSet)) {
       state.pendingClientMsgBySession.delete(sid);
@@ -16150,7 +16206,6 @@ function renderSessionListMarkup() {
         preferNativeApp: preferNativeAppState,
         savedDevices: isAndroid ? listSavedMobileDevices() : [],
         peerDevices: state.peersDevices || [],
-        nativeDeviceId: activeMobile?.deviceId || "",
         activeDeviceId: state.activeDeviceId || (isAndroid ? activeMobile?.deviceId : "") || state.deviceId || "",
         lanPeers: state.connectLanPeers || [],
         addOpen: Boolean(state.connectAddOpen),
@@ -16573,6 +16628,13 @@ function renderProcessGroupMarkup(detailId, group, idx) {
   });
 }
 
+function renderAssistantMemoryCitationMarkup(citation) {
+  if (!citation) return "";
+  const label = UI_COPY.session.memoryCitations || "Memory references";
+  const rows = [...citation.entries, ...citation.rolloutIds];
+  return `<details class="assistant-memory-citation"><summary>${esc(label)}</summary><pre>${esc(rows.join("\n"))}</pre></details>`;
+}
+
 function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
   if (!item) return "";
   if (item.kind === "handoff_divider") {
@@ -16709,8 +16771,6 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
     `;
   }
   const rel = formatRelativeTime(item.time);
-  const mdHtml = renderTurnMarkdownCached(detailId, item);
-  const mdSig = hashTextFnv1a(mdHtml);
   const itemsLen = state.activeDetail?.id === detailId ? (state.activeDetail.timeline || []).length : 0;
   const isStreamingTail = Boolean(
     state.activeDetail?.id === detailId &&
@@ -16719,6 +16779,11 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
       itemsLen > 0 &&
       idx === itemsLen - 1
   );
+  const split = splitAssistantMemoryCitation(item.text, { isStreaming: isStreamingTail });
+  const citationHtml = renderAssistantMemoryCitationMarkup(split.citation);
+  const citationSig = hashTextFnv1a(citationHtml);
+  const mdHtml = renderTurnMarkdownCached(detailId, item, "", { isStreaming: isStreamingTail });
+  const mdSig = hashTextFnv1a(mdHtml);
   const rawAssistantText = String(item.text || "").trim();
   const showAssistantQuotaRescue = Boolean(
     !item.isStageReply &&
@@ -16731,7 +16796,8 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
       getCrossEngineHandoffCandidates(state.activeDetail?.engine || "").length > 0
   );
   return `
-    <article class="turn-assistant${item.isStageReply ? " is-stage" : ""}${isStreamingTail ? " is-streaming" : ""}" data-turn-seq="${esc(item.seq ?? "")}" data-md-sig="${esc(mdSig)}">
+    <article class="turn-assistant${item.isStageReply ? " is-stage" : ""}${isStreamingTail ? " is-streaming" : ""}" data-turn-seq="${esc(item.seq ?? "")}" data-md-sig="${esc(mdSig)}" data-citation-sig="${esc(citationSig)}">
+      ${citationHtml}
       ${mdHtml}
       ${
         showAssistantQuotaRescue
@@ -16746,7 +16812,7 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
         !item.isStageReply
           ? `<div class="turn-foot">
               ${rel ? `<span>${esc(rel)}</span>` : ""}
-              <button type="button" class="msg-action-btn is-icon-only" data-action="copy-raw" data-copy="${esc(item.text)}" data-tip="${esc(UI_COPY.session.copyText)}" aria-label="${esc(UI_COPY.session.copyText)}">
+              <button type="button" class="msg-action-btn is-icon-only" data-action="copy-raw" data-copy="${esc(split.text)}" data-tip="${esc(UI_COPY.session.copyText)}" aria-label="${esc(UI_COPY.session.copyText)}">
                 ${ICONS.copy}
               </button>
             </div>`
@@ -22210,6 +22276,22 @@ function patchTimelineIncremental(
       existingEl.classList.toggle("is-streaming", isStreamingTail);
       existingEl.classList.toggle("is-stage", Boolean(item.isStageReply));
 
+      const split = splitAssistantMemoryCitation(item.text, { isStreaming: isStreamingTail });
+      const citationHtml = renderAssistantMemoryCitationMarkup(split.citation);
+      const citationSig = String(hashTextFnv1a(citationHtml));
+      if (existingEl.dataset.citationSig !== citationSig) {
+        const oldCitation = existingEl.querySelector(":scope > .assistant-memory-citation");
+        const nextCitation = citationHtml ? htmlToElement(citationHtml) : null;
+        if (oldCitation && nextCitation) {
+          nextCitation.open = oldCitation.open;
+          oldCitation.replaceWith(nextCitation);
+        } else if (oldCitation) {
+          oldCitation.remove();
+        } else if (nextCitation) {
+          existingEl.insertBefore(nextCitation, existingEl.firstChild);
+        }
+        existingEl.dataset.citationSig = citationSig;
+      }
       const nextMdHtml = renderTurnMarkdownCached(detail.id, item, "", { isStreaming: isStreamingTail });
       const nextSig = String(hashTextFnv1a(nextMdHtml));
       if (existingEl.dataset.mdSig !== nextSig) {
@@ -22221,12 +22303,16 @@ function patchTimelineIncremental(
           patchProseChildrenIncremental(curProse, nextProse);
         } else {
           const nextArt = htmlToElement(renderSingleTimelineItemMarkup(detail.id, item, idx));
-          if (nextArt) existingEl.replaceWith(nextArt);
+          if (nextArt) {
+            existingEl.replaceWith(nextArt);
+            existingEl = nextArt;
+            if (seqStr) existingBySeq.set(seqStr, nextArt);
+          }
         }
-        const copyBtn = existingEl.querySelector('.turn-foot [data-action="copy-raw"]');
-        if (copyBtn) copyBtn.dataset.copy = String(item.text || "");
         existingEl.dataset.mdSig = nextSig;
       }
+      const copyBtn = existingEl.querySelector('.turn-foot [data-action="copy-raw"]');
+      if (copyBtn) copyBtn.dataset.copy = split.text;
     } else if (item.kind === "process_group" || item.kind === "tool_group") {
       patchProcessGroupInPlace(existingEl, detail.id, item, idx);
     } else if (item.kind === "handoff_divider") {
@@ -23313,7 +23399,10 @@ async function updateWebPeer(deviceId, patch) {
       loadWebPeersMgmtState({ renderAfter: false }),
     ]);
     if (state.showPeersModal) render({ skipHistorySync: true });
-    else patchDeviceSwitcherOnly();
+    else {
+      patchDeviceSwitcherOnly();
+      if (state.mobileTab === "connect") patchSessionListOnly({ force: true });
+    }
   } catch (err) {
     pushToast(err?.message || pCopy.pairError || "Failed", true);
   }
@@ -23560,15 +23649,11 @@ function getPeerLinkLabel(dev, pCopy) {
 }
 
 function renderDeviceSwitcherMarkup() {
-  const multi = hasMultiDeviceSwitcher() || (isRemoteDeviceSelected() && !isExternalContactTarget());
-  if (!multi && !state.deviceSelectorOpen) return "";
   const pCopy = wbCopy().peers || {};
-  const rawDevices = (state.peersDevices || []).filter((d) => d && d.contactType !== "contact");
-  const devices =
-    rawDevices.length > 0
-      ? rawDevices
-      : [{ deviceId: state.deviceId || "local", alias: state.serverName || "LocalMCP", isSelf: true, online: true }];
-  const activeDev = rawDevices.find((d) => d.deviceId === (state.activeDeviceId || state.hostDeviceId)) || devices[0];
+  const devices = getDeviceSwitcherDevices();
+  const nativeMobileDeviceId = String(readActiveMobileDevice()?.deviceId || "");
+  const activeId = String(state.activeDeviceId || nativeMobileDeviceId || state.hostDeviceId || state.deviceId || "");
+  const activeDev = devices.find((d) => d.deviceId === activeId || d.savedDeviceId === activeId) || devices.find((d) => d.isSelf) || devices[0];
   const activeName = formatCleanDeviceName(
     activeDev?.alias || activeDev?.name || activeDev?.hostname || activeDev?.deviceId || state.serverName || "",
     ""
@@ -23611,14 +23696,20 @@ function renderDeviceSwitcherMarkup() {
                     const isOnline = Boolean(dev.isSelf || dev.online || dev.status === "online");
                     const linkLbl = getPeerLinkLabel(dev, pCopy);
                     const rttMs = !dev.isSelf && isOnline && typeof dev.rttMs === "number" && Number.isFinite(dev.rttMs) ? dev.rttMs : null;
+                    const savedId = dev.savedDeviceId || dev.deviceId || "";
+                    const switchAction = dev.savedMobile ? "connect-switch-saved-device" : "select-peer-device";
+                    const actionId = dev.savedMobile ? savedId : dev.deviceId;
+                    const canManageTrust = !dev.isSelf && dev.contactType !== "contact" && dev.permission !== "readonly" && (!dev.savedMobile || dev.peerMerged);
+                    const trustText = dev.ownerAccess ? roomCopy().connectOwnerRevoke || "Revoke key access" : roomCopy().connectOwnerAllow || "Allow key access";
                     return `
+                      <div class="device-switcher-row">
                       <button
                         type="button"
                         role="option"
                         aria-selected="${isActive ? "true" : "false"}"
                         class="device-switcher-option${isActive ? " is-active" : ""}"
-                        data-action="select-peer-device"
-                        data-device-id="${esc(dev.deviceId)}"
+                        data-action="${switchAction}"
+                        data-device-id="${esc(actionId)}"
                       >
                         <span class="device-switcher-opt-main">
                           <span class="status-dot ${isOnline ? "is-online" : "is-reconnecting"}" aria-hidden="true"></span>
@@ -23639,6 +23730,9 @@ function renderDeviceSwitcherMarkup() {
                           ${!dev.isSelf && dev.permission === "readonly" ? `<span class="device-link-tag">${esc(pCopy.readonlyTag || "Read-only")}</span>` : ""}
                         </span>
                       </button>
+                      ${canManageTrust ? `<button type="button" class="btn btn-icon btn-compact device-switcher-control" data-action="peer-toggle-owner-access" data-device-id="${esc(dev.deviceId || "")}" data-enabled="${dev.ownerAccess ? "1" : "0"}" title="${esc(trustText)}" aria-label="${esc(trustText)}">${ICONS.shield || ICONS.lock}</button>` : ""}
+                      ${dev.savedMobile && !isActive && savedId !== nativeMobileDeviceId && dev.deviceId !== nativeMobileDeviceId ? `<button type="button" class="btn btn-icon btn-compact device-switcher-control" data-action="connect-remove-saved-device" data-device-id="${esc(savedId)}" title="${esc(wbCopy().removeBtn || "Remove")}" aria-label="${esc(wbCopy().removeBtn || "Remove")}">${ICONS.close}</button>` : ""}
+                      </div>
                     `;
                   })
                   .join("")}
@@ -23797,6 +23891,7 @@ function renderPeersModalMarkup() {
                               <button type="button" class="btn btn-icon btn-compact peer-remove-icon-btn" data-action="peer-remove" data-device-id="${esc(devId)}" title="${esc(pCopy.removeBtn || "Remove")}" aria-label="${esc(pCopy.removeBtn || "Remove")}">${ICONS.trash}</button>
                             </div>
                           </div>
+                          ${peer.contactType !== "contact" && peer.permission !== "readonly" ? `<button type="button" class="btn btn-compact" data-action="peer-toggle-owner-access" data-device-id="${esc(devId)}" data-enabled="${peer.ownerAccess ? "1" : "0"}">${esc(peer.ownerAccess ? roomCopy().connectOwnerRevoke || "Revoke key access" : roomCopy().connectOwnerAllow || "Allow key access")}</button>` : ""}
                           ${metaParts.length > 0 ? `<div class="peer-device-meta">${esc(metaParts.join(" · "))}</div>` : ""}
                         </div>
                       `;
@@ -25846,12 +25941,53 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
+  if (action === "connect-copy-device-url" || action === "connect-copy-device-key") {
+    const id = String(actionEl.dataset.deviceId || "").trim();
+    const copy = roomCopy();
+    try {
+      const saved = isEmbeddedAndroidShell() ? listSavedMobileDevices().find((d) => d.deviceId === id) : null;
+      let data;
+      if (saved) {
+        const origin = await probeMatchingMobileOrigin([...(saved.lanCandidates || []), saved.publicUrl], saved.origin, saved.deviceId);
+        if (!origin || !saved.token) throw new Error("unavailable");
+        const response = await fetch(`${origin}/api/ui/connection-info`, {
+          credentials: "omit",
+          cache: "no-store",
+          redirect: "error",
+          headers: { Authorization: `Bearer ${saved.token}`, "X-LocalMCP-Client": "mobile-app" },
+        });
+        if (response.status === 404) throw new Error("upgrade");
+        if (!response.ok) throw new Error("unavailable");
+        data = await response.json();
+      } else {
+        const isHost = id === String(state.hostDeviceId || state.deviceId || "");
+        const target = isHost ? "/api/ui/connection-info" : `/api/peers/${encodeURIComponent(id)}/ui/connection-info`;
+        const response = await unifiedFetch(target, { method: "GET", cache: "no-store" });
+        if (response.status === 404 && (isHost || response.headers.get("x-localmcp-peer-device") === id)) throw new Error("upgrade");
+        data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data?.code === "OWNER_DEVICE_NOT_CONFIRMED" ? "not-confirmed" : "unavailable");
+      }
+      if (!data?.ok || !id || String(data.deviceId || "") !== id) throw new Error("unavailable");
+      const value = action === "connect-copy-device-key" ? data.secretKey : data.url;
+      if (!value || !(await copyPlainText(value))) throw new Error("unavailable");
+      pushToast(copy.connectCopied || "Copied");
+    } catch (error) {
+      const key = error?.message === "upgrade" ? "connectInfoUpgrade"
+        : error?.message === "not-confirmed" ? "connectInfoNotConfirmed" : "connectInfoUnavailable";
+      const localized = typeof copy[key] === "string" ? copy[key].trim() : "";
+      if (localized) pushToast(localized, true, { localized: true });
+      else pushToast("Failed", true);
+    }
+    return;
+  }
+
   if (action === "connect-remove-saved-device") {
     const devId = String(actionEl.dataset.deviceId || "").trim();
-    if (devId && removeSavedMobileDevice(devId)) {
+    if (devId && devId !== String(readActiveMobileDevice()?.deviceId || "") && removeSavedMobileDevice(devId)) {
       const rCopy = roomCopy();
       pushToast((rCopy.connectDeviceRemoved || "Removed {name}").replace("{name}", devId));
       patchSessionListOnly({ force: true });
+      patchDeviceSwitcherOnly();
     }
     return;
   }
@@ -26956,6 +27092,14 @@ document.addEventListener("click", async (e) => {
     const devId = actionEl.dataset.deviceId || "";
     const perm = actionEl.dataset.perm === "readonly" ? "readonly" : "full";
     if (devId) await updateWebPeer(devId, { permission: perm });
+    return;
+  }
+
+  if (action === "peer-toggle-owner-access") {
+    const devId = String(actionEl.dataset.deviceId || "").trim();
+    const enabled = actionEl.dataset.enabled === "1";
+    const text = roomCopy().connectOwnerConfirm || "Allow this device to copy this computer's access key?";
+    if (devId && (enabled || window.confirm(text))) await updateWebPeer(devId, { ownerAccess: !enabled });
     return;
   }
 
@@ -31194,14 +31338,11 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
           });
         }
       }, 1200);
-      pushToast(
-        String(roomCopy().handoffSuccessToast || "Handed off to {target}").replace("{target}", nextLabel),
-        false
-      );
+      pushToast(handoffSuccessNotice(nextLabel, ack.safetyBoundary), false);
       return true;
     }
 
-    const handoffErrMsg = String(hRes.error || hRes.data?.error || UI_COPY.session.sendFailed || "Handoff failed");
+    const handoffErrMsg = localizedHandoffError(hRes, UI_COPY.session.sendFailed || "Handoff failed");
     state.pendingClientMsgBySession.set(sid, { clientMsgId, sig: payloadSig });
     if (includeComposerExtras) {
       if (optHandoffMeta?.optId) removeOptimisticMessage(sid, optHandoffMeta.optId);
@@ -31236,7 +31377,7 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
     }
     patchLiveRegions({ timelineChanged: true });
     patchComposerSendButton();
-    pushToast(handoffErrMsg, true);
+    pushToast(handoffErrMsg, true, { localized: Boolean(handoffErrorCopy(hRes)) });
     return false;
   }
 
@@ -31399,10 +31540,7 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
       }
       void refreshSessionsSlice({ background: true });
       if (ack.handedOff) {
-        pushToast(
-          String(roomCopy().handoffSuccessToast || "Handed off to {target}").replace("{target}", "Antigravity (ACP)"),
-          false
-        );
+        pushToast(handoffSuccessNotice("Antigravity (ACP)", ack.safetyBoundary), false);
       }
       patchComposerSendButton();
       clearTimeout(postSendFallbackTimer);
@@ -31509,7 +31647,7 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
     return true;
   }
 
-  const errMsg = String(res.data?.error || UI_COPY.session.sendFailed || "Send failed");
+  const errMsg = localizedHandoffError(res, UI_COPY.session.sendFailed || "Send failed");
   const curDraftAfterFail = String(state.draftBySession.get(sid) || "");
   const shouldRestoreDraft = includeComposerExtras && !curDraftAfterFail.trim();
   state.pendingClientMsgBySession.set(sid, {
@@ -31519,6 +31657,7 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
     baseLastSeq: preSendBaseLastSeq,
     createdAtMs: preSendCreatedAtMs,
     normText: deliveryProbe.normText,
+    hasAttachments: Boolean(prevAtts?.length),
   });
 
   if (includeComposerExtras) {
@@ -31569,7 +31708,7 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
       state.sessions[listIdx] = prevListRow;
     }
   }
-  pushToast(errMsg, true);
+  pushToast(errMsg, true, { localized: Boolean(handoffErrorCopy(res)) });
   patchLiveRegions({ timelineChanged: true });
   patchComposerSendButton();
   return false;
