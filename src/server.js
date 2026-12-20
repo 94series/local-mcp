@@ -637,7 +637,7 @@ async function route(req, res) {
   } else {
     const isHealthProbe =
       url.pathname === "/health" &&
-      (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS");
+      req.method === "GET";
     const isMobileUiCrossOriginRequest =
       ((url.pathname.startsWith("/api/ui/") || url.pathname.startsWith("/api/mobile/")) &&
       (req.method === "OPTIONS" ||
@@ -655,7 +655,7 @@ async function route(req, res) {
     }
     if (req.headers.origin !== undefined) {
       const isUiRoute =
-        isHealthProbe ||
+        (isHealthProbe && isTrustedMobileOrigin(req.headers.origin)) ||
         url.pathname === "/" ||
         url.pathname === "/join" ||
         url.pathname.startsWith("/join/") ||

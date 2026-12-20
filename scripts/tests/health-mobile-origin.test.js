@@ -83,8 +83,18 @@ test("GET /health allows Android WebView origin while preserving non-health orig
         Origin: "https://example.com",
       },
     });
-    assert.equal(webHealthRes.status, 200);
-    assert.equal((await webHealthRes.json()).deviceId, baseHealth.deviceId);
+    assert.equal(webHealthRes.status, 403);
+
+    const crossSiteHealthRes = await fetch(`http://127.0.0.1:${port}/health`, {
+      headers: { Origin: "https://example.com", "Sec-Fetch-Site": "cross-site" },
+    });
+    assert.equal(crossSiteHealthRes.status, 403);
+
+    const configuredOriginRes = await fetch(`http://127.0.0.1:${port}/health`, {
+      headers: { Origin: publicOrigin },
+    });
+    assert.equal(configuredOriginRes.status, 200);
+    assert.equal((await configuredOriginRes.json()).deviceId, baseHealth.deviceId);
 
     const blockedMcpRes = await fetch(`http://127.0.0.1:${port}/mcp`, {
       method: "POST",
