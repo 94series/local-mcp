@@ -297,6 +297,12 @@ export function createRoomService({
     };
   }
 
+  function requireAgentDispatchEnabled() {
+    if (config?.state?.allowAgents === false) {
+      throw new Error("ALLOW_AGENTS is disabled in LocalMCP settings.");
+    }
+  }
+
   function resolveDeviceLabel(deviceId, fallback = "") {
     const self = getSelfDeviceInfo();
     const clean = String(deviceId || "").trim();
@@ -1038,6 +1044,7 @@ export function createRoomService({
     title = "",
     effort = "",
   }) {
+    requireAgentDispatchEnabled();
     const self = getSelfDeviceInfo();
     const isRemote = Boolean(member.deviceId && member.deviceId !== self.deviceId && peerGateway);
     const effectiveCwd = isRemote
@@ -1134,6 +1141,7 @@ export function createRoomService({
     isBypassArbiter = false,
     rawPromptAlreadyFormatted = false,
   }) {
+    requireAgentDispatchEnabled();
     if (isHumanMember(member)) {
       return { ok: false, error: "Cannot dispatch agent task to human member.", member };
     }
@@ -1506,6 +1514,7 @@ export function createRoomService({
       goalMode = false,
     } = {}
   ) {
+    requireAgentDispatchEnabled();
     const room = repo.getRoom(roomId);
     if (!room) throw new Error(`Room not found: ${roomId}`);
     const cleanClientMsgId = String(clientMsgId || "").trim().slice(0, 128);
@@ -2455,6 +2464,7 @@ export function createRoomService({
   }
 
   async function runScheduleProbeTrigger(roomId, triggerId) {
+    requireAgentDispatchEnabled();
     const room = repo.getRoom(roomId);
     const trg = repo.getTrigger(triggerId);
     if (!room || !trg || trg.roomId !== room.id) {
@@ -2520,6 +2530,7 @@ export function createRoomService({
   }
 
   async function handleInboundWebhook(roomId, triggerId, { token = "", headers = {}, body = {} } = {}) {
+    if (config?.state?.allowAgents === false) return { ok: false, status: 403, error: "ALLOW_AGENTS is disabled in LocalMCP settings." };
     const room = repo.getRoom(roomId);
     const trg = repo.getTrigger(triggerId);
     if (!room || !trg || trg.roomId !== room.id) {
@@ -2576,6 +2587,7 @@ export function createRoomService({
   }
 
   async function dispatchRoomFromMcp({ roomId, target = "", prompt = "", preset = "", fromAgent = "" } = {}) {
+    requireAgentDispatchEnabled();
     const room = repo.getRoom(roomId);
     if (!room) throw new Error(`Room not found: ${roomId}`);
     const members = repo.listMembers(room.id);
@@ -2853,6 +2865,7 @@ export function createRoomService({
   }
 
   async function answerPendingQuestion(questionId, { selectedOptions = [], freeText = "", answeredBy = "user" } = {}) {
+    requireAgentDispatchEnabled();
     const existing = repo.getPendingQuestion(questionId);
     if (!existing) throw new Error(`Pending question not found: ${questionId}`);
     const normalizedSelected = (Array.isArray(selectedOptions) ? selectedOptions : [])
@@ -3011,7 +3024,7 @@ export function createRoomService({
   const scheduleFailCounts = new Map();
 
   async function tickScheduleTriggers() {
-    if (closed || scheduleTickInFlight) return;
+    if (closed || scheduleTickInFlight || config?.state?.allowAgents === false) return;
     scheduleTickInFlight = true;
     try {
       const now = Date.now();

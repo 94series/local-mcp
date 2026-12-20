@@ -160,6 +160,8 @@ with sync_playwright() as p:
                 update: [],
                 remove: [],
                 ping: [],
+                permissions: [],
+                scans: [],
             }};
             let mockState = {{
                 phase: "standby",
@@ -197,6 +199,8 @@ with sync_playwright() as p:
                     allowShell: false,
                     allowGui: false,
                     allowAgents: true,
+                    autoScanDrives: false,
+                    manualAllowedRoots: ["C:/repo"],
                     allowedRoots: ["C:/repo"],
                     skillsDirectories: [],
                     skillExposure: {{ enabled: true, mode: "all" }},
@@ -223,6 +227,7 @@ with sync_playwright() as p:
                 }},
             }};
             window.__peerCalls = calls;
+            window.__getMockState = () => JSON.parse(JSON.stringify(mockState));
             window.__setMockPeersState = (next) => {{
                 mockPeersState = JSON.parse(JSON.stringify(next));
                 for (const cb of peerListeners) cb({{ type: "peer_updated" }});
@@ -329,6 +334,16 @@ with sync_playwright() as p:
                     if (action === "updateSetting" || action === "updateDesktopSettings") {{
                         mockState.settings = {{ ...mockState.settings, ...payload }};
                         for (const cb of stateListeners) cb(JSON.parse(JSON.stringify(mockState)));
+                        return JSON.parse(JSON.stringify(mockState));
+                    }}
+                    if (action === "updatePermissionsBatch") {{
+                        calls.permissions.push(payload.permissions || {{}});
+                        mockState.permissions = {{ ...mockState.permissions, ...(payload.permissions || {{}}) }};
+                        return JSON.parse(JSON.stringify(mockState));
+                    }}
+                    if (action === "setAutoScanDrives") {{
+                        calls.scans.push(payload);
+                        mockState.settings.autoScanDrives = Boolean(payload.enabled);
                         return JSON.parse(JSON.stringify(mockState));
                     }}
                     if (action === "getLogs") return {{ records: [], totalCount: 0, truncated: false, omittedCount: 0 }};
@@ -588,6 +603,22 @@ with sync_playwright() as p:
         assert any(u.get("permission") == "readonly" for u in final_calls["update"])
         assert final_calls["remove"] == ["peer_joined_1"]
         assert "mac_1" in final_calls["ping"]
+        page.click('[data-open-access-config="true"]')
+        page.click('[data-settings-tab="perms"]')
+        page.wait_for_selector('[data-perm-tier="readonly"]')
+        custom_labels = {"zh": "自定义", "en": "Custom", "ja": "カスタム"}
+        assert custom_labels[lang_code] in page.locator('[data-perm-tier="readonly"]').locator('xpath=ancestor::section[1]').inner_text(), f"[{lang_code}] custom permissions mislabeled"
+        page.click('[data-perm-tier="readonly"]')
+        page.wait_for_function("() => window.__peerCalls.permissions.length === 1")
+        first = page.evaluate("window.__peerCalls.permissions[0]")
+        assert first['ALLOW_AGENTS'] is False and first['ALLOW_WRITES'] is False and first['ALLOW_SHELL'] is False
+        page.click('[data-perm-tier="full"]')
+        page.wait_for_function("() => window.__peerCalls.permissions.length === 2")
+        second = page.evaluate("window.__peerCalls.permissions[1]")
+        assert second['ALLOW_AGENTS'] is True and second['ALLOW_WRITES'] is True and second['ALLOW_SHELL'] is True
+        assert page.evaluate("window.__peerCalls.scans.length") == 0, 'permission toggle must not change auto scan'
+        snap = page.evaluate("window.__getMockState()")
+        assert snap['settings']['autoScanDrives'] is False and snap['settings']['manualAllowedRoots'] == ['C:/repo'] and snap['allowedRoots'] == ['C:/repo']
         assert errors == [], f"[{lang_code}] desktop runtime errors: {errors}"
         ctx.close()
 

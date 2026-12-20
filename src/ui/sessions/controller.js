@@ -1428,6 +1428,9 @@ export function createSessionController({
   }
 
   async function sendToSession(params) {
+    if (!config.state.allowAgents) {
+      throw new Error("电脑端已关闭「智能体调度」权限");
+    }
     const rawId = String(params?.id || "").trim();
     let lockKey = normalizeSessionLookupId(rawId);
     if (!params?.rawSegment && lockKey && sessionChains) {

@@ -4336,15 +4336,22 @@ export default function App() {
     void api.invoke("startSession");
   };
 
-  const isReadOnlyTier = Boolean(
-    state?.permissions && !state.permissions.ALLOW_WRITES && !state.permissions.ALLOW_SHELL
-  );
+  const isReadOnlyTier = Boolean(state?.permissions &&
+    !state.permissions.ALLOW_WRITES && !state.permissions.ALLOW_SHELL &&
+    !state.permissions.ALLOW_SCREENSHOT && !state.permissions.ALLOW_OPEN &&
+    !state.permissions.ALLOW_GUI && !state.permissions.ALLOW_APPLESCRIPT &&
+    state.permissions.ALLOW_AGENTS === false);
+  const isFullControlTier = Boolean(state?.permissions &&
+    state.permissions.ALLOW_WRITES && state.permissions.ALLOW_SHELL &&
+    state.permissions.ALLOW_SCREENSHOT && state.permissions.ALLOW_OPEN &&
+    state.permissions.ALLOW_AGENTS !== false &&
+    (state.platform === "darwin" ? state.permissions.ALLOW_APPLESCRIPT : state.permissions.ALLOW_GUI));
 
   const setPermissionTier = async (tier) => {
     try {
       const isReadOnly = tier === "readonly";
       const isMac = state?.platform === "darwin";
-      let next = await api.invoke("updatePermissionsBatch", {
+      const next = await api.invoke("updatePermissionsBatch", {
         permissions: isReadOnly
           ? {
               ALLOW_WRITES: false,
@@ -4353,6 +4360,7 @@ export default function App() {
               ALLOW_OPEN: false,
               ALLOW_GUI: false,
               ALLOW_APPLESCRIPT: false,
+              ALLOW_AGENTS: false,
               SENSITIVE_PATH_GUARD: true,
             }
           : {
@@ -4362,12 +4370,10 @@ export default function App() {
               ALLOW_OPEN: true,
               ALLOW_GUI: !isMac,
               ALLOW_APPLESCRIPT: isMac,
+              ALLOW_AGENTS: true,
               SENSITIVE_PATH_GUARD: true,
             },
       });
-      if (!state?.settings?.autoScanDrives) {
-        next = await api.invoke("setAutoScanDrives", { enabled: true });
-      }
       setState(next);
       pushToast(isReadOnly ? dCopy.perms.modeReadOnlyToast : dCopy.perms.modeFullToast);
     } catch (err) {
@@ -6144,11 +6150,11 @@ export default function App() {
                           <Button
                             type="button"
                             size="xs"
-                            variant={!isReadOnlyTier ? "default" : "ghost"}
+                            variant={isFullControlTier ? "default" : "ghost"}
                             className="h-full w-full whitespace-nowrap px-1"
                             title={dCopy.perms.modeFullDesc}
                             onClick={() => {
-                              if (isReadOnlyTier) void setPermissionTier("full");
+                              if (!isFullControlTier) void setPermissionTier("full");
                             }}
                           >
                             {dCopy.perms.modeFull}
@@ -6320,10 +6326,10 @@ export default function App() {
                           type="button"
                           size="xs"
                           data-perm-tier="full"
-                          variant={!isReadOnlyTier ? "default" : "ghost"}
+                          variant={isFullControlTier ? "default" : "ghost"}
                           className="h-full w-full whitespace-nowrap px-1.5"
                           onClick={() => {
-                            if (isReadOnlyTier) void setPermissionTier("full");
+                            if (!isFullControlTier) void setPermissionTier("full");
                           }}
                         >
                           {dCopy.perms.modeFull}
@@ -6332,10 +6338,10 @@ export default function App() {
                     </div>
                     <div className="flex min-h-11 items-center justify-between gap-4 py-2">
                       <span className="font-mono text-[13px] text-muted-foreground">
-                        {isReadOnlyTier ? "READ-ONLY" : "FULL CONTROL"}
+                        {isReadOnlyTier ? "READ-ONLY" : isFullControlTier ? "FULL CONTROL" : dCopy.perms.modeCustom}
                       </span>
                       <span className="text-right text-[13px] text-muted-foreground">
-                        {isReadOnlyTier ? dCopy.perms.modeReadOnlyDesc : dCopy.perms.modeFullDesc}
+                        {isReadOnlyTier ? dCopy.perms.modeReadOnlyDesc : isFullControlTier ? dCopy.perms.modeFullDesc : dCopy.perms.modeCustomDesc}
                       </span>
                     </div>
                   </div>
@@ -6355,9 +6361,7 @@ export default function App() {
                         enabled: isReadOnlyTier ? true : state.permissions.SENSITIVE_PATH_GUARD !== false,
                         toggleable: !isReadOnlyTier,
                       },
-                      ...permDefs
-                        .filter((d) => d.key !== "ALLOW_AGENTS")
-                        .map((d) => ({
+                      ...permDefs.map((d) => ({
                           key: d.key,
                           code: d.code,
                           title: d.title,
@@ -9611,7 +9615,7 @@ export default function App() {
                 <span>v{state.updateInfo?.currentVersion || "0.2.8"}</span>
               </button>
               <span aria-hidden="true">·</span>
-              <span>{isReadOnlyTier ? "READ-ONLY" : "FULL CONTROL"}</span>
+              <span>{isReadOnlyTier ? "READ-ONLY" : isFullControlTier ? "FULL CONTROL" : dCopy.perms.modeCustom}</span>
             </span>
           </footer>
           )}
