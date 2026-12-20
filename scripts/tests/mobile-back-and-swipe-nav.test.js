@@ -573,6 +573,12 @@ with sync_playwright() as p:
     page.wait_for_selector('[data-action="share-privacy-recover"]', timeout=5000)
     assert page.locator('[data-action="share-create"]').count() == 0
     assert page.locator('a[href*="/api/ui/shares/export"]').count() == 0
+    for width, height in [(375, 812), (768, 1024), (1024, 768), (1180, 820), (1440, 900), (2560, 1080), (812, 375)]:
+        page.set_viewport_size({"width": width, "height": height})
+        bounds = page.locator('.share-modal-card').bounding_box()
+        assert bounds and bounds['x'] >= -1 and bounds['y'] >= -1 and bounds['x'] + bounds['width'] <= width + 1 and bounds['y'] + bounds['height'] <= height + 1, f"Privacy modal exceeds {width}x{height}: {bounds}"
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1'), f"Privacy modal overflows at {width}x{height}"
+    page.set_viewport_size({"width": 390, "height": 844})
     page.click('[data-action="share-privacy-recover"]')
     page.wait_for_timeout(100)
     assert page.locator('[data-action="share-privacy-recover"]').count() == 1
