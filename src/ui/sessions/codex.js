@@ -42,6 +42,12 @@ import {
   withSummaryCache,
 } from "./io-cache.js";
 
+function unwrapCodexToolOutput(rawOut) {
+  if (typeof rawOut === "string") return rawOut;
+  if (rawOut == null) return "";
+  return extractContentText(rawOut) || JSON.stringify(rawOut);
+}
+
 function isCodexAskToolName(rawName) {
   const low = String(rawName || "").trim().toLowerCase();
   return (
@@ -258,7 +264,7 @@ function processCodexLine(line, state) {
             id: callId,
             name: toolName,
             arguments: argsVal,
-            output: p.output ?? p.result ?? "",
+            output: unwrapCodexToolOutput(p.output ?? p.result ?? ""),
             isError: Boolean(p.is_error || p.error),
             time,
           },
@@ -293,7 +299,7 @@ function processCodexLine(line, state) {
       if (state.needFull) {
         const target = state.callMap.get(callId);
         if (target) {
-          enrichToolStepWithOutput(target, p.output ?? p.result ?? p.content ?? "", {
+          enrichToolStepWithOutput(target, unwrapCodexToolOutput(p.output ?? p.result ?? p.content ?? ""), {
             isError: Boolean(p.is_error || p.error),
             sanitize: sanitizeSensitiveText,
           });

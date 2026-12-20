@@ -38,7 +38,7 @@ import { root, temporary } from "./backend-test-helpers.mjs";
 test("Desktop UI zero-layout-shift gate across nav rail, 01 Connect modes, shelf pagination, 06 Skills scopes, 08 Logs toolbar, and modals", async (t) => {
   const distDir = path.join(root, "desktop", "renderer-dist");
   if (!existsSync(path.join(distDir, "index.html"))) {
-    t.skip("desktop/renderer-dist is not built");
+    skipOrFailPlaywright(t, "desktop/renderer-dist is not built");
     return;
   }
   const candidates = process.platform === "win32" ? ["python", "py"] : ["python3", "python"];

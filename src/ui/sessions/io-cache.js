@@ -195,6 +195,12 @@ function parseAttachedFilesBlocks(rawText) {
       if (!trimmed.startsWith("- ")) break;
 
       let body = trimmed.slice(2).trim();
+      let arrowPath = "";
+      const arrowMatch = body.match(/\s+->\s+(.+)$/);
+      if (arrowMatch) {
+        arrowPath = arrowMatch[1].trim().replace(/^["'`]+|["'`]+$/g, "");
+        body = body.slice(0, arrowMatch.index).trim();
+      }
       let relPath = "";
       const relMatch = body.match(/\s+\[([^\]]+)\]\s*$/);
       if (relMatch) {
@@ -222,9 +228,9 @@ function parseAttachedFilesBlocks(rawText) {
         }
       }
 
-      const resolvedPath = absPath || relPath || (/^(?:[a-zA-Z]:[\\/]|\/(?!\/)|\\\\|file:\/\/)/.test(body) ? body : "");
+      const resolvedPath = absPath || arrowPath || relPath || (/^(?:[a-zA-Z]:[\\/]|\/(?!\/)|\\\\|file:\/\/)/.test(body) ? body : "");
       if (resolvedPath) {
-        const idMatch = `${absPath}\n${relPath}`.match(/(?:^|[\\/])(att_[a-f0-9]{16})-/i);
+        const idMatch = `${absPath}\n${arrowPath}\n${relPath}`.match(/(?:^|[\\/])(att_[a-f0-9]{16})-/i);
         const attId = idMatch ? idMatch[1] : "";
         blockItems.push({
           name: body || "",

@@ -317,7 +317,7 @@ with sync_playwright() as p:
   const result = await runPythonAsync(pyBin, ["-c", script, origin]);
   assert.equal(result.status, 0, `Selection snapshot browser regression failed:\n${result.stderr}\n${result.stdout}`);
   if (result.stdout.includes("NO_BROWSER")) {
-    t.skip("No browser available");
+    skipOrFailPlaywright(t, "No browser available");
     return;
   }
   assert.match(result.stdout, /SELECTION_SNAPSHOT_OK/);

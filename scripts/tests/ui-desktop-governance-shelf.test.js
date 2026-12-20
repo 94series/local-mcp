@@ -38,7 +38,7 @@ import { root, temporary } from "./backend-test-helpers.mjs";
 test("Desktop Playwright trilingual (zh/en/ja) tunnel shelf pagination, aligned disabled pager rail, and untruncated CF domain", async (t) => {
   const distDir = path.join(root, "desktop", "renderer-dist");
   if (!existsSync(path.join(distDir, "index.html"))) {
-    t.skip("desktop/renderer-dist is not built");
+    skipOrFailPlaywright(t, "desktop/renderer-dist is not built");
     return;
   }
   const candidates = process.platform === "win32" ? ["python", "py"] : ["python3", "python"];

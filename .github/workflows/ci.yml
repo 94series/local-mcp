@@ -39,7 +39,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install Python Playwright
-        run: python -m pip install --upgrade pip playwright
+        run: python -m pip install --upgrade pip playwright==1.66.1
 
       - name: Install dependencies
         run: npm ci
@@ -53,13 +53,14 @@ jobs:
             ~/.cache/ms-playwright
             ~/Library/Caches/ms-playwright
             ~/AppData/Local/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json', '.github/workflows/ci.yml') }}
 
       - name: Install Chromium and Linux system dependencies
         if: runner.os == 'Linux'
         run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-cjk
           npx playwright install --with-deps chromium
-          python -m playwright install --with-deps chromium
+          python -m playwright install chromium
 
       - name: Install Chromium
         if: runner.os != 'Linux'

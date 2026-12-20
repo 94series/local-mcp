@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import assert from "node:assert/strict";
 
 export async function launchRequiredChromium(t, pw) {
   if (!pw?.chromium) throw new Error("Playwright is required; run npm ci before browser tests");
@@ -10,9 +10,14 @@ export async function launchRequiredChromium(t, pw) {
       errors.push(error);
     }
   }
-  const missingExecutable = errors.every((error) => /executable.*(?:doesn.t exist|does not exist|not found)|distribution.*not found|browser.*not installed/i.test(String(error?.message || error)));
-  if (process.env.CI && !existsSync(pw.chromium.executablePath()) && missingExecutable) {
-    t.skip("No Chromium executable is installed in CI");
+  const missingExecutable = errors.every((error) =>
+    /executable.*(?:doesn.t exist|does not exist|not found)|distribution.*not found|browser.*not installed/i.test(String(error?.message || error))
+  );
+  if (missingExecutable) {
+    if (process.env.CI) {
+      assert.fail("[CI Playwright Gate] No Chromium executable is installed in CI");
+    }
+    t?.skip?.("No Chromium executable is installed in this environment");
     return null;
   }
   throw new AggregateError(errors, "Unable to launch Chromium for the browser test");
