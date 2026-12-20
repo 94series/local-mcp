@@ -2906,6 +2906,9 @@ test("DSH does not retry accepted prompts after a lost acknowledgement", async (
         calls.push(request.mode);
         if (scenario === "lost") throw new Error("connection reset after accept");
         if (scenario === "timeout") throw Object.assign(new Error("timed out after accept"), { name: "AbortError" });
+        if (scenario === "invalid-mode" && request.mode === "steer") {
+          return new Response(JSON.stringify({ type: "server-response", result: { ok: false, error: { code: "invalid_mode", message: "unsupported mode" } } }), { status: 200 });
+        }
         if (scenario === "rejected" && request.mode === "steer") {
           return new Response(JSON.stringify({ type: "server-response", result: { ok: false, error: { code: "session/writer-held", message: "writer held" } } }), { status: 200 });
         }
@@ -2927,10 +2930,15 @@ test("DSH does not retry accepted prompts after a lost acknowledgement", async (
   assert.deepEqual(calls, ["steer"], "timeout after acceptance must not be retried");
   assert.equal(cuaCalls, 0);
   calls.length = 0;
+  scenario = "invalid-mode";
+  await assert.rejects(() => dsh.pushMessage({ targetId: "same-session", message: "hello", deliveryMode: "steer", allowCuaFallback: true, ...taskContext() }), (err) => err.issue === "delivery_outcome_unknown");
+  assert.deepEqual(calls, ["steer"], "an unverified invalid_mode error must not trigger fallback");
+  assert.equal(cuaCalls, 0);
+  calls.length = 0;
   scenario = "rejected";
-  const result = await dsh.pushMessage({ targetId: "same-session", message: "hello", deliveryMode: "steer", allowCuaFallback: true, ...taskContext() });
-  assert.deepEqual(calls, ["steer", "queue"], "explicit writer-held rejection permits queue fallback");
-  assert.equal(result.queued, true);
+  await assert.rejects(() => dsh.pushMessage({ targetId: "same-session", message: "hello", deliveryMode: "steer", allowCuaFallback: true, ...taskContext() }), (err) => err.issue === "delivery_outcome_unknown");
+  assert.deepEqual(calls, ["steer"], "writer-held on an unverified peer version must not trigger fallback");
+  assert.equal(cuaCalls, 0);
   calls.length = 0;
   scenario = "lost";
   let savedTask = { taskId: "task", status: "working" };
@@ -3564,6 +3572,12 @@ test("Issue #62: mintDshAuthCookie caches per (authority, secret), renews near e
   await callDshRpc(server, "session/list", { _request: {} }, mockFetch);
   assert.ok(sentCookies.length >= before403 + 2);
   assert.ok(sentCookies.at(-1).startsWith("dsh-auth-"));
+
+  // A state-changing prompt must not be replayed on an authentication error.
+  const beforePrompt = sentCookies.length;
+  failNextOnce = true;
+  await assert.rejects(() => callDshRpc(server, "session/prompt", { request: {} }, mockFetch), /HTTP 401/);
+  assert.equal(sentCookies.length, beforePrompt + 1);
 });
 
 test("Issue #61: DSH dsh_cli fallback omits unsupported --model and bin-resolve discovers non-default drive installs", async (t) => {

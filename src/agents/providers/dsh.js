@@ -405,7 +405,7 @@ export async function callDshRpc(server, method, args, runFetch, { timeoutMs = 8
   let res = await sendOnce(initialCookie);
   if ((res.status === 401 || res.status === 403) && cacheKey) {
     DSH_COOKIE_CACHE.delete(cacheKey);
-    if (usedCachedCookie) {
+    if (usedCachedCookie && method !== "session/prompt") {
       const retryNow = Math.max(Date.now(), (existingCached?.issuedAt || 0) + 1001);
       const freshCookie = mintDshAuthCookie(server.authority, server.secret, retryNow);
       res = await sendOnce(freshCookie);
@@ -425,7 +425,7 @@ export async function callDshRpc(server, method, args, runFetch, { timeoutMs = 8
     const code = json.result.error?.code || "dsh/rpc-error";
     const msg = json.result.error?.message || "DSH RPC failed";
     const error = new Error(`${code}: ${msg}`);
-    error.dshNotAccepted = method === "session/prompt" && ["session/writer-held", "invalid_mode"].includes(code);
+    error.dshRpcCode = code;
     throw error;
   }
   return json.result.value;
@@ -786,12 +786,12 @@ export function createDshAdapter({
           if (taskId && store?.appendTaskOutput) {
             try { store.appendTaskOutput(taskId, `[dsh_http] dispatch RPC failed: ${dshHttpError.message}\n`); } catch {}
           }
-          if (!explicitCuaFallbackOnHttpError || dshHttpError.issue === "delivery_persistence_failed" || (promptAttempted && !dshHttpError.dshNotAccepted)) {
+          if (!explicitCuaFallbackOnHttpError || dshHttpError.issue === "delivery_persistence_failed" || promptAttempted) {
             const wrapped = new Error(`DSH HTTP RPC failed: ${dshHttpError.message}`);
             wrapped.code = "DSH_HTTP_RPC_FAILED";
             wrapped.cause = dshHttpError;
             if (dshHttpError.issue === "delivery_persistence_failed") wrapped.issue = dshHttpError.issue;
-            if (promptAttempted && !dshHttpError.dshNotAccepted) {
+            if (promptAttempted) {
               wrapped.issue = "delivery_outcome_unknown";
               wrapped.nextStep = "Check the target session before retrying; the message may already be delivered.";
             }
@@ -927,43 +927,23 @@ export function createDshAdapter({
           let steerStrategy = "";
           promptAttempted = true;
           if (wantSteer) {
-            try {
-              await callDshRpc(
-                server,
-                "session/prompt",
-                {
-                  request: {
-                    requestId: baseline.dshRequestId,
-                    sessionId,
-                    mode: "steer",
-                    ...(cleanModel ? { model: cleanModel } : {}),
-                    content: [{ type: "text", text: message }],
-                    clientTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
-                  },
+            await callDshRpc(
+              server,
+              "session/prompt",
+              {
+                request: {
+                  requestId: baseline.dshRequestId,
+                  sessionId,
+                  mode: "steer",
+                  ...(cleanModel ? { model: cleanModel } : {}),
+                  content: [{ type: "text", text: message }],
+                  clientTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
                 },
-                runFetch
-              );
-              usedSteer = true;
-              steerStrategy = "dsh_steer";
-            } catch (err) {
-              if (!err?.dshNotAccepted) throw err;
-              await callDshRpc(
-                server,
-                "session/prompt",
-                {
-                  request: {
-                    requestId: baseline.dshRequestId,
-                    sessionId,
-                    mode: "queue",
-                    ...(cleanModel ? { model: cleanModel } : {}),
-                    content: [{ type: "text", text: message }],
-                    clientTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
-                  },
-                },
-                runFetch
-              );
-              steerStrategy = "dsh_queue_fallback";
-            }
+              },
+              runFetch
+            );
+            usedSteer = true;
+            steerStrategy = "dsh_steer";
           } else {
             await callDshRpc(
               server,
@@ -1009,12 +989,12 @@ export function createDshAdapter({
           if (taskId && store?.appendTaskOutput) {
             try { store.appendTaskOutput(taskId, `[dsh_http] pushMessage RPC failed: ${dshHttpError.message}\n`); } catch {}
           }
-          if (!explicitCuaFallbackOnHttpError || dshHttpError.issue === "delivery_persistence_failed" || (promptAttempted && !dshHttpError.dshNotAccepted)) {
+          if (!explicitCuaFallbackOnHttpError || dshHttpError.issue === "delivery_persistence_failed" || promptAttempted) {
             const wrapped = new Error(`DSH HTTP RPC failed: ${dshHttpError.message}`);
             wrapped.code = "DSH_HTTP_RPC_FAILED";
             wrapped.cause = dshHttpError;
             if (dshHttpError.issue === "delivery_persistence_failed") wrapped.issue = dshHttpError.issue;
-            if (promptAttempted && !dshHttpError.dshNotAccepted) {
+            if (promptAttempted) {
               wrapped.issue = "delivery_outcome_unknown";
               wrapped.nextStep = "Check the target session before retrying; the message may already be delivered.";
             }
