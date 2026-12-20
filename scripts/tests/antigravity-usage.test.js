@@ -35,6 +35,8 @@ test("Antigravity full transcript sums completed unique steps including cache", 
 
   const partial = parseAntigravityEntries({ headLines: lines.slice(0, 1), tailLines: lines.slice(1) }, opts);
   assert.equal(partial.usage.totalTokens, undefined);
+  const noPath = parseAntigravityEntries({ headLines: [], tailLines: lines }, { id: "agy-no-path", mtimeMs: Date.now(), needFull: true });
+  assert.equal(noPath.usage.totalTokens, undefined);
 });
 
 test("Antigravity usage scans past the session display limit and invalidates changed files", (t) => {
