@@ -26,6 +26,11 @@ test("quota errors are structured and ordinary assistant text is not treated as 
   const doubao = { abortError: "" };
   parseDoubaoLine("INFO: docs describe HTTP 429 rate limit", doubao, "stderr");
   assert.equal(doubao.abortError, "");
+  for (const message of ["当前未登录", "请运行 doubao login", "session expired", "interaction_required", "user input is required"]) {
+    const state = { abortError: "" };
+    parseDoubaoLine(message, state, "stderr");
+    assert.notEqual(state.abortError, "", message);
+  }
   const signal = detectQuotaSignal({ type: "error", error: { message: "429 rate limit exceeded", model: "model-a", reset_at: "2026-12-22T01:00:00Z" } }, { engine: "codex" });
   assert.equal(signal.engine, "codex");
   assert.equal(signal.model, "model-a");

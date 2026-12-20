@@ -51,7 +51,7 @@ function sanitizePromptArg(rawPrompt) {
   return text.trim() === "-" ? " -" : text;
 }
 
-export function checkDoubaoErrorText(rawText, state) {
+export function checkDoubaoErrorText(rawText, state, { allowQuota = true } = {}) {
   const text = String(rawText || "").trim();
   if (!text) return;
   if (
@@ -68,7 +68,7 @@ export function checkDoubaoErrorText(rawText, state) {
     state.abortError = text;
     return;
   }
-  const quota = detectQuotaSignal(text, { engine: "doubao", errorContext: true });
+  const quota = allowQuota ? detectQuotaSignal(text, { engine: "doubao", errorContext: true }) : null;
   if (quota) {
     state.quotaSignal = quota;
     state.abortError = formatQuotaSystemMessage(quota);
@@ -166,8 +166,8 @@ export function parseDoubaoLine(line, state, stream = "stdout") {
     }
   }
 
-  if ((stream === "stderr" && isStderrErrorDiagnostic(trimmed)) || /^(?:login_required|auth_unavailable|invalid_arguments|not_found|Error:)/i.test(trimmed)) {
-    checkDoubaoErrorText(trimmed, state);
+  if (stream === "stderr" || /^(?:login_required|auth_unavailable|invalid_arguments|not_found|Error:)/i.test(trimmed)) {
+    checkDoubaoErrorText(trimmed, state, { allowQuota: stream !== "stderr" || isStderrErrorDiagnostic(trimmed) });
   }
 }
 
