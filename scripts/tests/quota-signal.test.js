@@ -54,6 +54,11 @@ test("quota errors are structured and ordinary assistant text is not treated as 
   for (const code of ["credit_balance_exhausted", "project_spend_limit_exceeded", "organization_usage_limit_exceeded"]) {
     assert.equal(detectQuotaSignal({ type: "error", error: { code } }, { engine: "codex" })?.type, "quota_exhausted");
   }
+  const observed = "error: Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 5h7m2s. AGY_ERROR: RESOURCE_EXHAUSTED (code 429)";
+  const agy = detectQuotaSignal(observed, { engine: "antigravity", model: "gemini-4-neon-xhigh", errorContext: true, nowMs: Date.parse("2026-12-20T20:00:00Z") });
+  assert.equal(agy.resetAt, "2026-12-21T01:07:02.000Z");
+  assert.match(formatQuotaSystemMessage(agy), /预计恢复时间.*2026-12-21T01:07:02/);
+  assert.equal(detectQuotaSignal(observed, { engine: "codex", errorContext: true, nowMs: 0 }).resetAt, "");
 });
 
 test("preflight rejects only a fresh, explicitly matched exhausted model", () => {

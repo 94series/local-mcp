@@ -4,7 +4,7 @@
 
 | 引擎或通道 | 原始信号及恢复字段 | 验证状态 |
 | --- | --- | --- |
-| Antigravity | 本机 `GetUserStatus` 的 `clientModelConfigs[].quotaInfo`：Gemini Neon 等仅有 `resetTime`，未返回 `remainingFraction`；Claude 型号有 `remainingFraction: 1`。本次失败会话仅有用户消息，未发现额度错误文本。 | 本机只读实测；缺失值是否代表零未验证。 |
+| Antigravity | 本机 `GetUserStatus` 的 `clientModelConfigs[].quotaInfo`：Gemini Neon 等仅有 `resetTime`，未返回 `remainingFraction`；Claude 型号有 `remainingFraction: 1`。隔离 CLI 实测 `gemini-4-neon-xhigh` 返回 `RESOURCE_EXHAUSTED (code 429)`、`Individual quota reached`，并给出 `Resets in 5h7m2s`。 | 原额度字段只读实测；一条隔离短文本复现耗尽。缺失值是否代表零仍未验证；相对时间按错误接收时刻估算。 |
 | Codex | 本地用量解析支持 `rate_limits.primary`、`secondary`、`used_percent`、`resets_at`、`reset_after_seconds`；app-server 处理 `turn.completed` 中的失败和 `error` 事件。OpenAI API 的 429 还区分余额耗尽、支出上限和速率限制。 | 源码及 [OpenAI API 说明](https://developers.openai.com/api/docs/guides/error-codes)；Codex 本机耗尽事件未验证，API 错误不代表 Codex 必然原样返回。 |
 | Claude | 原 CLI 识别 429、`rate_limit`、`too many requests`；stream-json 支持 `result.is_error` 和 `error`。官方 API 将 429 定义为 `rate_limit_error`，可能提供 `retry-after` 和重置响应头，也可能没有。 | 源码和 [官方 API 说明](https://platform.claude.com/docs/en/api/rate-limits)；本机耗尽事件未验证。 |
 | DSH | HTTP RPC 从 `result.error.code`、`result.error.message` 读取错误；模型提供方的具体限额结构取决于上游。 | 源码核查；429、重置字段未实测。 |
