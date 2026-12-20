@@ -178,6 +178,36 @@ export function extractDshNewReply(records, task) {
   return task.dshBaselineHashes.length === 0 && matchedUser ? candidate : "";
 }
 
+function hasVerifiedDshTurnFailure(records, task) {
+  if (!task?.dshBaselineKnown || !task?.dshRequestId || !task?.dshExpectedUserHash || !Array.isArray(task.dshBaselineHashes) || !Array.isArray(records)) return false;
+  const baseline = new Set(task.dshBaselineHashes);
+  const typeOf = (record) => record?.event?.type || record?.type;
+  const dataOf = (record) => record?.event?.data || record?.data || {};
+  let matchedFailure = null;
+  for (let start = 0; start < records.length; start += 1) {
+    if (typeOf(records[start]) !== "turn/start") continue;
+    let end = start + 1;
+    while (end < records.length && typeOf(records[end]) !== "turn/start") end += 1;
+    const users = [];
+    for (let i = start + 1; i < end; i += 1) {
+      const data = dataOf(records[i]);
+      const message = records[i]?.message || data.message || data;
+      const sourceKind = String(message?.source?.kind || "");
+      if ((typeOf(records[i]) === "user/message" || message?.role === "user") && !["agent-instructions", "runtime-context", "skill-catalog", "time-context"].includes(sourceKind)) users.push({ index: i, message });
+    }
+    if (users.length === 1 && users[0].message?.source?.rpcId === task.dshRequestId) {
+      if (matchedFailure !== null) return false;
+      const { index, message } = users[0];
+      const content = typeof message.content === "string" ? message.content : (Array.isArray(message.content) ? message.content : []).filter((part) => part?.type === "text" && part?.text).map((part) => part.text).join("\n");
+      if (dshTextFingerprint(content) !== task.dshExpectedUserHash || baseline.has(dshEventFingerprint(records[index]))) return false;
+      if (baseline.size > 0 && !records.slice(0, index).some((record) => baseline.has(dshEventFingerprint(record)))) return false;
+      matchedFailure = records.slice(index + 1, end).some((record) => typeOf(record) === "turn/end" && dataOf(record)?.reason?.kind === "error");
+    }
+    start = end - 1;
+  }
+  return matchedFailure === true;
+}
+
 export function resolveDshHome(dshHomeOverride, { env = process.env, home = os.homedir() } = {}) {
   return String(dshHomeOverride || env?.DSH_HOME || path.join(home, ".dsh")).trim();
 }
@@ -1067,7 +1097,7 @@ export function createDshAdapter({
       };
     },
     async inspect(task) {
-      if (task.status === "working" && task.transport === "dsh_http" && task.sessionId) {
+      if ((task.status === "working" || (task.status === "input_required" && task.dshReplyUnverified)) && task.transport === "dsh_http" && task.sessionId) {
         const server = await probeDshServer();
         if (server) {
           try {
@@ -1095,11 +1125,12 @@ export function createDshAdapter({
               return {
                 status: "input_required",
                 statusMessage: dshApproval.summary || "DSH waiting for approval or user answer",
+                dshReplyUnverified: false,
                 inputRequests: { dsh_approval: dshApproval },
               };
             }
             if (st && !st.running && (!Array.isArray(st.queue) || st.queue.length === 0)) {
-              let summary = "";
+              let records;
               try {
                 const page = await callDshRpc(
                   server,
@@ -1107,14 +1138,29 @@ export function createDshAdapter({
                   { request: { address: { kind: "session", sessionId: task.sessionId }, maxMessages: 64 } },
                   runFetch
                 );
-                summary = extractDshNewReply(page?.records, task);
+                if (!Array.isArray(page?.records)) return null;
+                records = page.records;
               } catch {
-                // Events read is optional.
+                return null;
+              }
+              if (hasVerifiedDshTurnFailure(records, task)) {
+                const message = "DSH turn failed; inspect the target session for details.";
+                return { status: "failed", statusMessage: message, dshReplyUnverified: false, error: { code: -32000, message } };
+              }
+              const summary = extractDshNewReply(records, task);
+              if (!summary) {
+                return {
+                  status: "input_required",
+                  statusMessage: "DSH reply could not be verified; check the target session before retrying.",
+                  dshReplyUnverified: true,
+                };
               }
               return {
                 status: "completed",
-                statusMessage: summary || "DSH foreground turn completed without a new assistant reply",
-                result: { summary: summary || "DSH foreground turn completed without a new assistant reply", sessionId: task.sessionId },
+                statusMessage: summary,
+                dshReplyUnverified: false,
+                error: null,
+                result: { summary, sessionId: task.sessionId },
               };
             }
           } catch {

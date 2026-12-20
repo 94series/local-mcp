@@ -2578,6 +2578,14 @@ test("Codex RPC returns only the final agentMessage when Stop Hook or commentary
   );
 });
 
+async function assertDshReplyUnverified(promise, message) {
+  const outcome = await promise;
+  assert.equal(outcome?.status, "input_required", message);
+  assert.equal(outcome?.dshReplyUnverified, true, message);
+  assert.match(outcome?.statusMessage || "", /reply could not be verified/i, message);
+  assert.equal(outcome?.result, undefined, message);
+}
+
 test("DSH concurrent identical prompts cannot share a reply without matching request identity", () => {
   const hash = createHash("sha256").update("same prompt").digest("hex");
   const old = { type: "other/event", seq: 1 };
@@ -2636,7 +2644,58 @@ test("DSH concurrent sends persist distinct request identities before dispatch",
   ];
   const inspect = (baseline) => adapter.inspect({ status: "working", transport: "dsh_http", sessionId: "same-session", ...baseline });
   assert.equal((await inspect(sent[0].baseline)).result.summary, "answer a");
-  assert.match((await inspect(sent[1].baseline)).result.summary, /without a new assistant reply/);
+  await assertDshReplyUnverified(inspect(sent[1].baseline));
+});
+
+test("DSH idle without a verifiable reply blocks queue until a later reply or verified failure", async (t) => {
+  const dir = await makeTempDir(t);
+  const sessionId = "session-aaaaaaaa-1111-2222-3333-444444444444";
+  const requestId = "current-request";
+  const user = { event: { type: "user/message", data: { role: "user", source: { kind: "user", rpcId: requestId }, content: "new question" } } };
+  const answer = { event: { type: "assistant/message", data: { message: { role: "assistant", content: "new answer" } } } };
+  let records = [];
+  let failEvents = false;
+  let prompts = 0;
+  const okRpc = (value) => new Response(JSON.stringify({ type: "server-response", result: { ok: true, value } }), { status: 200 });
+  const adapter = createDshAdapter({
+    homeDir: dir, dshHome: path.join(dir, ".dsh"), env: {},
+    probeServer: async () => ({ url: "http://127.0.0.1:41999", cookie: "test" }),
+    fetchImpl: async (url) => {
+      const method = String(url).split("/api/")[1];
+      if (method === "session/state") return okRpc({ running: false, queue: [], pendingInput: [] });
+      if (method === "session/events") { if (failEvents) throw new Error("read unavailable"); return okRpc({ records }); }
+      if (method === "session/prompt") prompts += 1;
+      return okRpc({});
+    },
+  });
+  const hub = createAgentHub({ baseDir: path.join(dir, "hub"), homeDir: dir, defaultCwd: dir, providers: new Map([["dsh", adapter]]) });
+  t.after(() => hub.close());
+  const task = hub.store.createTask({ engine: "dsh", sessionId, transport: "dsh_http" });
+  hub.store.updateTask(task.taskId, { dshBaselineKnown: true, dshBaselineHashes: [], dshExpectedUserHash: createHash("sha256").update("new question").digest("hex"), dshRequestId: requestId });
+  const unresolved = await hub._refreshTask(task.taskId);
+  assert.equal(unresolved.status, "input_required");
+  assert.equal(unresolved.dshReplyUnverified, true);
+  assert.equal(unresolved.result, undefined);
+  const visible = await hub.getOrUpdateResult({ task_id: task.taskId });
+  assert.equal(visible.task.issue, "DSH_REPLY_UNVERIFIED");
+  const key = `session:dsh:${sessionId}`;
+  const queued = hub.store.createTask({ engine: "dsh", sessionId, status: "queued", queuedDispatch: { queueKey: key, engine: "dsh", sessionId, deliveryKind: "notify", message: "queued followup" } });
+  hub._enqueueToSessionQueue(key, queued.taskId);
+  assert.equal(await hub._drainSessionQueue(key), false);
+  assert.equal(hub.store.getTask(queued.taskId).status, "queued");
+  assert.equal(prompts, 0, "uncertain completion must not dispatch a queued message");
+  failEvents = true;
+  assert.equal(await adapter.inspect(unresolved), null, "event read failures remain pending");
+  failEvents = false;
+  records = [{ type: "turn/start" }, user, answer, { event: { type: "turn/end", data: { reason: { kind: "error" } } } }];
+  const failed = await adapter.inspect(unresolved);
+  assert.equal(failed.status, "failed", "an identified failed turn must not be reported as success even with partial text");
+  assert.equal(failed.result, undefined);
+  records = [{ type: "turn/start" }, user, answer, { event: { type: "turn/end", data: { reason: { kind: "completed" } } } }];
+  const resolved = await hub._refreshTask(task.taskId);
+  assert.equal(resolved.status, "completed");
+  assert.equal(resolved.result.summary, "new answer");
+  assert.equal(resolved.dshReplyUnverified, false);
 });
 
 test("DSH HTTP captures a pre-send baseline and never reuses an earlier assistant reply", async (t) => {
@@ -2686,13 +2745,13 @@ test("DSH HTTP captures a pre-send baseline and never reuses an earlier assistan
   assert.equal(reloadedTask.sessionId, "dsh-baseline-1");
   assert.equal(reloadedTask.transport, "dsh_http");
   const task = { status: "working", transport: "dsh_http", sessionId: "dsh-baseline-1", ...sent.baseline };
-  assert.match((await dsh.inspect(task)).result.summary, /without a new assistant reply/);
+  await assertDshReplyUnverified(dsh.inspect(task));
   records = [oldUser, oldAssistant, newUser];
-  assert.match((await dsh.inspect(task)).result.summary, /without a new assistant reply/);
+  await assertDshReplyUnverified(dsh.inspect(task));
   records = [oldUser, { ...oldAssistant, message: { ...oldAssistant.message, content: "old answer still streaming" } }];
-  assert.match((await dsh.inspect(task)).result.summary, /without a new assistant reply/, "older active turn must not be attributed to the queued send");
+  await assertDshReplyUnverified(dsh.inspect(task), "older active turn must not be attributed to the queued send");
   records = [oldUser, oldAssistant, { type: "user/message", message: { role: "user", content: "other question" } }, newAssistant];
-  assert.match((await dsh.inspect(task)).result.summary, /without a new assistant reply/, "another user's reply must not match this send");
+  await assertDshReplyUnverified(dsh.inspect(task), "another user's reply must not match this send");
   records = [oldUser, oldAssistant, newUser];
   records.push(newAssistant);
   assert.equal((await dsh.inspect(task)).result.summary, "new answer");
@@ -2702,11 +2761,11 @@ test("DSH HTTP captures a pre-send baseline and never reuses an earlier assistan
   records = [oldUser, oldAssistant, newUser, ...runtimeMessages, newAssistant];
   assert.equal((await dsh.inspect(task)).result.summary, "new answer", "runtime context must not mask the user's prompt");
   records = [oldUser, oldAssistant, newUser, { event: { type: "user/message", data: { role: "user", source: { kind: "unknown" }, content: "other question" } } }, newAssistant];
-  assert.match((await dsh.inspect(task)).result.summary, /without a new assistant reply/, "unknown message sources remain ambiguous");
+  await assertDshReplyUnverified(dsh.inspect(task), "unknown message sources remain ambiguous");
   records = [newAssistant];
-  assert.match((await dsh.inspect(task)).result.summary, /without a new assistant reply/, "missing baseline anchor must fail closed");
+  await assertDshReplyUnverified(dsh.inspect(task), "missing baseline anchor must fail closed");
   records = [newUser, newAssistant];
-  assert.match((await dsh.inspect(task)).result.summary, /without a new assistant reply/, "matching user without baseline anchor remains ambiguous");
+  await assertDshReplyUnverified(dsh.inspect(task), "matching user without baseline anchor remains ambiguous");
   // A known empty baseline allows the first response, unlike an unavailable baseline.
   records = [];
   const emptyTaskMeta = realStore.createTask({ engine: "dsh", sessionId: "dsh-baseline-1" });
@@ -2726,7 +2785,7 @@ test("DSH HTTP captures a pre-send baseline and never reuses an earlier assistan
   records = [...records.slice(2), newUser, newAssistant];
   assert.equal((await dsh.inspect(windowTask)).result.summary, "new answer");
   records = [...Array.from({ length: 62 }, (_, seq) => ({ seq: seq + 1000, type: "other/event" })), newUser, newAssistant];
-  assert.match((await dsh.inspect(windowTask)).result.summary, /without a new assistant reply/);
+  await assertDshReplyUnverified(dsh.inspect(windowTask));
 
   // Identical messages without distinguishing metadata are ambiguous and must not reuse a reply.
   records = [oldUser, oldAssistant];
@@ -2734,9 +2793,9 @@ test("DSH HTTP captures a pre-send baseline and never reuses an earlier assistan
   const repeat = await dsh.pushMessage({ targetId: "dsh-baseline-1", message: "old question", taskId: repeatTaskMeta.taskId, store });
   const repeatTask = { ...task, ...repeat.baseline };
   records = [oldUser, oldAssistant, structuredClone(oldUser), structuredClone(oldAssistant)];
-  assert.match((await dsh.inspect(repeatTask)).result.summary, /without a new assistant reply/);
+  await assertDshReplyUnverified(dsh.inspect(repeatTask));
   records = [oldUser, oldAssistant, structuredClone(oldUser), newAssistant];
-  assert.match((await dsh.inspect(repeatTask)).result.summary, /without a new assistant reply/);
+  await assertDshReplyUnverified(dsh.inspect(repeatTask));
 
   // Distinct event metadata permits repeated prompts and repeated or changed answers.
   const firstUser = { ...oldUser, seq: 1, time: 1 };
@@ -2757,7 +2816,7 @@ test("DSH HTTP captures a pre-send baseline and never reuses an earlier assistan
   assert.equal(unknown.baseline.dshBaselineKnown, false);
   failBaseline = false;
   records = [newUser, newAssistant];
-  assert.match((await dsh.inspect({ ...task, ...unknown.baseline })).result.summary, /without a new assistant reply/);
+  await assertDshReplyUnverified(dsh.inspect({ ...task, ...unknown.baseline }));
 });
 
 test("DSH inspect unwraps nested session/events envelopes and requests wider history window for approvals and replies", async (t) => {

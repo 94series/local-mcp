@@ -3661,6 +3661,7 @@ export class AgentHub {
       status: task.status,
       uiStatus: formatTaskUiStatus(task),
       statusMessage: task.statusMessage,
+      ...(task.dshReplyUnverified ? { issue: "DSH_REPLY_UNVERIFIED" } : {}),
       createdAt: task.createdAt,
       lastUpdatedAt: task.lastUpdatedAt,
       ttlMs: task.ttlMs,
