@@ -3,6 +3,7 @@ import path from "node:path";
 import { normalizeCanonicalKey } from "../agents/project-grouping.js";
 import { createGroupMeshRepository, initGroupMeshTables } from "../rooms/db.js";
 import { createSessionChainsRepository, initSessionChainsTable } from "./handoff.js";
+import { sqliteSafeWrites } from "./sqlite-safe-writes.js";
 import { isPlaceholderModelName } from "./copy.js";
 
 const DAY_MS = 86_400_000;
@@ -248,7 +249,7 @@ export function openUiDb(dbPath) {
     mkdirSync(path.dirname(dbPath), { recursive: true });
   }
 
-  const db = new sqlite.DatabaseSync(dbPath);
+  const db = sqliteSafeWrites(new sqlite.DatabaseSync(dbPath));
   if (dbPath !== ":memory:") {
     try {
       const pgCnt = Number(db.prepare("PRAGMA page_count").get()?.page_count || 0);

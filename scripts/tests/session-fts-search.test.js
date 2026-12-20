@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -7,6 +8,111 @@ import test from "node:test";
 import { AgentHub } from "../../src/agents/hub.js";
 import { buildMeshSkillFiles } from "../../src/core/mesh.js";
 import { extractCjkBigrams, extractTurnSearchText, openUiDb } from "../../src/ui/ui-db.js";
+import { sqliteSafeWrites } from "../../src/ui/sqlite-safe-writes.js";
+
+test("SQLite writes tolerate a connection-level rowid above the safe integer range", () => {
+  const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
+  const raw = new DatabaseSync(":memory:");
+  try {
+    raw.exec("CREATE TABLE items (id INTEGER PRIMARY KEY); INSERT INTO items VALUES (9008573644275712)");
+    if (Number(process.versions.node.split(".")[0]) === 26) {
+      assert.throws(() => raw.prepare("DELETE FROM items WHERE id = 9008573644275712").run(), { code: "ERR_OUT_OF_RANGE" });
+      assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM items").get().count, 0, "the delete already ran before run() threw");
+      raw.exec("INSERT INTO items VALUES (9008573644275712)");
+    }
+
+    const db = sqliteSafeWrites(raw);
+    const result = db.prepare("DELETE FROM items WHERE id = 1").run();
+    assert.equal(result.changes, 0);
+    assert.equal(result.lastInsertRowid, 9008573644275712n);
+    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM items").get().count, 1);
+
+    const insert = db.prepare("INSERT INTO items VALUES (?)");
+    const inserted = insert.run(13);
+    assert.equal(inserted.changes, 1);
+    assert.equal(inserted.lastInsertRowid, 13);
+    insert.setReadBigInts(true);
+    assert.equal(insert.run(14).lastInsertRowid, 14n);
+  } finally {
+    raw.close();
+  }
+});
+
+test("Hermes detail HTTP response survives a 64-bit SQLite write result", async () => {
+  const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
+  const { createAgentHub } = await import("../../src/agents/hub.js");
+  const { createAuditLogger } = await import("../../src/core/audit.js");
+  const { createAuthService } = await import("../../src/core/auth.js");
+  const { createRuntimeConfig } = await import("../../src/core/config.js");
+  const { createUiRouter } = await import("../../src/ui/api.js");
+  const home = mkdtempSync(path.join(os.tmpdir(), "localmcp-issue94-"));
+  const hermesDir = path.join(home, ".hermes");
+  mkdirSync(hermesDir, { recursive: true });
+  const state = new DatabaseSync(path.join(hermesDir, "state.db"));
+  state.exec(`
+    CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT, source TEXT, model TEXT, cwd TEXT, started_at REAL, ended_at REAL, input_tokens INTEGER, output_tokens INTEGER);
+    CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, timestamp REAL);
+    INSERT INTO sessions VALUES ('issue94', '搜索排查', 'acp', 'test', '', 1700000200, 1700000205, 0, 0);
+    INSERT INTO messages VALUES (1, 'issue94', 'user', '会话详情需要正常显示', 1700000201);
+  `);
+  state.close();
+
+  const originalPrepare = DatabaseSync.prototype.prepare;
+  let inject = false;
+  let injections = 0;
+  DatabaseSync.prototype.prepare = function (sql) {
+    const stmt = originalPrepare.call(this, sql);
+    if (sql !== "DELETE FROM session_turns WHERE session_id = ?") return stmt;
+    const connection = this;
+    return new Proxy(stmt, {
+      get(target, key) {
+        if (key === "run") return (...args) => {
+          if (inject) {
+            connection.exec("CREATE TEMP TABLE IF NOT EXISTS issue94_injection (id INTEGER PRIMARY KEY); INSERT OR REPLACE INTO issue94_injection VALUES (9008573644275712)");
+            injections += 1;
+          }
+          return target.run(...args);
+        };
+        const value = Reflect.get(target, key, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+  };
+  let router;
+  let hub;
+  let server;
+  try {
+    const config = createRuntimeConfig({ cwd: home, env: { SECRET_KEY: "test-secret", CONNECTION_MODE: "local", LOCAL_CONTROL_ROOTS: home, ALLOW_AGENTS: "1" } });
+    const auth = createAuthService({ config });
+    const audit = createAuditLogger({ auditDir: config.state.auditDir });
+    hub = createAgentHub({ baseDir: config.state.artifactDir, homeDir: home, defaultCwd: home, getAllowedRoots: () => config.state.allowedRoots, resolveAllowedCwd: async (cwd) => cwd || home, audit: async () => {}, providers: new Map() });
+    router = createUiRouter({ config, auth, audit, agentHub: hub, homeDir: home, dbPath: path.join(home, "ui-cache.sqlite") });
+    server = http.createServer((req, res) => {
+      void router.handle(req, res, new URL(req.url || "/", "http://127.0.0.1")).catch(() => {
+        if (!res.headersSent) res.writeHead(500, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "Internal server error" }));
+      });
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    inject = true;
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/api/ui/sessions?detail=hermes%3Aissue94`);
+    const data = await response.json();
+    assert.equal(response.status, 200);
+    assert.ok(injections > 0, "the request must exercise the poisoned cache write");
+    assert.ok(data.session.timeline.some((turn) => String(turn.text).includes("会话详情需要正常显示")));
+    const hits = router.sessionCtl.uiDb.querySessions([], { q: "详情", view: "recent", limit: 10 });
+    assert.ok(hits.sessions.some((session) => session.id === "hermes:issue94"));
+  } finally {
+    DatabaseSync.prototype.prepare = originalPrepare;
+    router?.close();
+    await hub?.close();
+    if (server?.listening) {
+      server.closeAllConnections?.();
+      await new Promise((resolve) => server.close(resolve));
+    }
+    rmSync(home, { recursive: true, force: true });
+  }
+});
 
 test("extractTurnSearchText strips base64 blobs and skips tool-only turns", () => {
   assert.equal(extractTurnSearchText({ kind: "tool", text: "raw tool stdout" }), "");
