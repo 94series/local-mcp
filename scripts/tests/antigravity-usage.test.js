@@ -163,6 +163,8 @@ test("quota view replaces stale Antigravity totals after the full scan", async (
     total = await readTotal();
   }
   assert.equal(total, 12);
+  const overview = await controller.getQuotaOverview({ refresh: true });
+  assert.equal(overview.engines.find((item) => item.engine === "antigravity").usageSummary.usageCoverage, "retained_local_logs");
   assert.equal(controller.uiDb.getSession("antigravity:session-1").usage.totalTokens, 12);
 });
 

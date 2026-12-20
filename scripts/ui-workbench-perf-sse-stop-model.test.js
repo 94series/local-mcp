@@ -773,7 +773,7 @@ test("Playwright: quota usage event refreshes after an in-flight quota request",
       signalStarted();
       await new Promise((resolve) => { releaseRequest = resolve; });
     }
-    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, engines: [{ engine: "antigravity", quotaSupported: false, quotaStatus: "unavailable", usageSummary: { sessionCount: 1, totalTokensObserved: captured } }] }) });
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, engines: [{ engine: "antigravity", quotaSupported: false, quotaStatus: "unavailable", usageSummary: { sessionCount: 1, totalTokensObserved: captured, usageCoverage: "retained_local_logs" } }] }) });
   });
   await page.goto(`${baseUrl}/remote/chat#k=${encodeURIComponent(secret)}`, { waitUntil: "domcontentloaded" });
   await page.locator(`.session-item[data-id="antigravity:${agSid}"]`).click({ timeout: 15000 });
@@ -782,6 +782,7 @@ test("Playwright: quota usage event refreshes after an in-flight quota request",
   await page.locator('[data-action="open-quota"]').first().click();
   const card = page.locator(".quota-engine-card").filter({ hasText: "Antigravity" });
   await card.getByText("1.0k", { exact: true }).waitFor({ timeout: 10000 });
+  await card.getByText("仅统计当前保留的本地日志, 历史可能不完整", { exact: true }).waitFor({ timeout: 5000 });
   await page.waitForFunction(() => Boolean(document.querySelector(".quota-refresh-btn:not([disabled])")));
   await new Promise((resolve, reject) => {
     const limit = Date.now() + 5000;
