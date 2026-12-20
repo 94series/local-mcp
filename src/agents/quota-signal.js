@@ -60,13 +60,9 @@ export function exhaustedQuotaForModel(quota, engine, model, now = Date.now()) {
     const ids = Array.isArray(tier.modelIds) ? tier.modelIds : [tier.model || tier.modelId || tier.label || ""];
     return ids.some((id) => String(id).toLowerCase().replace(/[^a-z0-9]+/g, "") === needle);
   });
-  const canMatchWindows = engine === "antigravity" && matches.every((tier) => Array.isArray(tier.modelIds) && tier.modelIds.length > 0);
-  if (matches.length !== 1 && !canMatchWindows) return null;
-  const tier = matches.find((candidate) => {
-    if (typeof candidate.remainingPct !== "number" || candidate.remainingPct !== 0) return false;
-    const resetMs = Date.parse(candidate.resetAt || "");
-    return !Number.isFinite(resetMs) || resetMs > now;
-  });
-  if (!tier) return null;
+  const tier = matches.length === 1 ? matches[0] : null;
+  if (!tier || typeof tier.remainingPct !== "number" || tier.remainingPct !== 0) return null;
+  const resetMs = Date.parse(tier.resetAt || "");
+  if (Number.isFinite(resetMs) && resetMs <= now) return null;
   return { type: "quota_exhausted", engine, model, remaining: 0, resetAt: tier.resetAt || "", rawExcerpt: "" };
 }
