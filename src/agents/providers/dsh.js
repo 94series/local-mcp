@@ -52,6 +52,68 @@ export function decodeBase64Url(value) {
   return encodeBase64Url(decoded) === str ? decoded : null;
 }
 
+function dshEventFingerprint(record) {
+  try {
+    return createHash("sha256").update(JSON.stringify(record)).digest("hex");
+  } catch {
+    return "";
+  }
+}
+
+function dshTextFingerprint(value) {
+  const text = String(value || "").trim();
+  return text ? createHash("sha256").update(text).digest("hex") : "";
+}
+
+async function captureDshEventBaseline(server, sessionId, prompt, runFetch) {
+  const dshExpectedUserHash = dshTextFingerprint(prompt);
+  try {
+    const page = await callDshRpc(server, "session/events", {
+      request: { address: { kind: "session", sessionId }, maxMessages: 64 },
+    }, runFetch);
+    if (!Array.isArray(page?.records)) return { dshBaselineKnown: false, dshBaselineHashes: [], dshExpectedUserHash };
+    const hashes = page.records.map(dshEventFingerprint);
+    if (hashes.some((hash) => !hash)) return { dshBaselineKnown: false, dshBaselineHashes: [], dshExpectedUserHash };
+    return { dshBaselineKnown: true, dshBaselineHashes: hashes, dshExpectedUserHash };
+  } catch {
+    return { dshBaselineKnown: false, dshBaselineHashes: [], dshExpectedUserHash };
+  }
+}
+
+export function extractDshNewReply(records, task) {
+  if (!task?.dshBaselineKnown || !task?.dshExpectedUserHash || !Array.isArray(task.dshBaselineHashes) || !Array.isArray(records)) return "";
+  const baseline = new Set(task.dshBaselineHashes);
+  let candidate = "";
+  let matchedUser = false;
+  for (let i = records.length - 1; i >= 0; i -= 1) {
+    const rec = records[i];
+    const fingerprint = dshEventFingerprint(rec);
+    if (!fingerprint) return "";
+    if (baseline.has(fingerprint)) {
+      return matchedUser ? candidate : "";
+    }
+    const evtType = rec?.event?.type || rec?.type;
+    const evtData = rec?.event?.data || rec?.data;
+    const msg = rec?.message || evtData?.message || (evtType === "user/message" && evtData ? evtData : rec);
+    if (msg?.role === "user" || evtType === "user/message") {
+      const parts = Array.isArray(msg?.content) ? msg.content : [];
+      const userText = typeof msg?.content === "string" ? msg.content : parts.filter((p) => p?.type === "text" && p?.text).map((p) => p.text).join("\n");
+      if (matchedUser || dshTextFingerprint(userText) !== task.dshExpectedUserHash) return "";
+      matchedUser = true;
+      continue;
+    }
+    if (!matchedUser && !candidate && (msg?.role === "assistant" || evtType === "assistant/message")) {
+      const parts = Array.isArray(msg?.content) ? msg.content : [];
+      const textPart = typeof msg?.content === "string"
+        ? msg.content.trim()
+        : parts.filter((p) => p?.type === "text" && p?.text).map((p) => p.text).join("\n").trim();
+      if (textPart) candidate = textPart.slice(0, 1200);
+    }
+  }
+  // A successfully captured empty history has no anchor to encounter.
+  return task.dshBaselineHashes.length === 0 && matchedUser ? candidate : "";
+}
+
 export function resolveDshHome(dshHomeOverride, { env = process.env, home = os.homedir() } = {}) {
   return String(dshHomeOverride || env?.DSH_HOME || path.join(home, ".dsh")).trim();
 }
@@ -625,6 +687,8 @@ export function createDshAdapter({
           if (!sessionId) {
             throw new Error("DSH HTTP RPC session/create returned an empty sessionId.");
           }
+          const baseline = await captureDshEventBaseline(server, sessionId, prompt, runFetch);
+          if (taskId && store?.updateTask) store.updateTask(taskId, baseline);
           await callDshRpc(
             server,
             "session/prompt",
@@ -647,6 +711,7 @@ export function createDshAdapter({
             remoteStopSupported: true,
             transport: "dsh_http",
             foregroundVisible: true,
+            baseline,
           };
         } catch (err) {
           dshHttpError = err instanceof Error ? err : new Error(String(err || "DSH HTTP RPC failed."));
@@ -781,6 +846,8 @@ export function createDshAdapter({
           if (!sessionId) {
             throw new Error("DSH HTTP RPC session/create returned an empty sessionId.");
           }
+          const baseline = await captureDshEventBaseline(server, sessionId, message, runFetch);
+          if (taskId && store?.updateTask) store.updateTask(taskId, baseline);
           const wantSteer = deliveryMode === "steer";
           let usedSteer = false;
           let steerStrategy = "";
@@ -856,6 +923,7 @@ export function createDshAdapter({
             transport: "dsh_http",
             foregroundVisible: true,
             remoteStopSupported: true,
+            baseline,
             output: usedSteer
               ? `Steered DSH foreground session ${sessionId}`
               : `Queued message for DSH foreground session ${sessionId}`,
@@ -978,31 +1046,14 @@ export function createDshAdapter({
                   { request: { address: { kind: "session", sessionId: task.sessionId }, maxMessages: 64 } },
                   runFetch
                 );
-                const records = Array.isArray(page?.records) ? page.records : [];
-                for (let i = records.length - 1; i >= 0; i -= 1) {
-                  const rec = records[i];
-                  const evtType = rec?.event?.type || rec?.type;
-                  const evtData = rec?.event?.data || rec?.data;
-                  const msg = rec?.message || evtData?.message || rec;
-                  if (msg?.role === "assistant" || evtType === "assistant/message") {
-                    const parts = Array.isArray(msg?.content) ? msg.content : [];
-                    const textPart =
-                      typeof msg?.content === "string"
-                        ? msg.content.trim()
-                        : parts.filter((p) => p?.type === "text" && p?.text).map((p) => p.text).join("\n");
-                    if (textPart) {
-                      summary = textPart.slice(0, 1200);
-                      break;
-                    }
-                  }
-                }
+                summary = extractDshNewReply(page?.records, task);
               } catch {
                 // Events read is optional.
               }
               return {
                 status: "completed",
-                statusMessage: summary || "DSH foreground turn completed",
-                result: { summary: summary || "DSH foreground turn completed", sessionId: task.sessionId },
+                statusMessage: summary || "DSH foreground turn completed without a new assistant reply",
+                result: { summary: summary || "DSH foreground turn completed without a new assistant reply", sessionId: task.sessionId },
               };
             }
           } catch {

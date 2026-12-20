@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { AgentStore } from "../../src/agents/store.js";
 
 import { createAntigravityAdapter } from "../../src/agents/providers/antigravity.js";
 import * as providersEntry from "../../src/agents/providers.js";
@@ -2576,6 +2577,112 @@ test("Codex RPC returns only the final agentMessage when Stop Hook or commentary
   );
 });
 
+test("DSH HTTP captures a pre-send baseline and never reuses an earlier assistant reply", async (t) => {
+  const dir = await makeTempDir(t);
+  const oldUser = { event: { type: "user/message", data: { content: [{ type: "text", text: "old question" }] } } };
+  const oldAssistant = { type: "assistant/message", message: { role: "assistant", content: "old answer" } };
+  const newUser = { event: { type: "user/message", data: { content: [{ type: "text", text: "new question" }] } } };
+  const newAssistant = { type: "assistant/message", message: { role: "assistant", content: "new answer" } };
+  let records = [oldUser, oldAssistant];
+  let failBaseline = false;
+  let persisted = null;
+  let promptSawBaseline = false;
+  const okRpc = (value) => new Response(JSON.stringify({ type: "server-response", result: { ok: true, value } }), { status: 200 });
+  const dsh = createDshAdapter({
+    homeDir: dir,
+    dshHome: path.join(dir, ".dsh"),
+    env: {},
+    probeServer: async () => ({ url: "http://127.0.0.1:41999", cookie: "dsh-auth-test=ok" }),
+    fetchImpl: async (url) => {
+      const method = String(url).split("/api/")[1] || "";
+      if (method === "session/list") return okRpc({ items: [{ sessionId: "dsh-baseline-1" }] });
+      if (method === "session/events") {
+        if (failBaseline) throw new Error("events unavailable");
+        return okRpc({ records });
+      }
+      if (method === "session/state") return okRpc({ running: false, queue: [], pendingInput: [] });
+      if (method === "session/prompt") {
+        promptSawBaseline = Boolean(persisted);
+        return okRpc({});
+      }
+      return okRpc({});
+    },
+  });
+  const storeDir = path.join(dir, "store");
+  const realStore = new AgentStore(storeDir, { homeDir: dir });
+  const taskMeta = realStore.createTask({ engine: "dsh", sessionId: "dsh-baseline-1" });
+  const store = { updateTask(taskId, patch) { persisted = { ...persisted, ...patch }; return realStore.updateTask(taskId, patch); } };
+  const sent = await dsh.pushMessage({ targetId: "dsh-baseline-1", message: "new question", taskId: taskMeta.taskId, store });
+  assert.equal(promptSawBaseline, true, "baseline must be persisted before sending");
+  assert.equal(sent.baseline.dshBaselineKnown, true);
+  const reloadedTask = new AgentStore(storeDir, { homeDir: dir }).getTask(taskMeta.taskId);
+  assert.deepEqual(reloadedTask.dshBaselineHashes, sent.baseline.dshBaselineHashes);
+  assert.equal(reloadedTask.dshExpectedUserHash, sent.baseline.dshExpectedUserHash);
+  const task = { status: "working", transport: "dsh_http", sessionId: "dsh-baseline-1", ...sent.baseline };
+  assert.match((await dsh.inspect(task)).result.summary, /without a new assistant reply/);
+  records = [oldUser, oldAssistant, newUser];
+  assert.match((await dsh.inspect(task)).result.summary, /without a new assistant reply/);
+  records = [oldUser, { ...oldAssistant, message: { ...oldAssistant.message, content: "old answer still streaming" } }];
+  assert.match((await dsh.inspect(task)).result.summary, /without a new assistant reply/, "older active turn must not be attributed to the queued send");
+  records = [oldUser, oldAssistant, { type: "user/message", message: { role: "user", content: "other question" } }, newAssistant];
+  assert.match((await dsh.inspect(task)).result.summary, /without a new assistant reply/, "another user's reply must not match this send");
+  records = [oldUser, oldAssistant, newUser];
+  records.push(newAssistant);
+  assert.equal((await dsh.inspect(task)).result.summary, "new answer");
+  records = [newAssistant];
+  assert.match((await dsh.inspect(task)).result.summary, /without a new assistant reply/, "missing baseline anchor must fail closed");
+  records = [newUser, newAssistant];
+  assert.match((await dsh.inspect(task)).result.summary, /without a new assistant reply/, "matching user without baseline anchor remains ambiguous");
+  // A known empty baseline allows the first response, unlike an unavailable baseline.
+  records = [];
+  const emptyTaskMeta = realStore.createTask({ engine: "dsh", sessionId: "dsh-baseline-1" });
+  const empty = await dsh.pushMessage({ targetId: "dsh-baseline-1", message: "new question", taskId: emptyTaskMeta.taskId, store });
+  assert.equal(empty.baseline.dshBaselineKnown, true);
+  assert.deepEqual(empty.baseline.dshBaselineHashes, []);
+  records = [newUser, newAssistant];
+  assert.equal((await dsh.inspect({ ...task, ...empty.baseline })).result.summary, "new answer");
+
+  // A full 64-event window must contain a prior anchor or the result is ambiguous.
+  records = Array.from({ length: 64 }, (_, seq) => ({ seq, type: "other/event" }));
+  const windowTaskMeta = realStore.createTask({ engine: "dsh", sessionId: "dsh-baseline-1" });
+  const windowed = await dsh.pushMessage({ targetId: "dsh-baseline-1", message: "new question", taskId: windowTaskMeta.taskId, store });
+  const windowTask = { ...task, ...windowed.baseline };
+  records = [...records.slice(2), newUser, newAssistant];
+  assert.equal((await dsh.inspect(windowTask)).result.summary, "new answer");
+  records = [...Array.from({ length: 62 }, (_, seq) => ({ seq: seq + 1000, type: "other/event" })), newUser, newAssistant];
+  assert.match((await dsh.inspect(windowTask)).result.summary, /without a new assistant reply/);
+
+  // Identical messages without distinguishing metadata are ambiguous and must not reuse a reply.
+  records = [oldUser, oldAssistant];
+  const repeatTaskMeta = realStore.createTask({ engine: "dsh", sessionId: "dsh-baseline-1" });
+  const repeat = await dsh.pushMessage({ targetId: "dsh-baseline-1", message: "old question", taskId: repeatTaskMeta.taskId, store });
+  const repeatTask = { ...task, ...repeat.baseline };
+  records = [oldUser, oldAssistant, structuredClone(oldUser), structuredClone(oldAssistant)];
+  assert.match((await dsh.inspect(repeatTask)).result.summary, /without a new assistant reply/);
+  records = [oldUser, oldAssistant, structuredClone(oldUser), newAssistant];
+  assert.match((await dsh.inspect(repeatTask)).result.summary, /without a new assistant reply/);
+
+  // Distinct event metadata permits repeated prompts and repeated or changed answers.
+  const firstUser = { ...oldUser, seq: 1, time: 1 };
+  const firstAnswer = { ...oldAssistant, seq: 2, time: 2 };
+  records = [firstUser, firstAnswer];
+  const identifiedTaskMeta = realStore.createTask({ engine: "dsh", sessionId: "dsh-baseline-1" });
+  const identified = await dsh.pushMessage({ targetId: "dsh-baseline-1", message: "old question", taskId: identifiedTaskMeta.taskId, store });
+  const identifiedTask = { ...task, ...identified.baseline };
+  records = [firstUser, firstAnswer, { ...oldUser, seq: 3, time: 3 }, { ...oldAssistant, seq: 4, time: 4 }];
+  assert.equal((await dsh.inspect(identifiedTask)).result.summary, "old answer");
+  records[3] = { ...newAssistant, seq: 4, time: 4 };
+  assert.equal((await dsh.inspect(identifiedTask)).result.summary, "new answer");
+  failBaseline = true;
+  persisted = null;
+  const otherTask = realStore.createTask({ engine: "dsh", sessionId: "dsh-baseline-1" });
+  const unknown = await dsh.pushMessage({ targetId: "dsh-baseline-1", message: "new question", taskId: otherTask.taskId, store });
+  assert.equal(unknown.baseline.dshBaselineKnown, false);
+  failBaseline = false;
+  records = [newUser, newAssistant];
+  assert.match((await dsh.inspect({ ...task, ...unknown.baseline })).result.summary, /without a new assistant reply/);
+});
+
 test("DSH inspect unwraps nested session/events envelopes and requests wider history window for approvals and replies", async (t) => {
   const dir = await makeTempDir(t);
   let mode = "approval";
@@ -2624,6 +2731,7 @@ test("DSH inspect unwraps nested session/events envelopes and requests wider his
           }));
           return okRpc({
             records: [
+              { type: "user/message", message: { role: "user", content: "nested prompt" } },
               {
                 event: {
                   type: "assistant/message",
@@ -2641,6 +2749,7 @@ test("DSH inspect unwraps nested session/events envelopes and requests wider his
         }
         return okRpc({
           records: [
+            { type: "user/message", message: { role: "user", content: "nested prompt" } },
             {
               event: {
                 type: "assistant/message",
@@ -2664,6 +2773,9 @@ test("DSH inspect unwraps nested session/events envelopes and requests wider his
     status: "working",
     transport: "dsh_http",
     sessionId: "dsh-sess-nested-1",
+    dshBaselineKnown: true,
+    dshBaselineHashes: [],
+    dshExpectedUserHash: createHash("sha256").update("nested prompt").digest("hex"),
   };
 
   mode = "approval";
