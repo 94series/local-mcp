@@ -12,6 +12,7 @@ import { createAgentHub } from "../../src/agents/hub.js";
 import { errorResult } from "../../src/core/protocol.js";
 import { resolveAcpFinalResult } from "../../src/agents/acp-runner.js";
 import { parseZCodeLine } from "../../src/agents/providers/zcode.js";
+import { parseDoubaoLine } from "../../src/agents/providers/doubao.js";
 
 test("quota errors are structured and ordinary assistant text is not treated as an error", () => {
   assert.equal(detectQuotaSignal("The documentation describes HTTP 429", { engine: "codex" }), null);
@@ -22,6 +23,9 @@ test("quota errors are structured and ordinary assistant text is not treated as 
   parseZCodeLine(JSON.stringify({ type: "tool_result", text: "HTTP 429 from a tool" }), zcode);
   assert.equal(zcode.abortError, "");
   assert.equal(zcode.finalMessage, "HTTP 429 can indicate rate limiting");
+  const doubao = { abortError: "" };
+  parseDoubaoLine("INFO: docs describe HTTP 429 rate limit", doubao, "stderr");
+  assert.equal(doubao.abortError, "");
   const signal = detectQuotaSignal({ type: "error", error: { message: "429 rate limit exceeded", model: "model-a", reset_at: "2026-12-22T01:00:00Z" } }, { engine: "codex" });
   assert.equal(signal.engine, "codex");
   assert.equal(signal.model, "model-a");
@@ -90,6 +94,21 @@ test("informational stderr and quoted tool output do not terminate a successful 
     const script = "console.error('INFO: The HTTP 429 rate limit is documented'); console.error('[tool] Error: 429 rate limit'); console.log(JSON.stringify({type:'tool_result',error:{message:'HTTP 429'}})); console.log(JSON.stringify({response:'done'}));";
     const child = spawnAsyncCli({ bin: process.execPath, args: ["-e", script], taskId: task.taskId, store, homeDir: home, parseLine: (line, state) => { try { const obj = JSON.parse(line); if (obj.response) state.finalMessage = obj.response; } catch {} } });
     await once(child, "close");
+    assert.equal(store.getTask(task.taskId).status, "completed");
+    assert.equal(store.getTask(task.taskId).result.summary, "done");
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("CLI stderr parser receives ordinary events and a final line without a newline", async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "localmcp-quota-test-"));
+  try {
+    const store = new AgentStore(home, { homeDir: home });
+    const task = store.createTask({ engine: "claude" });
+    const seen = [];
+    const script = "process.stderr.write('{\\\"type\\\":\\\"progress\\\",\\\"message\\\":\\\"429 documentation\\\"}\\n'); process.stderr.write('ordinary tail without newline'); console.log('done');";
+    const child = spawnAsyncCli({ bin: process.execPath, args: ["-e", script], taskId: task.taskId, store, homeDir: home, parseStderr: true, parseLine: (line, state, stream) => { if (stream === "stderr") seen.push(line); else state.finalMessage = line; } });
+    await once(child, "close");
+    assert.deepEqual(seen, ['{"type":"progress","message":"429 documentation"}', "ordinary tail without newline"]);
     assert.equal(store.getTask(task.taskId).status, "completed");
     assert.equal(store.getTask(task.taskId).result.summary, "done");
   } finally { rmSync(home, { recursive: true, force: true }); }

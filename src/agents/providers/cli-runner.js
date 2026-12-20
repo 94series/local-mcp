@@ -204,8 +204,7 @@ export function spawnAsyncCli({
     const lines = stderrBuf.split(/\r?\n/);
     stderrBuf = lines.pop() ?? "";
     for (const line of lines) {
-      if (!isStderrErrorDiagnostic(line)) continue;
-      checkQuota(line, true);
+      if (isStderrErrorDiagnostic(line)) checkQuota(line, true);
       if (checkAbort()) return;
       if (parseStderr && parseLine) parseLine(line, state, "stderr");
       if (checkAbort()) return;
@@ -243,8 +242,8 @@ export function spawnAsyncCli({
       checkQuota(stdoutBuf.trim(), false);
       if (parseLine && !state.abortError) parseLine(stdoutBuf.trim(), state, "stdout");
     }
-    if (!aborted && stderrBuf.trim() && isStderrErrorDiagnostic(stderrBuf)) {
-      checkQuota(stderrBuf.trim(), true);
+    if (!aborted && stderrBuf.trim()) {
+      if (isStderrErrorDiagnostic(stderrBuf)) checkQuota(stderrBuf.trim(), true);
       if (parseStderr && parseLine && !state.abortError) parseLine(stderrBuf.trim(), state, "stderr");
     }
     if (checkAbort()) {

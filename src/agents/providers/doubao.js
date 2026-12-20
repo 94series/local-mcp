@@ -8,7 +8,7 @@ import {
   inspectDoubaoAuth,
 } from "../availability.js";
 import { normalizeEffortToken, resolveEngineDispatchDefaults } from "../model-catalog.js";
-import { detectQuotaSignal, formatQuotaSystemMessage } from "../quota-signal.js";
+import { detectQuotaSignal, formatQuotaSystemMessage, isStderrErrorDiagnostic } from "../quota-signal.js";
 import { resolveDoubaoPermissionArgs } from "../permission-modes.js";
 import {
   exportDoubaoSessionViaCli,
@@ -166,7 +166,7 @@ export function parseDoubaoLine(line, state, stream = "stdout") {
     }
   }
 
-  if (stream === "stderr" || /^(?:login_required|auth_unavailable|invalid_arguments|not_found|Error:)/i.test(trimmed)) {
+  if ((stream === "stderr" && isStderrErrorDiagnostic(trimmed)) || /^(?:login_required|auth_unavailable|invalid_arguments|not_found|Error:)/i.test(trimmed)) {
     checkDoubaoErrorText(trimmed, state);
   }
 }
