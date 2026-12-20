@@ -5,7 +5,7 @@ import {
   extractAntigravityConversationId,
   isAntigravityRpcEnvelope,
 } from "../../agents/providers/antigravity.js";
-import { findAntigravityTranscriptLocation } from "../../agents/providers/antigravity-transcript.js";
+import { findAntigravityTranscriptLocation, fingerprintTranscriptEntry, inferAntigravityState, isTranscriptStillAtBaseline, readTranscriptTail } from "../../agents/providers/antigravity-transcript.js";
 import { isUuid } from "../../agents/providers/bin-resolve.js";
 import { isPidAlive } from "../../agents/process-utils.js";
 import { resolveSessionControlCapabilities } from "../../agents/session-control.js";
@@ -661,6 +661,34 @@ export function hasCleanExitInTaskLog(logPath) {
   return cleanFound;
 }
 
+export function readVerifiedAntigravityCompletion(task, existing, nowMs = Date.now()) {
+  if (task?.engine !== "antigravity" || !isUuid(task?.sessionId) || !existing?.sourcePath) return "";
+  if (!Number.isFinite(task.dispatchedAtMs) || !Number.isInteger(task.baselineLineCount) || task.baselineLineCount < 0) return "";
+  const source = path.resolve(String(existing.sourcePath));
+  const brainDir = path.resolve(path.dirname(source), "../../..");
+  const loc = findAntigravityTranscriptLocation(task.sessionId, { brainDir });
+  if (!loc || path.resolve(loc.filePath) !== source) return "";
+  try {
+    if (statSync(source).size > 2 * 1024 * 1024) return "";
+  } catch {
+    return "";
+  }
+  const tail = readTranscriptTail(task.sessionId, 16, brainDir);
+  if (tail.skippedLines) return "";
+  if (task.baselineLineCount > 0) {
+    const baseIndex = task.baselineLineCount - (tail.lineCount - tail.entries.length) - 1;
+    if (!task.baselineTailFingerprint || baseIndex < 0 ||
+        fingerprintTranscriptEntry(tail.entries[baseIndex]) !== task.baselineTailFingerprint) return "";
+  }
+  const last = tail.entries[tail.entries.length - 1];
+  if (!last || (last.type !== "PLANNER_RESPONSE" && last.type !== "TASK_COMPLETE")) return "";
+  if (tail.plannerLineIndex < task.baselineLineCount) return "";
+  const inferred = inferAntigravityState(tail.entries, tail.mtimeMs, nowMs, { activeBackgroundTasks: tail.activeBackgroundTasks });
+  if (inferred.status !== "completed" || !String(inferred.summary || "").trim()) return "";
+  if (isTranscriptStillAtBaseline(tail, inferred, task, nowMs)) return "";
+  return inferred.summary;
+}
+
 export function resolveSessionTaskCalibration(agentHub, scheduleTaskInspectReconcile, tasksForKey, probe, existing, nowMs = Date.now()) {
   if (!Array.isArray(tasksForKey) || tasksForKey.length === 0) return null;
 
@@ -750,8 +778,12 @@ export function resolveSessionTaskCalibration(agentHub, scheduleTaskInspectRecon
         baselineMtime > 0
           ? diskMtimeMs > baselineMtime
           : dispatchedAtMs > 0 && diskMtimeMs > dispatchedAtMs;
+      const antigravityReply = existing?._logTerminalDone && existing.status === "ready" && updatedAfterBaseline
+        ? readVerifiedAntigravityCompletion(authTask, existing, nowMs)
+        : "";
       const completedOnDisk = Boolean(
-        authTask.engine !== "antigravity" && existing && existing._logTerminalDone && existing.status === "ready" && updatedAfterBaseline
+        existing && existing._logTerminalDone && existing.status === "ready" && updatedAfterBaseline &&
+          (authTask.engine !== "antigravity" || antigravityReply)
       );
       const logStagnantPastTask = Boolean(
         authTask.status !== "input_required" &&
@@ -775,7 +807,7 @@ export function resolveSessionTaskCalibration(agentHub, scheduleTaskInspectRecon
         scheduleTaskInspectReconcile(authTask, {
           markDone: true,
           reason: "Verified completed from session DONE log",
-          summary: existing.preview || "",
+          summary: authTask.engine === "antigravity" ? antigravityReply : existing.preview || "",
         });
       } else if (logStagnantPastTask || staleTimeout) {
         effStatus = existing?.status || "ready";

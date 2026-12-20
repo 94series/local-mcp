@@ -1,11 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { once } from "node:events";
 import { detectQuotaSignal, exhaustedQuotaForModel, formatQuotaSystemMessage } from "../../src/agents/quota-signal.js";
-import { inferAntigravityState } from "../../src/agents/providers/antigravity-transcript.js";
+import { captureTranscriptBaseline, inferAntigravityState } from "../../src/agents/providers/antigravity-transcript.js";
 import { AgentStore } from "../../src/agents/store.js";
 import { spawnAsyncCli } from "../../src/agents/providers/cli-runner.js";
 import { createAgentHub } from "../../src/agents/hub.js";
@@ -14,6 +14,7 @@ import { resolveAcpFinalResult } from "../../src/agents/acp-runner.js";
 import { parseZCodeLine } from "../../src/agents/providers/zcode.js";
 import { parseDoubaoLine } from "../../src/agents/providers/doubao.js";
 import { parseClaudeLine } from "../../src/agents/providers/claude.js";
+import { readVerifiedAntigravityCompletion } from "../../src/ui/sessions/controller-helpers.js";
 
 test("quota errors are structured and ordinary assistant text is not treated as an error", () => {
   assert.equal(detectQuotaSignal("The documentation describes HTTP 429", { engine: "codex" }), null);
@@ -99,6 +100,29 @@ test("Antigravity completion cannot use the user message as a response", () => {
   const state = inferAntigravityState(entries, Date.now());
   assert.equal(state.status, "failed");
   assert.equal(state.summary, "");
+});
+
+test("Antigravity reconciliation requires a new completed assistant reply", () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "localmcp-quota-test-"));
+  try {
+    const sid = "1d24a0ab-71a7-4138-933e-250f2a3e82f4";
+    const logs = path.join(home, sid, ".system_generated", "logs");
+    mkdirSync(logs, { recursive: true });
+    const sourcePath = path.join(logs, "transcript.jsonl");
+    const user = { type: "USER_INPUT", source: "USER", content: "hi", status: "DONE" };
+    const oldReply = { type: "PLANNER_RESPONSE", status: "DONE", content: "old response", tool_calls: [] };
+    const newReply = { type: "PLANNER_RESPONSE", status: "DONE", content: "new response", tool_calls: [] };
+    writeFileSync(sourcePath, [user, oldReply].map(JSON.stringify).join("\n") + "\n");
+    const task = { engine: "antigravity", sessionId: sid, ...captureTranscriptBaseline(sid, home) };
+    writeFileSync(sourcePath, [user, oldReply, user].map(JSON.stringify).join("\n") + "\n");
+    assert.equal(readVerifiedAntigravityCompletion(task, { sourcePath }), "");
+    writeFileSync(sourcePath, [user, oldReply, user, newReply].map(JSON.stringify).join("\n") + "\n");
+    assert.equal(readVerifiedAntigravityCompletion(task, { sourcePath }), "new response");
+    assert.equal(readVerifiedAntigravityCompletion({ ...task, baselineLineCount: 4 }, { sourcePath }), "");
+    assert.equal(readVerifiedAntigravityCompletion({ engine: "antigravity", sessionId: sid }, { sourcePath }), "");
+    writeFileSync(sourcePath, [user, user, user, newReply].map(JSON.stringify).join("\n") + "\n");
+    assert.equal(readVerifiedAntigravityCompletion(task, { sourcePath }), "");
+  } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
 test("CLI zero exit with no assistant output fails and emits a system message", async () => {
