@@ -14,10 +14,17 @@ import { normalizeEffortToken, resolveEngineDispatchDefaults } from "./model-cat
 import { isAcpPolicyMode, normalizeAcpPolicyMode } from "./permission-modes.js";
 import { resolveElectronNodeExecPath, shouldInjectElectronRunAsNode } from "./process-utils.js";
 import { sanitizeSensitiveText } from "./store.js";
-import { detectQuotaSignal, formatQuotaSystemMessage } from "./quota-signal.js";
+import { detectQuotaSignal, formatQuotaSystemMessage, formatUnverifiedResultMessage } from "./quota-signal.js";
 
 const STDIO_MCP_ENTRY_PATH = fileURLToPath(new URL("../cli/stdio-entry.js", import.meta.url));
 const READ_ONLY_CHAT_MODES = new Set(["strict_deny", "read-only", "readonly", "plan", "ask", "untrusted"]);
+
+export function resolveAcpFinalResult(result, items, turnStartIdx) {
+  const streamed = items.slice(turnStartIdx + 1).filter((item) => item.kind === "assistant").map((item) => item.text || "").join("\n");
+  const structured = result?.structuredContent;
+  const structuredText = structured && typeof structured === "object" && Object.keys(structured).length ? JSON.stringify(structured) : "";
+  return [result?.text, streamed, structuredText].map((value) => sanitizeSensitiveText(String(value || "")).trim()).find(Boolean) || "";
+}
 
 export function computeInternalChatMcpCapabilities({ config = null, policyMode = "balanced", modeId = "" } = {}) {
   const cleanPolicy = String(policyMode || "").trim().toLowerCase();
@@ -1312,10 +1319,14 @@ export class AcpTaskManager {
         run.pendingResolveFn = null;
 
         const stopReason = String(result?.stopReason || "end_turn");
-        const finalText = String(result?.text || run.items.slice(run.turnStartIdx + 1).filter((item) => item.kind === "assistant").map((item) => item.text || "").join("\n") || "").trim();
+        const finalText = resolveAcpFinalResult(result, run.items, run.turnStartIdx);
+        if (finalText && !run.items.slice(run.turnStartIdx + 1).some((item) => item.kind === "assistant" && String(item.text || "").trim())) {
+          run.items.push({ kind: "assistant", text: finalText, timestamp: new Date().toISOString() });
+          this.hub.store.appendTaskOutput(taskId, finalText);
+        }
         const finalStatus = run.cancelled || stopReason === "cancelled" ? "cancelled" : finalText ? "completed" : "failed";
         run.status = finalStatus;
-        const emptyMessage = `${spec.engine} 当前模型未返回内容，任务未完成，请重试或检查引擎状态。`;
+        const emptyMessage = formatUnverifiedResultMessage(spec.engine);
         if (finalStatus === "failed") this.hub.store.appendTaskOutput(taskId, `\n[system] ${emptyMessage}\n`);
         this._recordKnownSession({
           engine: spec.engine,

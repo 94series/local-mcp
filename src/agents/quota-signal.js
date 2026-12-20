@@ -8,6 +8,7 @@ export function detectQuotaSignal(raw, { engine = "", model = "", errorContext =
     try { value = JSON.parse(value); } catch {}
   }
   if (value && typeof value === "object") {
+    if (/^(?:tool|tool_result|tool_call|tool_output)$/i.test(String(value.type || ""))) return null;
     const hasError = value.type === "error" || value.is_error === true || value.error != null ||
       value.status === 429 || value.statusCode === 429 || value.code === 429;
     if (!errorContext && !hasError) return null;
@@ -34,6 +35,20 @@ export function formatQuotaSystemMessage(signal) {
   const reset = signal?.resetAt ? `预计恢复时间：${signal.resetAt}。` : "恢复时间暂未提供。";
   const original = signal?.rawExcerpt ? `原始提示：${signal.rawExcerpt}` : "";
   return `${subject} 额度不足或请求受限。${reset}请更换模型或等待恢复后重试。${original}`;
+}
+
+export function formatUnverifiedResultMessage(engine) {
+  return `${engine || "引擎"} 未返回可确认的结果，无法确认任务是否完成。请先检查执行记录，再决定是否重试。`;
+}
+
+export function isStderrErrorDiagnostic(line) {
+  const text = String(line || "").trim();
+  if (!text) return false;
+  try {
+    const obj = JSON.parse(text);
+    return Boolean(obj && typeof obj === "object" && !/^(?:tool|tool_result|tool_call|tool_output)$/i.test(String(obj.type || "")) && (obj.type === "error" || obj.is_error === true || obj.error != null || obj.status === 429 || obj.statusCode === 429));
+  } catch {}
+  return /^(?:\[(?:error|fatal)\]\s*|(?:error|fatal)(?:\s*[:\-]|\s+)|http\s+429\b|429\b|not logged in\b|login_required\b|auth_unavailable\b)/i.test(text);
 }
 
 export function exhaustedQuotaForModel(quota, engine, model, now = Date.now()) {

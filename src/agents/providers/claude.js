@@ -9,7 +9,7 @@ import {
 } from "../availability.js";
 import { pushViaCua, stopViaCua } from "../cua-push.js";
 import { normalizeEffortToken, resolveEngineDispatchDefaults } from "../model-catalog.js";
-import { detectQuotaSignal, formatQuotaSystemMessage } from "../quota-signal.js";
+import { detectQuotaSignal, formatQuotaSystemMessage, isStderrErrorDiagnostic } from "../quota-signal.js";
 import { resolveClaudePermissionMode } from "../permission-modes.js";
 import { ensureClaudeProjectRegistered } from "../projects.js";
 import { findClaudeSessionCwd } from "../../ui/sessions/claude.js";
@@ -77,7 +77,7 @@ export function parseClaudeLine(line, state) {
         if (obj.is_error === true) {
           checkClaudeErrorText(obj.result || obj.error || obj.message || "", state);
         }
-      } else if (obj.type === "error" || obj.error) {
+      } else if ((obj.type === "error" || obj.error) && !/^(?:tool|tool_result|tool_call|tool_output)$/i.test(String(obj.type || ""))) {
         const errMsg =
           typeof obj.error === "string"
             ? obj.error
@@ -89,7 +89,7 @@ export function parseClaudeLine(line, state) {
       // Non-JSON line.
     }
   }
-  checkClaudeErrorText(trimmed, state);
+  if (isStderrErrorDiagnostic(trimmed)) checkClaudeErrorText(trimmed, state);
 }
 
 export function createClaudeAdapter({

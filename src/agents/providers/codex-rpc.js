@@ -7,7 +7,7 @@ import { normalizeEffortToken, resolveEngineDispatchDefaults } from "../model-ca
 import { stripExtendedPathPrefix } from "../project-grouping.js";
 import { ensureCodexProjectRegistered } from "../projects.js";
 import { sanitizeSensitiveText } from "../store.js";
-import { detectQuotaSignal, formatQuotaSystemMessage } from "../quota-signal.js";
+import { detectQuotaSignal, formatQuotaSystemMessage, formatUnverifiedResultMessage } from "../quota-signal.js";
 import { createTaskDiskLogger } from "../task-log.js";
 import { createJsonlRpcProcess } from "./jsonl-rpc.js";
 
@@ -346,7 +346,7 @@ export function createCodexAppServerPool({
     const quota = patch.quota || (patch.error ? detectQuotaSignal(patch.error, { engine: "codex", model: run.store?.getTask?.(run.taskId)?.model, errorContext: true }) : null);
     const empty = (patch.status || "completed") === "completed" && !cleanSummary;
     const status = empty ? "failed" : patch.status || "completed";
-    const systemMessage = quota ? formatQuotaSystemMessage(quota) : empty ? "Codex 当前模型未返回内容，任务未完成，请重试或检查引擎状态。" : "";
+    const systemMessage = quota ? formatQuotaSystemMessage(quota) : empty ? formatUnverifiedResultMessage("Codex") : "";
     if (systemMessage) run.store?.appendTaskOutput?.(run.taskId, `\n[system] ${systemMessage}\n`);
     if (run.store && run.taskId) {
       run.store.updateTask(run.taskId, {

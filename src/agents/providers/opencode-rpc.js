@@ -4,7 +4,7 @@ import os from "node:os";
 import { childEnvironment } from "../../core/config.js";
 import { killProcessTree, resolveCliInvocation } from "../process-utils.js";
 import { sanitizeSensitiveText } from "../store.js";
-import { detectQuotaSignal, formatQuotaSystemMessage } from "../quota-signal.js";
+import { detectQuotaSignal, formatQuotaSystemMessage, formatUnverifiedResultMessage } from "../quota-signal.js";
 import { createTaskDiskLogger } from "../task-log.js";
 
 const SERVER_START_TIMEOUT_MS = 12_000;
@@ -93,7 +93,7 @@ export function createOpenCodeRpcRuntime({
     const quota = patch.quota || (patch.error ? detectQuotaSignal(patch.error, { engine: "opencode", model: run.store?.getTask?.(run.taskId)?.model, errorContext: true }) : null);
     const empty = (patch.status || "completed") === "completed" && !summary;
     const status = empty ? "failed" : patch.status || "completed";
-    const systemMessage = quota ? formatQuotaSystemMessage(quota) : empty ? "OpenCode 当前模型未返回内容，任务未完成，请重试或检查引擎状态。" : "";
+    const systemMessage = quota ? formatQuotaSystemMessage(quota) : empty ? formatUnverifiedResultMessage("OpenCode") : "";
     if (systemMessage) run.store?.appendTaskOutput?.(run.taskId, `\n[system] ${systemMessage}\n`);
     if (run.store && run.taskId) {
       run.store.updateTask(run.taskId, {

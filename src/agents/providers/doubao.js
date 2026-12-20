@@ -152,7 +152,7 @@ export function parseDoubaoLine(line, state, stream = "stdout") {
         return;
       }
 
-      if (obj.type === "error" || obj.error) {
+      if ((obj.type === "error" || obj.error) && !/^(?:tool|tool_result|tool_call|tool_output)$/i.test(String(obj.type || ""))) {
         const errMsg =
           typeof obj.error === "string"
             ? obj.error

@@ -17,7 +17,7 @@ import path from "node:path";
 import { childEnvironment } from "../../core/config.js";
 import { killProcessTree, resolveCliInvocation } from "../process-utils.js";
 import { sanitizeSensitiveText } from "../store.js";
-import { detectQuotaSignal, formatQuotaSystemMessage } from "../quota-signal.js";
+import { detectQuotaSignal, formatQuotaSystemMessage, formatUnverifiedResultMessage } from "../quota-signal.js";
 import { createTaskDiskLogger } from "../task-log.js";
 import { PLATFORM } from "./bin-resolve.js";
 
@@ -1685,7 +1685,7 @@ export function runZCodeAppServerTurn({
       });
     } else {
       const quota = detectQuotaSignal(cleanError, { engine: "zcode", model: desktopModel, errorContext: true });
-      const msg = quota ? formatQuotaSystemMessage(quota) : cleanError ? formatZCodeUserFacingError(cleanError) : "ZCode 当前模型未返回内容，任务未完成，请重试或检查引擎状态。";
+      const msg = quota ? formatQuotaSystemMessage(quota) : cleanError ? formatZCodeUserFacingError(cleanError) : formatUnverifiedResultMessage("ZCode");
       if (quota || !cleanError) store.appendTaskOutput(taskId, `\n[system] ${msg}\n`);
       diskLogger?.logEvent("failed", msg);
       store.updateTask(taskId, {

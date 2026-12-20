@@ -8,7 +8,7 @@ import {
   inspectZCodeCliAuth,
 } from "../availability.js";
 import { pushViaCua, stopViaCua } from "../cua-push.js";
-import { detectQuotaSignal, formatQuotaSystemMessage } from "../quota-signal.js";
+import { detectQuotaSignal, formatQuotaSystemMessage, isStderrErrorDiagnostic } from "../quota-signal.js";
 import {
   normalizeEffortToken,
   resolveEngineDefaultEffortOverride,
@@ -61,11 +61,12 @@ export {
 export function parseZCodeLine(line, state, stream = "stdout") {
   const raw = String(line || "").trim();
   if (!raw) return;
-  let textForCheck = raw;
+  let textForCheck = stream === "stderr" && isStderrErrorDiagnostic(raw) ? raw : "";
   try {
     const obj = JSON.parse(raw);
     const sid = obj.sessionId || obj.session_id || obj.session?.id || obj.payload?.sessionId;
     if (typeof sid === "string" && sid.trim()) state.sessionId = sid.trim();
+    if (/^(?:tool|tool_result|tool_call|tool_output)$/i.test(String(obj.type || ""))) return;
     if (typeof obj.result === "string" && obj.result) state.finalMessage = obj.result;
     else if (typeof obj.response === "string" && obj.response) state.finalMessage = obj.response;
     else if (typeof obj.payload?.response === "string" && obj.payload.response) state.finalMessage = obj.payload.response;
@@ -91,7 +92,7 @@ export function parseZCodeLine(line, state, stream = "stdout") {
         : obj.type === "error" && typeof obj.message === "string"
         ? obj.message
         : "";
-    if (errText) textForCheck = `${textForCheck} ${errText}`;
+    if (errText && !/^(?:tool|tool_result|tool_call|tool_output)$/i.test(String(obj.type || ""))) textForCheck = errText;
   } catch {
     if (stream === "stdout") {
       state.finalMessage = state.finalMessage ? `${state.finalMessage}\n${raw}` : raw;

@@ -5,7 +5,7 @@ import { childEnvironment } from "../../core/config.js";
 import { isBrowserAppWindow, listAllDesktopWindows, matchDesktopWindow } from "../cua-push.js";
 import { isPidAlive, killProcessTree, resolveCliInvocation } from "../process-utils.js";
 import { sanitizeSensitiveText } from "../store.js";
-import { detectQuotaSignal, formatQuotaSystemMessage } from "../quota-signal.js";
+import { detectQuotaSignal, formatQuotaSystemMessage, formatUnverifiedResultMessage, isStderrErrorDiagnostic } from "../quota-signal.js";
 import { appendTaskLogEvent, createTaskDiskLogger } from "../task-log.js";
 import { PLATFORM } from "./bin-resolve.js";
 
@@ -204,6 +204,7 @@ export function spawnAsyncCli({
     const lines = stderrBuf.split(/\r?\n/);
     stderrBuf = lines.pop() ?? "";
     for (const line of lines) {
+      if (!isStderrErrorDiagnostic(line)) continue;
       checkQuota(line, true);
       if (checkAbort()) return;
       if (parseStderr && parseLine) parseLine(line, state, "stderr");
@@ -242,7 +243,7 @@ export function spawnAsyncCli({
       checkQuota(stdoutBuf.trim(), false);
       if (parseLine && !state.abortError) parseLine(stdoutBuf.trim(), state, "stdout");
     }
-    if (!aborted && stderrBuf.trim()) {
+    if (!aborted && stderrBuf.trim() && isStderrErrorDiagnostic(stderrBuf)) {
       checkQuota(stderrBuf.trim(), true);
       if (parseStderr && parseLine && !state.abortError) parseLine(stderrBuf.trim(), state, "stderr");
     }
@@ -259,7 +260,7 @@ export function spawnAsyncCli({
       flushLiveFinalMessage({ trimEnd: true });
       const message = sanitizeSensitiveText(state.finalMessage || "").trim();
       if (!message) {
-        const msg = `${latest.engine || "引擎"} 未返回内容，任务未完成，请重试或检查引擎状态。`;
+        const msg = formatUnverifiedResultMessage(latest.engine);
         store.appendTaskOutput(taskId, `\n[system] ${msg}\n`);
         store.updateTask(taskId, { status: "failed", statusMessage: msg, pid: null, error: { code: -32000, message: msg } });
         if (onDone) onDone(code);

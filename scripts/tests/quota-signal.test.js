@@ -10,9 +10,18 @@ import { AgentStore } from "../../src/agents/store.js";
 import { spawnAsyncCli } from "../../src/agents/providers/cli-runner.js";
 import { createAgentHub } from "../../src/agents/hub.js";
 import { errorResult } from "../../src/core/protocol.js";
+import { resolveAcpFinalResult } from "../../src/agents/acp-runner.js";
+import { parseZCodeLine } from "../../src/agents/providers/zcode.js";
 
 test("quota errors are structured and ordinary assistant text is not treated as an error", () => {
   assert.equal(detectQuotaSignal("The documentation describes HTTP 429", { engine: "codex" }), null);
+  assert.equal(detectQuotaSignal({ type: "tool_result", error: { message: "HTTP 429" } }, { engine: "codex" }), null);
+  const zcode = { finalMessage: "", abortError: "" };
+  parseZCodeLine(JSON.stringify({ type: "message", text: "HTTP 429 can indicate rate limiting" }), zcode);
+  assert.equal(zcode.abortError, "");
+  parseZCodeLine(JSON.stringify({ type: "tool_result", text: "HTTP 429 from a tool" }), zcode);
+  assert.equal(zcode.abortError, "");
+  assert.equal(zcode.finalMessage, "HTTP 429 can indicate rate limiting");
   const signal = detectQuotaSignal({ type: "error", error: { message: "429 rate limit exceeded", model: "model-a", reset_at: "2026-12-22T01:00:00Z" } }, { engine: "codex" });
   assert.equal(signal.engine, "codex");
   assert.equal(signal.model, "model-a");
@@ -66,8 +75,28 @@ test("CLI zero exit with no assistant output fails and emits a system message", 
     const child = spawnAsyncCli({ bin: process.execPath, args: ["-e", ""], taskId: task.taskId, store, homeDir: home });
     await once(child, "close");
     assert.equal(store.getTask(task.taskId).status, "failed");
-    assert.match(store.readTaskOutput(task.taskId).text, /\[system\].*未返回内容/);
+    assert.match(store.readTaskOutput(task.taskId).text, /\[system\].*无法确认任务是否完成.*先检查执行记录/);
   } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("informational stderr and quoted tool output do not terminate a successful CLI task", async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "localmcp-quota-test-"));
+  try {
+    const store = new AgentStore(home, { homeDir: home });
+    const task = store.createTask({ engine: "gemini" });
+    const script = "console.error('INFO: The HTTP 429 rate limit is documented'); console.error('[tool] Error: 429 rate limit'); console.log(JSON.stringify({type:'tool_result',error:{message:'HTTP 429'}})); console.log(JSON.stringify({response:'done'}));";
+    const child = spawnAsyncCli({ bin: process.execPath, args: ["-e", script], taskId: task.taskId, store, homeDir: home, parseLine: (line, state) => { try { const obj = JSON.parse(line); if (obj.response) state.finalMessage = obj.response; } catch {} } });
+    await once(child, "close");
+    assert.equal(store.getTask(task.taskId).status, "completed");
+    assert.equal(store.getTask(task.taskId).result.summary, "done");
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("ACP final result includes the first assistant chunk and accepts explicit structured results", () => {
+  const items = [{ kind: "assistant", text: "old" }, { kind: "user", text: "prompt" }, { kind: "assistant", text: "first" }, { kind: "assistant", text: "second" }];
+  assert.equal(resolveAcpFinalResult({}, items, 1), "first\nsecond");
+  assert.equal(resolveAcpFinalResult({ structuredContent: { artifact: "report.csv" } }, items.slice(0, 2), 1), '{"artifact":"report.csv"}');
+  assert.equal(resolveAcpFinalResult({}, [{ kind: "user", text: "prompt" }, { kind: "tool", output: "side effect" }], 0), "");
 });
 
 test("CLI quota error stops the task and preserves the original error", async () => {

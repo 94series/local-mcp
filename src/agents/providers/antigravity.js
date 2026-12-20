@@ -26,7 +26,7 @@ import {
   toStandardFileUri,
 } from "../projects.js";
 import { sanitizeSensitiveText } from "../store.js";
-import { detectQuotaSignal, formatQuotaSystemMessage } from "../quota-signal.js";
+import { detectQuotaSignal, formatQuotaSystemMessage, formatUnverifiedResultMessage } from "../quota-signal.js";
 import {
   ANTIGRAVITY_PERMISSION_PRESETS,
   buildAntigravityInteractionPayload,
@@ -1102,7 +1102,7 @@ export function createAntigravityAdapter({
       const newTurnObserved = tail.lineCount > Number(task.baselineLineCount || 0) ||
         (!task.baselineLineCount && tail.mtimeMs > Number(task.baselineMtimeMs || 0));
       if (newTurnObserved && (inferred.status === "failed" || (rpcConfirmedIdle && lastEntry?.type === "USER_INPUT" && nowMs - dispatchedAt >= 15_000))) {
-        const message = "Antigravity 当前模型未返回内容，任务未完成。请检查额度、更换模型或稍后重试。";
+        const message = formatUnverifiedResultMessage("Antigravity");
         return { status: "failed", statusMessage: message, error: { code: -32000, message } };
       }
 
