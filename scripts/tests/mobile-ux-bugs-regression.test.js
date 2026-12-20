@@ -1973,6 +1973,7 @@ with sync_playwright() as p:
     page.wait_for_selector('[data-room-id="room_ui_test"]', timeout=10000)
     page.locator('[data-room-id="room_ui_test"]').first.click()
     page.wait_for_selector('#room-composer-input', timeout=10000)
+    page.wait_for_selector('#timeline-region .room-system-pill', timeout=10000)
 
     room_audit = page.evaluate("""() => ({
         hasKillBtn: Boolean(document.querySelector('#detail-header-region .room-kill-btn')),

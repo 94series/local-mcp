@@ -83,7 +83,7 @@ function sha256Node(buf) {
   return createHash("sha256").update(buf).digest("hex");
 }
 
-function createHarness({ nowFn = () => Date.now(), secret = "file-share-test-secret-2026" } = {}) {
+function createHarness({ nowFn = () => Date.now(), secret = "file-share-test-secret-2026", delayFileShareList = false } = {}) {
   const tmpRoot = mkdtempSync(path.join(os.tmpdir(), "lmcp-file-share-"));
   const homeDir = path.join(tmpRoot, "home");
   const rootDir = path.join(tmpRoot, "allowed");
@@ -130,6 +130,9 @@ function createHarness({ nowFn = () => Date.now(), secret = "file-share-test-sec
 
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url || "/", "http://127.0.0.1");
+    if (delayFileShareList && req.method === "GET" && url.pathname === "/api/ui/file-shares") {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+    }
     const handled = await router.handle(req, res, url);
     if (!handled && !res.headersSent) {
       res.writeHead(404, { "content-type": "application/json" });
@@ -672,7 +675,7 @@ test("Playwright 7-viewport UI gate: Settings -> Temporary Files subpage (no new
     return;
   }
 
-  const h = createHarness();
+  const h = createHarness({ delayFileShareList: true });
   const pyScriptPath = path.join(h.tmpRoot, "verify-temp-files-ui.py");
   try {
     const { origin } = await h.start();
@@ -736,6 +739,13 @@ with sync_playwright() as p:
 
     # Create temporary file share from UI
     page.fill('#temp-file-path-input', demo_file)
+    page.check('#temp-file-onetime-chk')
+    assert page.locator('[data-action="temp-file-create"]').is_disabled(), "Creation must wait for the initial list"
+    page.wait_for_timeout(1800)
+    assert page.locator('#temp-file-path-input').input_value() == demo_file, "Loading the file list must preserve the entered path"
+    assert page.locator('#temp-file-onetime-chk').is_checked(), "Loading the file list must preserve the one-time option"
+    assert page.locator('[data-action="temp-file-create"]').is_enabled(), "Creation must resume when the list is loaded"
+    page.uncheck('#temp-file-onetime-chk')
     page.click('[data-action="temp-file-create"]')
     page.wait_for_selector('.temp-file-card', timeout=8000)
 

@@ -1449,7 +1449,7 @@ export function renderMobileMeTabMarkup({
                         <input type="checkbox" id="temp-file-onetime-chk" ${draftOneTime ? "checked" : ""} />
                         <span>${esc(c.tempFilesOneTimeLabel || "One-time")}</span>
                       </label>
-                      <button type="button" class="btn btn-gold temp-file-create-btn" data-action="temp-file-create" ${creating ? "disabled" : ""}>
+                      <button type="button" class="btn btn-gold temp-file-create-btn" data-action="temp-file-create" ${creating || loading ? "disabled" : ""}>
                         ${icons.share || icons.link || ""}
                         <span>${esc(creating ? c.tempFilesCreatingBtn || "Creating..." : c.tempFilesCreateBtn || "Share Link")}</span>
                       </button>

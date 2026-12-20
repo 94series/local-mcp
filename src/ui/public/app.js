@@ -26421,7 +26421,7 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "temp-file-create") {
-    if (state.tempFiles.creating) return;
+    if (state.tempFiles.loading || state.tempFiles.creating) return;
     const pathEl = document.getElementById("temp-file-path-input");
     const oneTimeEl = document.getElementById("temp-file-onetime-chk");
     const filePath = String(pathEl ? pathEl.value : state.tempFiles.draftPath || "").trim();
@@ -30650,6 +30650,10 @@ document.addEventListener("click", async (e) => {
 });
 
 document.addEventListener("change", async (e) => {
+  if (e.target.id === "temp-file-onetime-chk") {
+    state.tempFiles.draftOneTime = Boolean(e.target.checked);
+    return;
+  }
   if (e.target.id === "ext-contact-engine" && state.externalContactEditDraft) {
     state.externalContactEditDraft.defaultEngine = e.target.value;
     return;
@@ -30858,6 +30862,10 @@ document.addEventListener("change", async (e) => {
 
 let contactPreviewTimer;
 document.addEventListener("input", async (e) => {
+  if (e.target.id === "temp-file-path-input") {
+    state.tempFiles.draftPath = e.target.value;
+    return;
+  }
   if (state.externalContactEditDraft && ["ext-contact-alias", "ext-contact-owner", "ext-contact-note"].includes(e.target.id)) {
     const key = e.target.id === "ext-contact-alias" ? "alias" : e.target.id === "ext-contact-owner" ? "ownerLabel" : "note";
     state.externalContactEditDraft[key] = e.target.value;
