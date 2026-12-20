@@ -4643,7 +4643,6 @@ async function doOpenDir(){
         activePolicy === "disabled" ||
         !this.runtime.isBundled ||
         this.runtime.mode === "dev" ||
-        this.runtime.hasLocalCodeChanges() ||
         this.runtime.isDownloadActive()
       ) {
         return;
