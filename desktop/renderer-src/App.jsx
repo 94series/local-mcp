@@ -74,6 +74,8 @@ import {
   ensureEngineIconSprite,
   getEngineIconSpec,
 } from "../../src/ui/public/engine-icons.js";
+import { parseCallerSource } from "../../src/ui/public/caller-source.js";
+import { CallerSourceBadge, CallerSourceIcon } from "./components/CallerSourceBadge.jsx";
 import { DeviceIconPicker } from "./components/DeviceIconPicker.jsx";
 import { QuotaRing } from "./components/QuotaRing.jsx";
 import { StageOpticalBackdrop } from "./components/StageOpticalBackdrop.jsx";
@@ -561,6 +563,8 @@ function formatAuditEntry(rec, idx = 0, logsCopy, uiCopyOrLocale) {
         const toolMeta = localizeToolMeta(obj.tool, uiCopyOrLocale);
         const label = toolMeta.name || "";
         const head = label && label !== obj.tool ? `${label} [${obj.tool}]` : `[${obj.tool}]`;
+        const callerRaw = obj.caller ? String(obj.caller).trim() : "";
+        const callerInfo = parseCallerSource(callerRaw, logsCopy);
         return {
           ...rec,
           id: rec.id || `${obj.time || idx}-${idx}`,
@@ -574,6 +578,8 @@ function formatAuditEntry(rec, idx = 0, logsCopy, uiCopyOrLocale) {
             description: toolMeta.description || "",
             durationText,
             authText,
+            callerRaw,
+            callerInfo,
           },
         };
       }
@@ -3804,7 +3810,13 @@ export default function App() {
           ringEl.classList.add("is-firing");
         }
       }
-      setRecentSignal({ tool: toolName, kind, color: signalColor, id: Date.now() });
+      setRecentSignal({
+        tool: toolName,
+        kind,
+        color: signalColor,
+        caller: entry?.caller ? String(entry.caller).trim() : "",
+        id: Date.now(),
+      });
       if (recentSignalTimerRef.current) clearTimeout(recentSignalTimerRef.current);
       recentSignalTimerRef.current = setTimeout(() => {
         setRecentSignal(null);
@@ -4002,6 +4014,8 @@ export default function App() {
         String(r.tool || "").toLowerCase().includes(kw) ||
         String(r.auditMeta?.label || "").toLowerCase().includes(kw) ||
         String(r.auditMeta?.description || "").toLowerCase().includes(kw) ||
+        String(r.auditMeta?.callerRaw || "").toLowerCase().includes(kw) ||
+        String(r.auditMeta?.callerInfo?.label || "").toLowerCase().includes(kw) ||
         String(r.level || "").toLowerCase().includes(kw)
     );
   }, [localizedLogRecords, logKeyword, logSource, agentsOnly]);
@@ -5410,9 +5424,11 @@ export default function App() {
                     <div className="mt-3 flex h-7 items-center justify-center">
                       {recentSignal && (() => {
                         const sigMeta = localizeToolMeta(recentSignal.tool, UI_COPY);
-                        const sigTip = sigMeta.description
+                        const sigCaller = parseCallerSource(recentSignal.caller, dCopy.logs);
+                        const sigBase = sigMeta.description
                           ? `${sigMeta.name} (${recentSignal.tool}) — ${sigMeta.description}`
                           : recentSignal.tool;
+                        const sigTip = sigCaller.raw ? `${sigCaller.raw} · ${sigBase}` : sigBase;
                         return (
                           <button
                             key={recentSignal.id}
@@ -5435,6 +5451,7 @@ export default function App() {
                                   : "bg-[#109488] dark:bg-[#5eead4]"
                               }`}
                             />
+                            <CallerSourceIcon source={sigCaller} size={13} />
                             <span className="max-w-[180px] truncate font-medium">
                               {sigMeta.name || recentSignal.tool}
                             </span>
@@ -7096,7 +7113,7 @@ export default function App() {
                           r.auditMeta ? (
                             <div
                               key={r.id}
-                              className="grid grid-cols-[64px_38px_104px_156px_64px_minmax(0,1fr)] items-baseline gap-x-2.5 py-0.5 hover:bg-muted/35"
+                              className="grid grid-cols-[64px_38px_108px_104px_156px_64px_minmax(0,1fr)] items-center gap-x-2.5 py-0.5 hover:bg-muted/35"
                               title={
                                 r.auditMeta.description
                                   ? `${r.auditMeta.label} (${r.auditMeta.tool}) — ${r.auditMeta.description}`
@@ -7115,6 +7132,12 @@ export default function App() {
                               >
                                 {r.level === "error" ? dCopy.logs.levelError : dCopy.logs.levelInfo}
                               </span>
+                              <CallerSourceBadge
+                                source={r.auditMeta.callerInfo}
+                                logsCopy={dCopy.logs}
+                                size={13}
+                                className="max-w-full"
+                              />
                               <span
                                 className="truncate font-sans text-foreground"
                                 title={
