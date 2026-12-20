@@ -61,6 +61,13 @@ try {
   config.state.allowAgents = false;
   assert.equal((await post("owner", revoked)).status, 400);
   assert.equal(hub.store.getTask(revoked.taskId).status, "input_required");
+  config.state.allowAgents = true;
+  const auditFailure = createPending();
+  audit.record = async () => { throw new Error("audit unavailable"); };
+  const reported = await post("owner", auditFailure);
+  assert.equal(reported.status, 200);
+  assert.equal((await reported.json()).auditWarning, true);
+  assert.equal(hub.store.getTask(auditFailure.taskId).status, "completed");
 } finally {
   await new Promise((resolve) => server.close(resolve));
   router.close();

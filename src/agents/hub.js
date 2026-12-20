@@ -3835,9 +3835,15 @@ export class AgentHub {
           delivery: "inbox",
         });
       }
-      await this.audit({ tool: "agent_result", action, taskId: task.taskId, status: task.status });
+      let auditWarning = false;
+      try {
+        await this.audit({ tool: "agent_result", action, taskId: task.taskId, status: task.status });
+      } catch (err) {
+        if (!requireResultVerification) throw err;
+        auditWarning = true;
+      }
       return this._withPiggyback(
-        this._withLogSummary({ ok: true, action, task: this._formatTaskView(task) }, task),
+        this._withLogSummary({ ok: true, action, task: this._formatTaskView(task), ...(auditWarning ? { auditWarning: true } : {}) }, task),
         resolvedFromAgent
       );
     }

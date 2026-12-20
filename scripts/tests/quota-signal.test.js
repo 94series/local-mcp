@@ -173,6 +173,26 @@ test("verification report rejects a task whose input request changed", async () 
   }
 });
 
+test("verification report remains completed if its audit write fails", async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "localmcp-quota-test-"));
+  const hub = createAgentHub({ baseDir: home, defaultCwd: home, providers: new Map(), quotaService: null });
+  try {
+    const task = hub.store.createTask({ engine: "gemini", sessionId: "session-a" });
+    const pending = markTaskResultUnverified(hub.store, task);
+    hub.audit = async () => { throw new Error("audit unavailable"); };
+    const result = await hub.getOrUpdateResult(
+      { task_id: task.taskId, action: "complete", result_text: "verified" },
+      { requireResultVerification: { engine: "gemini", sessionId: "session-a", requestId: pending.inputRequests.result_verification.requestId } }
+    );
+    assert.equal(result.task.status, "completed");
+    assert.equal(result.auditWarning, true);
+    assert.equal(hub.store.getTask(task.taskId).result.summary, "verified");
+  } finally {
+    hub.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("Antigravity completion cannot use the user message as a response", () => {
   const entries = [{ type: "USER_INPUT", source: "USER_EXPLICIT", content: "hi" }, { type: "TASK_COMPLETE", content: "" }];
   const state = inferAntigravityState(entries, Date.now());

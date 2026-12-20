@@ -30089,7 +30089,10 @@ document.addEventListener("click", async (e) => {
         timeoutMs: HTTP_WRITE_TIMEOUT_MS,
         body: JSON.stringify({ id: sid, taskId: pq.taskId, requestId: pq.requestId, resultText: customText }),
       }).catch((err) => ({ ok: false, data: { error: err?.message } }));
-      if (res.ok) await loadCockpitData();
+      if (res.ok) {
+        if (res.data?.auditWarning) pushToast(UI_COPY.session.verifyResultAuditFailed, true);
+        await loadCockpitData();
+      }
       else pushToast(res.data?.error || UI_COPY.session.verifyResultFailed, true);
       render();
       return;
