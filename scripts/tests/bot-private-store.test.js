@@ -46,7 +46,7 @@ test("private external binding seals canaries and persists only authenticated ev
   let store;
   t.after(() => { try { store?.close(); } finally { removeOnlyOwnedSandbox(directory, directory); } });
   try { store = openPrivateBotAuthorityTestSandbox(namespace); } catch (error) {
-    if (process.platform === "linux" && error.code === "BOT_PRIVATE_AUTHORITY_UNAVAILABLE") { t.skip("Linux private authority refused an unverifiable filesystem or ACL"); return; }
+    if (process.platform === "linux" && process.env.LOCALMCP_REQUIRE_PRIVATE_AUTHORITY !== "1" && error.code === "BOT_PRIVATE_AUTHORITY_UNAVAILABLE") { t.skip("Linux private authority refused an unverifiable filesystem or ACL"); return; }
     throw error;
   }
   const authority = createExternalBotAuthority(store);
@@ -83,7 +83,7 @@ test("isolated HTTP callbacks use real private authority without storing credent
     try { store?.close(); } finally { removeOnlyOwnedSandbox(directory, directory); }
   });
   try { store = openPrivateBotAuthorityTestSandbox(namespace); } catch (error) {
-    if (process.platform === "linux" && error.code === "BOT_PRIVATE_AUTHORITY_UNAVAILABLE") { t.skip("Linux private authority refused an unverifiable filesystem or ACL"); return; }
+    if (process.platform === "linux" && process.env.LOCALMCP_REQUIRE_PRIVATE_AUTHORITY !== "1" && error.code === "BOT_PRIVATE_AUTHORITY_UNAVAILABLE") { t.skip("Linux private authority refused an unverifiable filesystem or ACL"); return; }
     throw error;
   }
   const authority = createExternalBotAuthority(store);
@@ -133,7 +133,7 @@ test("private authority encrypts secrets, isolates credentials, and detects perm
     try { authority?.close(); } finally { removeOnlyOwnedSandbox(directory, directory); }
   });
   try { authority = openPrivateBotAuthorityTestSandbox(namespace); } catch (error) {
-    if (process.platform === "linux" && error.code === "BOT_PRIVATE_AUTHORITY_UNAVAILABLE") {
+    if (process.platform === "linux" && process.env.LOCALMCP_REQUIRE_PRIVATE_AUTHORITY !== "1" && error.code === "BOT_PRIVATE_AUTHORITY_UNAVAILABLE") {
       t.skip("Linux private authority refused an unverifiable filesystem, ACL, or missing getfacl");
       return;
     }

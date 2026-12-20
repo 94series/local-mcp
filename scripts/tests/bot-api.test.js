@@ -54,7 +54,7 @@ test("external bot creation, wake, signal, claim and reply close through real lo
     config.state.publicMcpUrl = "https://localmcp.example/mcp";
     const auth = createAuthService({ config });
     const audit = createAuditLogger({ auditDir: config.state.auditDir });
-    router = createUiRouter({ config, auth, audit, agentHub: {}, homeDir: root, botDataDir: path.join(root, "bots-data"), enableRoomScheduleTimer: false,
+    router = createUiRouter({ config, auth, audit, agentHub: {}, homeDir: root, dbPath: ":memory:", botDataDir: path.join(root, "bots-data"), enableRoomScheduleTimer: false,
       getExternalAuthority: async () => authority,
       externalBotPost: async ({ bearer, payload }) => fetch(receiverUrl, { method: "POST", headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json" }, body: JSON.stringify(payload) }),
       externalBotSendMail: async ({ to, subject, text }) => fetch(receiverUrl, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ to, subject, text }) }) });

@@ -50,19 +50,16 @@ test("isolated production server authenticates an external bot over MCP", { time
     if (available) { port = candidate; await new Promise((resolve) => probe.close(resolve)); }
   }
   assert.ok(port, "No isolated test port is available");
-  const env = { ...process.env, LOCALMCP_TEST_BOT_NAMESPACE: namespace, LOCALMCP_RUNTIME_DIR: temporary, LOCAL_MCP_DATA_DIR: temporary,
+  const env = {};
+  for (const key of ["SystemRoot", "SYSTEMROOT", "WINDIR", "ComSpec", "PATHEXT"]) if (process.env[key]) env[key] = process.env[key];
+  const systemRoot = env.SystemRoot || env.SYSTEMROOT || "C:\\Windows";
+  Object.assign(env, { PATH: process.platform === "win32" ? path.join(systemRoot, "System32") : "/usr/bin:/bin",
+    HOME: temporary, USERPROFILE: temporary, APPDATA: temporary, LOCALAPPDATA: temporary, CODEX_HOME: temporary,
+    XDG_CONFIG_HOME: temporary, XDG_DATA_HOME: temporary, TEMP: temporary, TMP: temporary, TMPDIR: temporary,
+    LOCALMCP_TEST_TEMP_PARENT: os.tmpdir(), LOCALMCP_UI_DB_PATH: path.join(temporary, "ui-cache.sqlite"),
+    LOCALMCP_TEST_BOT_NAMESPACE: namespace, LOCALMCP_RUNTIME_DIR: temporary, LOCAL_MCP_DATA_DIR: temporary,
     LOCALMCP_INSTANCE_ID: `bot-e2e-${namespace}`, CONNECTION_MODE: "local", HOST: "127.0.0.1", PORT: String(port), MCP_PATH: "/mcp",
-    SECRET_KEY: "isolated-server-secret", PUBLIC_MCP_URL: "https://localmcp.example/mcp", LOCAL_CONTROL_ROOTS: temporary, ALLOW_AGENTS: "1", LOCAL_MCP_PEER_DISABLE_UDP_PUNCH: "1", LOCAL_MCP_PEER_DISABLE_DIRECT: "1", LOCAL_MCP_PEER_DISABLE_DISCOVERY: "1" };
-  delete env.LOCAL_MCP_BUNDLED_APP_DIR;
-  delete env.LOCAL_MCP_HOT_OVERRIDE_ACTIVE;
-  delete env.DOTENV_CONFIG_PATH;
-  delete env.MCP_GUIDE_FILE;
-  delete env.PRIMARY_SKILL_DIR;
-  delete env.NODE_OPTIONS;
-  for (const key of Object.keys(env)) if (key.startsWith("__MCP_UPD_")) delete env[key];
-  delete env.LOCALMCP_BOT_MAIL_URL;
-  delete env.LOCALMCP_BOT_MAIL_TOKEN;
-  delete env.LOCALMCP_BOT_MAIL_FROM;
+    SECRET_KEY: "isolated-server-secret", PUBLIC_MCP_URL: "https://localmcp.example/mcp", LOCAL_CONTROL_ROOTS: temporary, ALLOW_AGENTS: "1", LOCAL_MCP_PEER_DISABLE_UDP_PUNCH: "1", LOCAL_MCP_PEER_DISABLE_DIRECT: "1", LOCAL_MCP_PEER_DISABLE_DISCOVERY: "1" });
   let output = "";
   const launch = () => {
     const processHandle = spawn(process.execPath, ["--import", pathToFileURL(path.join(here, "fixtures", "external-bot-test-loader.mjs")).href, path.join(root, "src", "server.js")], { cwd: temporary, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });

@@ -1,4 +1,5 @@
 import { registerHooks } from "node:module";
+import "./external-bot-sandbox-bootstrap.mjs";
 
 const namespace = process.env.LOCALMCP_TEST_BOT_NAMESPACE;
 if (!/^[a-f0-9]{32}$/.test(String(namespace || ""))) throw new Error("A private test namespace is required");

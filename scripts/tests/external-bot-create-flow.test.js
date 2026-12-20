@@ -6,6 +6,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
 import { chromium } from "playwright";
 
 test("external Bot creation keeps one-time guide private and stops on uncertain delivery", { timeout: 120000 }, async (t) => {
@@ -22,11 +23,17 @@ test("external Bot creation keeps one-time guide private and stops on uncertain 
   }
   assert.ok(port, "isolated test port is available");
   const key = randomUUID();
-  const child = spawn(process.execPath, [path.resolve("src/server.js")], { cwd: dir, windowsHide: true, stdio: "ignore", env: {
-    ...process.env, HOME: dir, USERPROFILE: dir, APPDATA: dir, LOCALAPPDATA: dir, PORT: String(port), HOST: "127.0.0.1", SECRET_KEY: key,
-    CONNECTION_MODE: "tunnel", LOCALMCP_RUNTIME_DIR: dir, LOCAL_CONTROL_ROOTS: dir, LOCALMCP_INSTANCE_ID: `test-${randomUUID()}`, ALLOW_AGENTS: "0",
-    LOCAL_MCP_PEER_DISABLE_UDP_PUNCH: "1", LOCAL_MCP_PEER_DISABLE_DIRECT: "1", LOCAL_MCP_PEER_DISABLE_DISCOVERY: "1",
-  } });
+  const env = {};
+  for (const name of ["SystemRoot", "SYSTEMROOT", "WINDIR", "ComSpec", "PATHEXT"]) if (process.env[name]) env[name] = process.env[name];
+  const systemRoot = env.SystemRoot || env.SYSTEMROOT || "C:\\Windows";
+  Object.assign(env, { PATH: process.platform === "win32" ? path.join(systemRoot, "System32") : "/usr/bin:/bin",
+    HOME: dir, USERPROFILE: dir, APPDATA: dir, LOCALAPPDATA: dir, CODEX_HOME: dir, XDG_CONFIG_HOME: dir, XDG_DATA_HOME: dir,
+    TEMP: dir, TMP: dir, TMPDIR: dir, LOCALMCP_TEST_TEMP_PARENT: os.tmpdir(), LOCALMCP_UI_DB_PATH: path.join(dir, "ui-cache.sqlite"),
+    PORT: String(port), HOST: "127.0.0.1", SECRET_KEY: key, CONNECTION_MODE: "tunnel", LOCALMCP_RUNTIME_DIR: dir,
+    LOCAL_MCP_DATA_DIR: dir, LOCAL_CONTROL_ROOTS: dir, LOCALMCP_INSTANCE_ID: `test-${randomUUID()}`, ALLOW_AGENTS: "0",
+    LOCAL_MCP_PEER_DISABLE_UDP_PUNCH: "1", LOCAL_MCP_PEER_DISABLE_DIRECT: "1", LOCAL_MCP_PEER_DISABLE_DISCOVERY: "1" });
+  const bootstrap = pathToFileURL(path.resolve("scripts/tests/fixtures/external-bot-sandbox-bootstrap.mjs")).href;
+  const child = spawn(process.execPath, ["--import", bootstrap, path.resolve("src/server.js")], { cwd: dir, windowsHide: true, stdio: "ignore", env });
   let browser;
   t.after(async () => {
     await browser?.close();
