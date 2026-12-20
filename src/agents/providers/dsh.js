@@ -80,6 +80,19 @@ async function captureDshEventBaseline(server, sessionId, prompt, runFetch) {
   }
 }
 
+function persistDshBaseline(store, taskId, baseline, sessionId) {
+  if (!taskId) return;
+  try {
+    if (typeof store?.updateTask !== "function") throw new Error("Task store unavailable");
+    store.updateTask(taskId, { ...baseline, sessionId, transport: "dsh_http" });
+  } catch (cause) {
+    const error = new Error("Unable to persist DSH delivery state; message was not sent.");
+    error.issue = "delivery_persistence_failed";
+    error.cause = cause;
+    throw error;
+  }
+}
+
 export function extractDshNewReply(records, task) {
   if (!task?.dshBaselineKnown || !task?.dshExpectedUserHash || !task?.dshRequestId || !Array.isArray(task.dshBaselineHashes) || !Array.isArray(records)) return "";
   const baseline = new Set(task.dshBaselineHashes);
@@ -731,7 +744,7 @@ export function createDshAdapter({
             throw new Error("DSH HTTP RPC session/create returned an empty sessionId.");
           }
           const baseline = { ...(await captureDshEventBaseline(server, sessionId, prompt, runFetch)), dshRequestId: randomUUID() };
-          if (taskId && store?.updateTask) store.updateTask(taskId, { ...baseline, sessionId, transport: "dsh_http" });
+          persistDshBaseline(store, taskId, baseline, sessionId);
           promptAttempted = true;
           await callDshRpc(
             server,
@@ -760,12 +773,13 @@ export function createDshAdapter({
         } catch (err) {
           dshHttpError = err instanceof Error ? err : new Error(String(err || "DSH HTTP RPC failed."));
           if (taskId && store?.appendTaskOutput) {
-            store.appendTaskOutput(taskId, `[dsh_http] dispatch RPC failed: ${dshHttpError.message}\n`);
+            try { store.appendTaskOutput(taskId, `[dsh_http] dispatch RPC failed: ${dshHttpError.message}\n`); } catch {}
           }
-          if (!explicitCuaFallbackOnHttpError || (promptAttempted && !dshHttpError.dshNotAccepted)) {
+          if (!explicitCuaFallbackOnHttpError || dshHttpError.issue === "delivery_persistence_failed" || (promptAttempted && !dshHttpError.dshNotAccepted)) {
             const wrapped = new Error(`DSH HTTP RPC failed: ${dshHttpError.message}`);
             wrapped.code = "DSH_HTTP_RPC_FAILED";
             wrapped.cause = dshHttpError;
+            if (dshHttpError.issue === "delivery_persistence_failed") wrapped.issue = dshHttpError.issue;
             if (promptAttempted && !dshHttpError.dshNotAccepted) {
               wrapped.issue = "delivery_outcome_unknown";
               wrapped.nextStep = "Check the target session before retrying; the message may already be delivered.";
@@ -896,7 +910,7 @@ export function createDshAdapter({
             throw new Error("DSH HTTP RPC session/create returned an empty sessionId.");
           }
           const baseline = { ...(await captureDshEventBaseline(server, sessionId, message, runFetch)), dshRequestId: randomUUID() };
-          if (taskId && store?.updateTask) store.updateTask(taskId, { ...baseline, sessionId, transport: "dsh_http" });
+          persistDshBaseline(store, taskId, baseline, sessionId);
           const wantSteer = deliveryMode === "steer";
           let usedSteer = false;
           let steerStrategy = "";
@@ -982,12 +996,13 @@ export function createDshAdapter({
         } catch (err) {
           dshHttpError = err instanceof Error ? err : new Error(String(err || "DSH HTTP RPC failed."));
           if (taskId && store?.appendTaskOutput) {
-            store.appendTaskOutput(taskId, `[dsh_http] pushMessage RPC failed: ${dshHttpError.message}\n`);
+            try { store.appendTaskOutput(taskId, `[dsh_http] pushMessage RPC failed: ${dshHttpError.message}\n`); } catch {}
           }
-          if (!explicitCuaFallbackOnHttpError || (promptAttempted && !dshHttpError.dshNotAccepted)) {
+          if (!explicitCuaFallbackOnHttpError || dshHttpError.issue === "delivery_persistence_failed" || (promptAttempted && !dshHttpError.dshNotAccepted)) {
             const wrapped = new Error(`DSH HTTP RPC failed: ${dshHttpError.message}`);
             wrapped.code = "DSH_HTTP_RPC_FAILED";
             wrapped.cause = dshHttpError;
+            if (dshHttpError.issue === "delivery_persistence_failed") wrapped.issue = dshHttpError.issue;
             if (promptAttempted && !dshHttpError.dshNotAccepted) {
               wrapped.issue = "delivery_outcome_unknown";
               wrapped.nextStep = "Check the target session before retrying; the message may already be delivered.";

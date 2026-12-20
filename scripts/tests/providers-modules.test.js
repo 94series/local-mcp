@@ -2929,6 +2929,28 @@ test("DSH does not retry accepted prompts after a lost acknowledgement", async (
   const result = await dsh.pushMessage({ targetId: "same-session", message: "hello", deliveryMode: "steer", allowCuaFallback: true });
   assert.deepEqual(calls, ["steer", "queue"], "explicit writer-held rejection permits queue fallback");
   assert.equal(result.queued, true);
+  calls.length = 0;
+  scenario = "lost";
+  const brokenLog = { updateTask() {}, appendTaskOutput() { throw Object.assign(new Error("disk unavailable"), { code: "EIO" }); } };
+  await assert.rejects(() => dsh.pushMessage({ targetId: "same-session", message: "hello", deliveryMode: "steer", taskId: "task", store: brokenLog, allowCuaFallback: true }), (err) => err.issue === "delivery_outcome_unknown");
+  assert.deepEqual(calls, ["steer"], "log failure must not mask the unknown result or trigger a resend");
+  assert.equal(cuaCalls, 0);
+  calls.length = 0;
+  await assert.rejects(() => dsh.dispatch({ prompt: "hello", taskId: "task", store: brokenLog, allowCuaFallback: true }), (err) => err.issue === "delivery_outcome_unknown");
+  assert.deepEqual(calls, ["queue"]);
+  assert.equal(cuaCalls, 0);
+  calls.length = 0;
+  const brokenBaseline = { updateTask() { throw Object.assign(new Error("disk full"), { code: "EIO" }); }, appendTaskOutput() { throw new Error("disk full"); } };
+  await assert.rejects(() => dsh.pushMessage({ targetId: "same-session", message: "hello", taskId: "task", store: brokenBaseline, allowCuaFallback: true }), (err) => err.issue === "delivery_persistence_failed");
+  await assert.rejects(() => dsh.dispatch({ prompt: "hello", taskId: "task", store: brokenBaseline, allowCuaFallback: true }), (err) => err.issue === "delivery_persistence_failed");
+  assert.deepEqual(calls, [], "baseline write failure must stop all delivery attempts");
+  assert.equal(cuaCalls, 0);
+  scenario = "success";
+  let updates = 0;
+  const failAfterAck = { updateTask() { if (++updates > 1) throw Object.assign(new Error("disk full"), { code: "EIO" }); }, appendTaskOutput() { throw new Error("disk full"); } };
+  await assert.rejects(() => dsh.pushMessage({ targetId: "same-session", message: "hello", taskId: "task", store: failAfterAck, allowCuaFallback: true }), (err) => err.issue === "delivery_outcome_unknown");
+  assert.deepEqual(calls, ["queue"], "post-acceptance state failure must not resend");
+  assert.equal(cuaCalls, 0);
 });
 
 test("agent notification does not enqueue an unknown DSH delivery for later replay", async (t) => {
@@ -2956,6 +2978,11 @@ test("agent notification does not enqueue an unknown DSH delivery for later repl
   assert.equal(steers, 1);
   assert.equal(pushes, 1);
   assert.equal(hub.store.readInbox("worker", { includeRead: true }).totalCount, 0);
+  const updateTask = hub.store.updateTask.bind(hub.store);
+  hub.store.updateTask = (id, patch) => {
+    if (patch.status === "input_required") throw Object.assign(new Error("disk unavailable"), { code: "EIO" });
+    return updateTask(id, patch);
+  };
   await assert.rejects(() => hub.dispatchTask({ target: "worker", prompt: "steer task", delivery_mode: "steer" }), (err) => err.issue === "delivery_outcome_unknown");
   assert.equal(steers, 2);
   assert.equal(pushes, 1);

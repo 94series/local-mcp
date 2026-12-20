@@ -2440,12 +2440,16 @@ export class AgentHub {
       return pushRes;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err || "");
-      this.store.updateTask(task.taskId, {
-        pushing: false,
-        status: "failed",
-        statusMessage: msg || "Provider delivery failed",
-        pid: null,
-      });
+      try {
+        this.store.updateTask(task.taskId, {
+          pushing: false,
+          status: err?.issue === "delivery_outcome_unknown" ? "input_required" : "failed",
+          statusMessage: msg || "Provider delivery failed",
+          pid: null,
+        });
+      } catch (storeError) {
+        if (!["delivery_outcome_unknown", "delivery_persistence_failed"].includes(err?.issue)) throw storeError;
+      }
       if (err && typeof err === "object" && (err.issue || err.nextStep)) {
         throw err;
       }
@@ -2887,11 +2891,13 @@ export class AgentHub {
               store: this.store,
             })
             .catch((err) => {
-              if (err?.issue === "delivery_outcome_unknown") {
-                this.store.updateTask(steerTask.taskId, {
-                  status: "input_required",
-                  statusMessage: "Delivery outcome unknown; check the target session before retrying",
-                });
+              if (["delivery_outcome_unknown", "delivery_persistence_failed"].includes(err?.issue)) {
+                try {
+                  this.store.updateTask(steerTask.taskId, {
+                    status: err.issue === "delivery_outcome_unknown" ? "input_required" : "failed",
+                    statusMessage: err.issue === "delivery_outcome_unknown" ? "Delivery outcome unknown; check the target session before retrying" : "Delivery state could not be saved; message was not sent",
+                  });
+                } catch {}
                 throw err;
               }
               return { supported: false, reason: "steer_call_failed" };
@@ -3427,11 +3433,15 @@ export class AgentHub {
         }
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        task = this.store.updateTask(task.taskId, {
-          status: "failed",
-          statusMessage: message,
-          error: { code: -32000, message },
-        });
+        try {
+          task = this.store.updateTask(task.taskId, {
+            status: err?.issue === "delivery_outcome_unknown" ? "input_required" : "failed",
+            statusMessage: message,
+            error: { code: -32000, message },
+          });
+        } catch (storeError) {
+          if (!["delivery_outcome_unknown", "delivery_persistence_failed"].includes(err?.issue)) throw storeError;
+        }
         throw err;
       }
     }
@@ -4210,7 +4220,7 @@ export class AgentHub {
               ...(pushSessCtx?.env ? { env: pushSessCtx.env } : {}),
             })
             .catch((err) => {
-              if (err?.issue === "delivery_outcome_unknown") throw err;
+              if (["delivery_outcome_unknown", "delivery_persistence_failed"].includes(err?.issue)) throw err;
               return { supported: false, reason: "steer_call_failed" };
             });
           if (steerRes && steerRes.supported !== false && steerRes.delivered) {
@@ -4352,7 +4362,8 @@ export class AgentHub {
             err?.issue === "invalid_session_id" ||
             err?.issue === "session_not_found" ||
             err?.issue === "ambiguous_session_id" ||
-            err?.issue === "delivery_outcome_unknown"
+            err?.issue === "delivery_outcome_unknown" ||
+            err?.issue === "delivery_persistence_failed"
           ) {
             throw err;
           }
