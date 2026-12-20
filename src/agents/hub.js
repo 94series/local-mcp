@@ -5,11 +5,11 @@ import path from "node:path";
 import { AgentStore, DEFAULT_TASK_TTL_MS, TERMINAL_TASK_STATUSES } from "./store.js";
 import { exhaustedQuotaForModel, formatQuotaSystemMessage } from "./quota-signal.js";
 
-export function markTaskResultUnverified(store, task) {
+export function markTaskResultUnverified(store, task, reason = "") {
   if (!task?.taskId) return task;
   const current = store.getTask(task.taskId);
   if (!current || current.status !== "working") return current;
-  const message = "同一会话中的其他任务已结束，但无法确认此任务的结果。请检查会话后报告此任务的结果。";
+  const message = reason || "同一会话中的其他任务已结束，但无法确认此任务的结果。请检查会话后报告此任务的结果。";
   store.appendTaskOutput(task.taskId, `\n[system] ${message}\n`);
   return store.updateTask(task.taskId, {
     status: "input_required",
@@ -3433,6 +3433,9 @@ export class AgentHub {
             remoteStopSupported:
               launched.remoteStopSupported !== undefined ? launched.remoteStopSupported : task.remoteStopSupported,
           });
+          if (launched.needsResultVerification) {
+            task = markTaskResultUnverified(this.store, task, "已尝试向目标界面发送消息，送达和任务结果尚未确认。请先检查目标会话，再决定是否重试或回报结果。") || task;
+          }
         }
         if (task.sessionId) {
           this._recordSessionIndex({

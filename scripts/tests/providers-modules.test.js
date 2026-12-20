@@ -495,12 +495,13 @@ test("cli-runner executes commands, parses streaming stdout/stderr, handles non-
   const canceller = createCliProcessCanceller({ remoteStopFromPid: true });
   assert.deepEqual(await canceller({}), { processKilled: false, remoteStopSupported: false });
   assert.deepEqual(formatCuaDispatchResult({ output: "ok" }), {
-    status: "completed",
+    status: "working",
     statusMessage: "ok",
     remoteStopSupported: false,
     transport: "cua_ui",
     foregroundVisible: true,
     initialOutput: "ok",
+    needsResultVerification: true,
   });
 });
 

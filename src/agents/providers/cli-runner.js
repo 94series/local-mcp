@@ -328,11 +328,12 @@ export function createCliProcessCanceller({ remoteStopFromPid = false } = {}) {
 
 export function formatCuaDispatchResult(cuaRes) {
   return {
-    status: "completed",
+    status: "working",
     statusMessage: cuaRes.output,
     remoteStopSupported: false,
     transport: "cua_ui",
     foregroundVisible: cuaRes?.foregroundVisible !== undefined ? Boolean(cuaRes.foregroundVisible) : true,
     initialOutput: cuaRes.output,
+    needsResultVerification: true,
   };
 }

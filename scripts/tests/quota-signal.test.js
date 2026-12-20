@@ -7,7 +7,7 @@ import { once } from "node:events";
 import { detectQuotaSignal, exhaustedQuotaForModel, formatQuotaSystemMessage } from "../../src/agents/quota-signal.js";
 import { inferAntigravityState } from "../../src/agents/providers/antigravity-transcript.js";
 import { AgentStore } from "../../src/agents/store.js";
-import { spawnAsyncCli } from "../../src/agents/providers/cli-runner.js";
+import { spawnAsyncCli, formatCuaDispatchResult } from "../../src/agents/providers/cli-runner.js";
 import { createAgentHub, markTaskResultUnverified } from "../../src/agents/hub.js";
 import { errorResult } from "../../src/core/protocol.js";
 import { resolveAcpFinalResult } from "../../src/agents/acp-runner.js";
@@ -91,6 +91,38 @@ test("dispatch does not call an engine when its selected model is exhausted", as
     assert.equal(hub.store.listTasks().length, 0);
   } finally {
     hub.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("desktop delivery stays unverified across restart until explicitly reported", async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "localmcp-cua-receipt-"));
+  let deliveries = 0;
+  const provider = {
+    probe: () => ({ engine: "gemini", available: true, transport: "cua_ui" }),
+    dispatch: async () => { deliveries++; return formatCuaDispatchResult({ output: "Delivered to desktop" }); },
+  };
+  const opts = { baseDir: home, homeDir: home, defaultCwd: home, providers: new Map([["gemini", provider]]), quotaService: null };
+  let first = createAgentHub(opts);
+  let second;
+  try {
+    const receipt = await first.dispatchTask({ engine: "gemini", prompt: "hello", cwd: home, wait_seconds: 1 });
+    const taskId = receipt.task.taskId;
+    assert.equal(receipt.task.status, "input_required");
+    assert.match(first.store.readTaskOutput(taskId).text, /Delivered to desktop/);
+    assert.match(first.store.readTaskOutput(taskId).text, /结果尚未确认/);
+    assert.equal(deliveries, 1);
+    first.close();
+    first = null;
+    second = createAgentHub(opts);
+    assert.equal(second.store.getTask(taskId).status, "input_required");
+    await second._refreshTask(taskId);
+    assert.equal(deliveries, 1);
+    const result = await second.getOrUpdateResult({ task_id: taskId, action: "complete", result_text: "Verified outcome" });
+    assert.equal(result.task.result.summary, "Verified outcome");
+  } finally {
+    first?.close();
+    second?.close();
     rmSync(home, { recursive: true, force: true });
   }
 });
