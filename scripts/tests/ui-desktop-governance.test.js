@@ -26,7 +26,6 @@ import { createAgentHub } from "../../src/agents/hub.js";
 import { createSessionController, scanZCodeSessions } from "../../src/ui/sessions.js";
 import { createUiRouter } from "../../src/ui/api.js";
 import { compactToolAnnotations, createToolRegistry } from "../../src/tools/registry.js";
-import "./tool-annotation-repeat.test.js";
 import { handleClassicStatelessRpc } from "../../src/core/protocol.js";
 import { createRuntimeConfig } from "../../src/core/config.js";
 import { installMesh, uninstallMesh, meshInstalled } from "../../src/core/mesh.js";
