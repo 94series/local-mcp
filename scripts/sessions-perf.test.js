@@ -4,6 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
+import { openUiDb } from "../src/ui/ui-db.js";
+
 import {
   clearCanonicalProjectCache,
   isNoiseProjectPath,
@@ -1060,12 +1062,14 @@ test("quota overview supports ZCode and OpenCode official quota, mixed/third-par
       CREATE TABLE session (id TEXT PRIMARY KEY, project_id TEXT, parent_id TEXT, slug TEXT, directory TEXT, title TEXT, version TEXT, time_created INTEGER, time_updated INTEGER, time_archived INTEGER, time_deleted INTEGER, last_outcome TEXT);
       CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT, sequence INTEGER);
       CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT, sequence INTEGER);
-      CREATE TABLE model_usage (id TEXT PRIMARY KEY, provider_id TEXT, model_id TEXT, status TEXT, started_at INTEGER, input_tokens INTEGER, output_tokens INTEGER, computed_total_tokens INTEGER);
+      CREATE TABLE model_usage (id TEXT PRIMARY KEY, provider_id TEXT, model_id TEXT, status TEXT, started_at INTEGER, input_tokens INTEGER, output_tokens INTEGER, cache_read_input_tokens INTEGER DEFAULT 0, cache_creation_input_tokens INTEGER DEFAULT 0, computed_total_tokens INTEGER);
     `);
     const nowMs = Date.now();
     zdb.prepare("INSERT INTO session (id, project_id, slug, directory, title, version, time_created, time_updated, last_outcome) VALUES (?, 'p1', 's1', ?, 'ZCode Task', '1', ?, ?, 'done')").run("z1", repo, nowMs, nowMs);
     zdb.prepare("INSERT INTO model_usage (id, provider_id, model_id, status, started_at, input_tokens, output_tokens, computed_total_tokens) VALUES (?, ?, ?, 'completed', ?, ?, ?, ?)").run("u1", "account:bigmodel-individual-coding-plan", "GLM-5.3", nowMs, 12000, 800, 12800);
     zdb.prepare("INSERT INTO model_usage (id, provider_id, model_id, status, started_at, input_tokens, output_tokens, computed_total_tokens) VALUES (?, ?, ?, 'completed', ?, ?, ?, ?)").run("u2", "opencode-go-chat", "glm-5.3-flash", nowMs - 1000, 5000, 500, 5500);
+    zdb.prepare("UPDATE model_usage SET cache_read_input_tokens = 9000, cache_creation_input_tokens = 1000, computed_total_tokens = 999999 WHERE id = 'u1'").run();
+    zdb.prepare("INSERT INTO model_usage (id, provider_id, model_id, status, started_at, input_tokens, output_tokens, computed_total_tokens) VALUES (?, ?, ?, 'running', ?, ?, ?, ?)").run("u3", "opencode-go-chat", "running-model", nowMs + 1000, 100000, 1000, 101000);
     zdb.close();
 
     await writeFile(
@@ -1143,7 +1147,11 @@ test("quota overview supports ZCode and OpenCode official quota, mixed/third-par
       store: { listRegistered: () => [], listTasks: () => [], baseDir: path.join(home, "hub") },
     };
     const cfg = createRuntimeConfig({ cwd: repo, env: { ALLOW_AGENTS: "1", ALLOWED_ROOTS: home } });
-    const ctl = createSessionController({ config: cfg, agentHub: fakeHub, homeDir: home, dbPath: null, env: {}, fetchFn: mockFetch });
+    const uiDbPath = path.join(home, "ui-test.sqlite");
+    const uiDb = openUiDb(uiDbPath);
+    uiDb.upsertSessions([{ id: "zcode:stale", sessionId: "stale", engine: "zcode", mtimeMs: nowMs, usage: { contextTokens: 9999999 } }]);
+    uiDb.close();
+    const ctl = createSessionController({ config: cfg, agentHub: fakeHub, homeDir: home, dbPath: uiDbPath, env: {}, fetchFn: mockFetch, enableBackgroundSync: false, enableTurnIndexer: false });
     t.after(() => ctl.close());
 
     const quota = await ctl.getQuotaOverview({ refresh: true });
@@ -1160,6 +1168,11 @@ test("quota overview supports ZCode and OpenCode official quota, mixed/third-par
     assert.equal(zq?.buckets?.[0]?.remainingPercent, 88);
     assert.equal(zq?.buckets?.[1]?.remainingPercent, 32);
     assert.equal(zq?.usageSummary?.totalTokensObserved, 18300);
+    assert.equal(zq?.usageSummary?.inputTokens, 7000);
+    assert.equal(zq?.usageSummary?.outputTokens, 1300);
+    assert.equal(zq?.usageSummary?.cacheReadTokens, 9000);
+    assert.equal(zq?.usageSummary?.cacheCreationTokens, 1000);
+    assert.equal(zq?.usageSummary?.inputTokenSemantics, 2);
     assert.equal(zq?.providers?.find((p) => p.id === "opencode-go-chat")?.observedUsage?.totalTokens, 5500);
     assert.equal(zq?.providers?.find((p) => p.id === "openrouter-custom")?.quotaText, "$15.50 / $20");
 
