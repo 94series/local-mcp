@@ -936,6 +936,7 @@ export function createAntigravityAdapter({
       if (!task.sessionId) {
         return { status: task.status, statusMessage: task.statusMessage };
       }
+      let unattributedQuota = null;
       const quotaTail = readTranscriptTail(task.sessionId, 16, resolveTranscriptBrainDir(task.sessionId));
       if (!quotaTail.skippedLines && quotaTail.lineCount > Number(task.baselineLineCount || 0)) {
         const newEntries = quotaTail.entries.slice(-Math.min(quotaTail.entries.length, quotaTail.lineCount - Number(task.baselineLineCount || 0)));
@@ -944,10 +945,11 @@ export function createAntigravityAdapter({
           if (!/error|failed/i.test(`${entry.type || ""} ${entry.status || ""}`)) continue;
           const signal = detectQuotaSignal(entry.content || "", { engine: "antigravity", errorContext: true });
           if (!signal) continue;
-          const message = `会话中出现额度或限流提示，尚不能确认是否属于此任务，请检查会话。原始提示：${signal.rawExcerpt}`;
-          return { status: task.status, statusMessage: message, unattributedQuota: signal };
+          unattributedQuota = signal;
+          break;
         }
       }
+      const inspected = await (async () => {
       const findRunningPendingSubagent = async (pendingIds, parentMtimeMs, activeHub, nowMs) => {
         const cleanIds = Array.from(new Set((pendingIds || []).map((id) => String(id || "").trim()).filter(isUuid))).slice(0, 6);
         if (cleanIds.length === 0) return null;
@@ -1105,7 +1107,7 @@ export function createAntigravityAdapter({
       const dispatchedAt = Number(task.dispatchedAtMs) || Date.parse(task.createdAt || "") || nowMs;
       const newTurnObserved = tail.lineCount > Number(task.baselineLineCount || 0) ||
         (!task.baselineLineCount && tail.mtimeMs > Number(task.baselineMtimeMs || 0));
-      if (newTurnObserved && (inferred.status === "failed" || (rpcConfirmedIdle && lastEntry?.type === "USER_INPUT" && nowMs - dispatchedAt >= 15_000))) {
+      if (newTurnObserved && ((!unattributedQuota && inferred.status === "failed") || (rpcConfirmedIdle && lastEntry?.type === "USER_INPUT" && nowMs - dispatchedAt >= 15_000))) {
         const message = formatUnverifiedResultMessage("Antigravity");
         return { status: "failed", statusMessage: message, error: { code: -32000, message } };
       }
@@ -1157,6 +1159,13 @@ export function createAntigravityAdapter({
       return {
         status: "working",
         statusMessage: inferred.summary.slice(0, 200) || "Antigravity conversation is running",
+      };
+      })();
+      if (!unattributedQuota) return inspected;
+      return {
+        ...inspected,
+        unattributedQuota,
+        unattributedQuotaMessage: `会话中出现额度或限流提示，尚不能确认是否属于此任务，请检查会话。原始提示：${unattributedQuota.rawExcerpt}`,
       };
     },
 

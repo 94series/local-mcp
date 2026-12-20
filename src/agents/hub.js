@@ -3638,7 +3638,7 @@ export class AgentHub {
         }
         if (inspected) {
           if (inspected.unattributedQuota && inspected.unattributedQuota.rawExcerpt !== current.unattributedQuota?.rawExcerpt) {
-            this.store.appendTaskOutput(taskId, `\n[system] ${inspected.statusMessage}\n`);
+            this.store.appendTaskOutput(taskId, `\n[system] ${inspected.unattributedQuotaMessage}\n`);
           }
           if (inspected.inputRequests?.result_verification && !current.inputRequests?.result_verification) {
             this.store.appendTaskOutput(taskId, `\n[system] ${inspected.statusMessage}\n`);

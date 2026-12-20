@@ -300,9 +300,24 @@ test("shared Antigravity quota errors do not fail or cancel an unrelated task", 
         assert.equal(result.error, undefined);
         assert.equal(result.unattributedQuota.model, "");
         assert.equal(result.unattributedQuota.resetAt, "");
-        assert.match(result.statusMessage, /尚不能确认是否属于此任务/);
+        assert.match(result.unattributedQuotaMessage, /尚不能确认是否属于此任务/);
         assert.equal(cancels, 0);
       }
+      for (const [entry, kind] of [
+        [{ source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: "Later reply" }, "result_verification"],
+        [{ source: "MODEL", type: "CORTEX_STEP_TYPE_ASK_QUESTION", status: "WAITING", content: "Approval needed" }, "ask_question"],
+      ]) {
+        writeFileSync(transcript, [...rows, entry].map((row) => JSON.stringify(row)).join("\n") + "\n", "utf8");
+        const adapter = createAntigravityAdapter({ homeDir: home, execAgentApi: async () => ({ stdout: "{}", stderr: "" }) });
+        let cancels = 0;
+        adapter.cancel = async () => { cancels++; };
+        const result = await adapter.inspect({ taskId: "tsk_original", engine: "antigravity", sessionId, status: "working", baselineLineCount: 1 });
+        assert.equal(result.status, "input_required");
+        assert.ok(result.inputRequests?.[kind]);
+        assert.ok(result.unattributedQuota);
+        assert.equal(cancels, 0);
+      }
+      writeFileSync(transcript, rows.map((row) => JSON.stringify(row)).join("\n") + "\n", "utf8");
       const historicalAdapter = createAntigravityAdapter({ homeDir: home, execAgentApi: async () => ({ stdout: "{}", stderr: "" }) });
       let historicalCancels = 0;
       historicalAdapter.cancel = async () => { historicalCancels++; };
@@ -312,6 +327,41 @@ test("shared Antigravity quota errors do not fail or cancel an unrelated task", 
       assert.equal(historicalCancels, 0);
     }
   } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("terminal tasks are not inspected or changed by old quota signals", async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "localmcp-quota-terminal-"));
+  let calls = 0;
+  const hub = createAgentHub({ baseDir: home, homeDir: home, defaultCwd: home, providers: new Map([["antigravity", { inspect: async () => { calls++; return { status: "failed" }; } }]]), quotaService: null });
+  try {
+    for (const status of ["completed", "cancelled", "failed"]) {
+      const task = hub.store.createTask({ engine: "antigravity", status });
+      assert.equal((await hub._refreshTask(task.taskId)).status, status);
+    }
+    assert.equal(calls, 0);
+  } finally {
+    hub.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("shared quota notices are deduplicated and do not block explicit completion", async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "localmcp-quota-notice-"));
+  const signal = { type: "quota_exhausted", engine: "antigravity", model: "", resetAt: "", remaining: null, rawExcerpt: "429 quota reached" };
+  const provider = { inspect: async () => ({ status: "working", statusMessage: "running", unattributedQuota: signal, unattributedQuotaMessage: "共享会话额度提示未确认归属" }) };
+  const hub = createAgentHub({ baseDir: home, homeDir: home, defaultCwd: home, providers: new Map([["antigravity", provider]]), quotaService: null });
+  try {
+    const task = hub.store.createTask({ engine: "antigravity" });
+    await hub._refreshTask(task.taskId);
+    await hub._refreshTask(task.taskId);
+    assert.equal((hub.store.readTaskOutput(task.taskId).text.match(/共享会话额度提示未确认归属/g) || []).length, 1);
+    assert.equal(hub.store.getTask(task.taskId).status, "working");
+    await hub.getOrUpdateResult({ task_id: task.taskId, action: "complete", result_text: "verified outcome" });
+    assert.equal((await hub._refreshTask(task.taskId)).result.summary, "verified outcome");
+  } finally {
+    hub.close();
     rmSync(home, { recursive: true, force: true });
   }
 });
