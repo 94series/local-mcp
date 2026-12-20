@@ -606,6 +606,10 @@ def run_check(browser, vw, vh, theme):
         assert it["iconEngine"] and it["iconW"] >= 14, f"Draft dropdown item missing brand icon: {it}"
 
     # 6. Pixel-verify that <use href="#lmcp-eng-antigravity">, codex, and opencode paint visible non-flat pixels
+    page.locator('[data-combo-popover="draft-engine"]').evaluate("""async el => {
+      await Promise.all(el.getAnimations().map(animation => animation.finished.catch(() => {})));
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    }""")
     ag_icon_loc = page.locator('[data-combo-popover="draft-engine"] .combo-item[data-engine="antigravity"] .engine-brand-icon').first
     cx_icon_loc = page.locator('[data-combo-popover="draft-engine"] .combo-item[data-engine="codex"] .engine-brand-icon').first
     oc_icon_loc = page.locator('[data-combo-popover="draft-engine"] .combo-item[data-engine="opencode"] .engine-brand-icon').first
