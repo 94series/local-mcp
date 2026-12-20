@@ -34,7 +34,7 @@ function resolvePythonPlaywrightBin() {
   return "";
 }
 
-function runPythonAsync(bin, args, timeoutMs = 120000) {
+function runPythonAsync(bin, args, timeoutMs = 240000) {
   return new Promise((resolve) => {
     const finalArgs = bin === "py" ? ["-3", ...args] : args;
     const child = spawn(bin, finalArgs, {

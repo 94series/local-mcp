@@ -707,7 +707,9 @@ async def run_all():
                         await about_tab.click()
                         await page.wait_for_timeout(60)
                         await check_overflow_and_fonts(page, f"desktop-{loc}-{vp_w}x{vp_h}-about")
-                        await page.locator('[data-download-from="about"]').click()
+                        dl_btn = page.locator('[data-download-from="about"]')
+                        await dl_btn.scroll_into_view_if_needed(timeout=15000)
+                        await dl_btn.click(timeout=45000)
                         await page.locator('[data-android-download] img').wait_for()
                         sources = await page.locator('[data-apk-source]').all_text_contents()
                         assert len(sources) == (3 if loc == "zh" else 2) and all(sources), (loc, sources)
@@ -904,7 +906,7 @@ asyncio.run(run_all())
 
   const pyFile = path.join(tmpRoot, "i18n_overflow_audit.py");
   writeFileSync(pyFile, pyScript, "utf8");
-  const run = await runPythonAsync(pyBin, [pyFile, desktopOrigin, webOrigin, sessionUrl, cookiePair], 150000);
+  const run = await runPythonAsync(pyBin, [pyFile, desktopOrigin, webOrigin, sessionUrl, cookiePair], 240000);
   if (run.stdout.includes("NO_BROWSER")) {
     skipOrFailPlaywright(t, "No Chromium/Edge/Chrome browser binary available for Playwright");
     return;

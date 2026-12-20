@@ -201,7 +201,7 @@ with sync_playwright() as p:
         page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
         page.on("response", lambda r: errors.append(f"HTTP {r.status} {r.url}") if r.status >= 400 else None)
 
-        page.goto(origin + "/", wait_until="networkidle")
+        page.goto(origin + "/", wait_until="domcontentloaded")
         page.wait_for_selector('[data-cf-prefix-row="true"]', timeout=10000)
 
         # 1. Verify CF fixed domain prefix row: h-8 (32px), full mcp-4060-29bh & .localmcp.net without clipping, 32x32 buttons

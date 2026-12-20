@@ -245,7 +245,7 @@ with sync_playwright() as p:
 
     # Reload and confirm persistence in projects view
     switch_session_view("projects")
-    page.reload(wait_until="networkidle")
+    page.reload(wait_until="domcontentloaded")
     page.wait_for_selector('.project-section[data-project-section-key="__pinned__"] .session-item', timeout=10000)
     assert page.locator(f'.session-item[data-session-key="{sid_b_old}"].is-pinned-global').count() == 1
     assert page.locator(f'.session-item[data-session-key="{sid_a_old}"].is-pinned-project').count() == 1
