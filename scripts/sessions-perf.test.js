@@ -582,7 +582,7 @@ test("ui-cache.sqlite WAL persistence, FTS5 trigram/CJK queries, multi-select fi
 
   // 1. Seed a 130-turn Antigravity session (65 user + 65 DONE planner responses) with token usage
   const longAgSid = "1d24a0ab-71a7-4138-933e-250f2a3e9001";
-  const agLog = path.join(home, ".gemini", "antigravity", "brain", longAgSid, ".system_generated", "logs", "transcript.jsonl");
+  const agLog = path.join(home, ".gemini", "antigravity", "brain", longAgSid, ".system_generated", "logs", "transcript_full.jsonl");
   await mkdir(path.dirname(agLog), { recursive: true });
   await writeFile(
     path.join(home, ".gemini", "antigravity", "brain", longAgSid, "metadata.json"),
@@ -598,6 +598,7 @@ test("ui-cache.sqlite WAL persistence, FTS5 trigram/CJK queries, multi-select fi
       JSON.stringify({
         type: "PLANNER_RESPONSE",
         status: "DONE",
+        step_index: i * 2,
         model: "gemini-3.5-pro",
         input_tokens: 30000 + i * 100,
         cache_read_tokens: 5000,
@@ -649,6 +650,7 @@ test("ui-cache.sqlite WAL persistence, FTS5 trigram/CJK queries, multi-select fi
   const cfg = createRuntimeConfig({ cwd: repoAlpha, env: { ALLOW_AGENTS: "1", ALLOWED_ROOTS: home } });
 
   const ctl1 = createSessionController({ config: cfg, agentHub: fakeHub, homeDir: home, dbPath });
+  t.after(() => ctl1.close());
   const tCold0 = performance.now();
   const list1 = ctl1.listSessions({ view: "recent", limit: 30 });
   const coldListMs = performance.now() - tCold0;
@@ -679,8 +681,11 @@ test("ui-cache.sqlite WAL persistence, FTS5 trigram/CJK queries, multi-select fi
   assert.equal(page1.session.hasOlder, true);
   assert.equal(page1.session.olderCount, 100);
   assert.equal(page1.session.usage?.model, "gemini-3.5-pro");
-  assert.ok(page1.session.usage?.contextTokens > 0);
-  assert.equal(page1.session.usage?.outputTokens, 420);
+  assert.equal(page1.session.usage?.contextTokens, 41500);
+  assert.equal(page1.session.usage?.inputTokens, 2164500);
+  assert.equal(page1.session.usage?.cacheReadTokens, 325000);
+  assert.equal(page1.session.usage?.outputTokens, 27300);
+  assert.equal(page1.session.usage?.totalTokens, 2516800);
 
   // Version unchanged short-circuit + warm SQLite hit timing
   const unchangedRes = ctl1.getSessionDetail(fullKey, { limit: 30, version: page1.session.version });

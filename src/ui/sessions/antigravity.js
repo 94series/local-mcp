@@ -714,7 +714,7 @@ function finalizeAntigravityState(state, { mtimeMs, size = 0, foldedTimeline, ha
   const effContext = state.contextTokens || state.existingMeta?.usage?.contextTokens || 0;
   const totals = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, totalTokens: 0 };
   const hasCompleteUsage = state.needFull && !hasTruncatedHead && !state.truncatedAfterHead &&
-    path.basename(state.logFile) === "transcript_full.jsonl" && state.usageByStep.size > 0;
+    path.basename(String(state.logFile || "")) === "transcript_full.jsonl" && state.usageByStep.size > 0;
   const previousUsage = state.existingMeta?.usage;
   const preservePrevious = previousUsage?.usageVersion === 2 &&
     Number(state.existingMeta?.sourceMtimeMs || 0) > 0 && Number(mtimeMs || 0) > 0 &&
