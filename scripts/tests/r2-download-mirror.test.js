@@ -494,10 +494,14 @@ test("Android update proxy allows dl.localmcp.net mirror and transparently falls
 
   const apkRes = await proxy.fetchApk("preview");
   assert.equal(apkRes.sha256, apkSha);
-  assert.equal(hitUrls[0], "https://dl.localmcp.net/releases/download/preview/android-version.json");
-  assert.equal(hitUrls[1], "https://dl-cn.localmcp.quietphoenix.top/releases/download/preview/LocalMCP-android-preview.apk");
-  assert.equal(hitUrls[2], "https://dl.localmcp.net/releases/download/preview/LocalMCP-android-preview.apk");
-  assert.equal(hitUrls[3], ANDROID_UPDATE_CHANNELS.preview.apkUrl);
+  assert.deepEqual(hitUrls, [
+    "https://dl.localmcp.net/releases/download/preview/android-version.json",
+    "https://dl.localmcp.net/releases/latest/download/android-version.json",
+    ANDROID_UPDATE_CHANNELS.stable.manifestUrl,
+    "https://dl-cn.localmcp.quietphoenix.top/releases/download/preview/LocalMCP-android-preview.apk",
+    "https://dl.localmcp.net/releases/download/preview/LocalMCP-android-preview.apk",
+    ANDROID_UPDATE_CHANNELS.preview.apkUrl,
+  ]);
 });
 
 test("scripts/install.ps1 and scripts/install.sh support dl.localmcp.net mirror with GitHub fallback", async (t) => {

@@ -3441,7 +3441,12 @@ export function createUiRouter({
       if (pathname === "/api/mobile/update-manifest") {
         try {
           const bypassCache = url.searchParams.get("refresh") === "1" || url.searchParams.get("refresh") === "true";
-          const manifest = await androidUpdateProxy.fetchManifest(channel, { bypassCache });
+          const selected = await androidUpdateProxy.fetchManifest(channel, { bypassCache });
+          // Legacy Android clients require the response channel to equal their requested preference.
+          // Preserve the selected release's URL, size and digest together; newer clients opt in to the source channel.
+          const manifest = channel === "preview" && selected.channel === "stable" && url.searchParams.get("sourceChannel") !== "1"
+            ? { ...selected, channel: "preview", sourceChannel: "stable" }
+            : selected;
           if (req.method === "HEAD") {
             const payload = Buffer.from(JSON.stringify(manifest), "utf8");
             res.writeHead(200, {

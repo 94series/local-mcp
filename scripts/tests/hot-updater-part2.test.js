@@ -1984,6 +1984,95 @@ test("updateChannel switches between stable and preview feeds, compares SemVer p
   assert.equal(manager.getSnapshot().settings.updateChannel, "stable");
 });
 
+test("preview beta.45 selects newer stable desktop manifest and its checksum without changing channel", async (t) => {
+  const dir = await temporary(t);
+  const platform = process.platform === "darwin" ? "macZip" : process.platform === "win32" ? "winSetup" : "linuxAppImage";
+  const extension = process.platform === "darwin" ? "mac-arm64.zip" : process.platform === "win32" ? "win-x64.msi" : "linux-x64.AppImage";
+  const previewName = `LocalMCP-preview-${extension}`;
+  const stableName = `LocalMCP-0.3.0-${extension}`;
+  const previewBytes = Buffer.from("preview-beta-45-desktop");
+  const stableBytes = Buffer.from("stable-0.3.0-desktop");
+  const previewSha = createHash("sha256").update(previewBytes).digest("hex");
+  const stableSha = createHash("sha256").update(stableBytes).digest("hex");
+  const requests = [];
+  let corruptStable = false;
+  let origin = "";
+  const server = createHttpServer((req, res) => {
+    requests.push(`${req.method} ${req.url}`);
+    const preview = req.url === "/preview-version.json";
+    const stable = req.url === "/stable-version.json";
+    if (preview || stable) {
+      const name = preview ? previewName : stableName;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({
+        version: preview ? "0.3.0-beta.45" : "0.3.0",
+        downloads: { [platform]: `${origin}/${name}`, checksums: `${origin}/${preview ? "preview" : "stable"}-SHA256SUMS.txt` },
+      }));
+      return;
+    }
+    if (req.url === `/` + previewName || req.url === `/` + stableName) {
+      const bytes = req.url === `/` + previewName ? previewBytes : corruptStable ? Buffer.alloc(stableBytes.length, 0x78) : stableBytes;
+      res.writeHead(200, { "content-length": String(bytes.length) });
+      res.end(req.method === "HEAD" ? undefined : bytes);
+      return;
+    }
+    if (req.url === "/stable-SHA256SUMS.txt" || req.url === "/preview-SHA256SUMS.txt") {
+      const isStable = req.url === "/stable-SHA256SUMS.txt";
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end(`${isStable ? stableSha : previewSha}  ${isStable ? stableName : previewName}\n`);
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => { server.closeAllConnections?.(); server.close(); });
+  origin = `http://127.0.0.1:${server.address().port}`;
+  const manager = new RuntimeManager(root, {
+    dataDir: dir, isBundled: true, mode: "installed", allowLoopbackPatchForTests: true,
+    enableMacPrestage: false, enableWinPrestage: false,
+    updateSources: [`${origin}/stable-version.json`],
+    previewUpdateSources: [`${origin}/preview-version.json`],
+  });
+  t.after(() => manager.dispose());
+  manager.appVersion = "0.3.0-beta.45";
+  manager.saveSettings({ updateChannel: "preview" });
+  const result = await manager.checkForUpdates({ force: true });
+  assert.equal(result.currentVersion, "0.3.0-beta.45");
+  assert.equal(result.latestVersion, "0.3.0");
+  assert.equal(result.hasUpdate, true);
+  assert.equal(result.downloadUrl, `${origin}/${stableName}`);
+  assert.equal(result.checksumsUrl, `${origin}/stable-SHA256SUMS.txt`);
+  assert.equal(manager.getSnapshot().settings.updateChannel, "preview");
+  assert.equal(await manager.resolveExpectedSha256(stableName, result), stableSha);
+  assert.notEqual(stableSha, previewSha);
+  assert.ok(requests.includes("GET /preview-version.json"));
+  assert.ok(requests.includes("GET /stable-version.json"));
+  assert.ok(requests.includes("GET /stable-SHA256SUMS.txt"));
+  assert.ok(!requests.includes("GET /preview-SHA256SUMS.txt"));
+  const prepared = await manager.downloadAndPrepareUpdate({ forceFull: true });
+  assert.equal(prepared.ok, true);
+  assert.equal(prepared.sha256, stableSha);
+  assert.equal(path.dirname(prepared.installerPath), manager.downloadsDir);
+  assert.deepEqual(await readFile(prepared.installerPath), stableBytes);
+  assert.ok(requests.includes(`GET /${stableName}`));
+  assert.ok(!requests.includes(`GET /${previewName}`));
+
+  corruptStable = true;
+  const corruptManager = new RuntimeManager(root, {
+    dataDir: path.join(dir, "corrupt"), isBundled: true, mode: "installed", allowLoopbackPatchForTests: true,
+    enableMacPrestage: false, enableWinPrestage: false,
+    updateSources: [`${origin}/stable-version.json`], previewUpdateSources: [`${origin}/preview-version.json`],
+  });
+  t.after(() => corruptManager.dispose());
+  corruptManager.appVersion = "0.3.0-beta.45";
+  corruptManager.saveSettings({ updateChannel: "preview" });
+  const corruptCheck = await corruptManager.checkForUpdates({ force: true });
+  assert.equal(corruptCheck.downloadUrl, `${origin}/${stableName}`);
+  await assert.rejects(() => corruptManager.downloadAndPrepareUpdate({ forceFull: true }), /SHA-256/);
+  assert.equal(existsSync(path.join(corruptManager.downloadsDir, stableName)), false);
+  assert.equal(corruptManager.updateInfo.readyToApply, false);
+});
+
 test("RuntimeManager honors per-platform platformVersions in preview-version.json when partial targets are rebuilt", async (t) => {
   if (process.platform !== "win32" && process.platform !== "darwin") {
     t.skip("Desktop per-platform preview targets apply only on win32/darwin");
