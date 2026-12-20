@@ -28,6 +28,9 @@ test("quota errors are structured and ordinary assistant text is not treated as 
   assert.equal(signal.resetAt, "2026-12-22T01:00:00Z");
   assert.match(formatQuotaSystemMessage(signal), /codex model-a.*额度不足/);
   assert.match(formatQuotaSystemMessage(signal), /2026-12-22T01:00:00Z/);
+  for (const code of ["credit_balance_exhausted", "project_spend_limit_exceeded", "organization_usage_limit_exceeded"]) {
+    assert.equal(detectQuotaSignal({ type: "error", error: { code } }, { engine: "codex" })?.type, "quota_exhausted");
+  }
 });
 
 test("preflight rejects only a fresh, explicitly matched exhausted model", () => {
