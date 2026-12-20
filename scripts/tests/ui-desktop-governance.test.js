@@ -25,7 +25,8 @@ import hotUpdater from "../../desktop/hot-updater.cjs";
 import { createAgentHub } from "../../src/agents/hub.js";
 import { createSessionController, scanZCodeSessions } from "../../src/ui/sessions.js";
 import { createUiRouter } from "../../src/ui/api.js";
-import { createToolRegistry } from "../../src/tools/registry.js";
+import { compactToolAnnotations, createToolRegistry } from "../../src/tools/registry.js";
+import "./tool-annotation-repeat.test.js";
 import { handleClassicStatelessRpc } from "../../src/core/protocol.js";
 import { createRuntimeConfig } from "../../src/core/config.js";
 import { installMesh, uninstallMesh, meshInstalled } from "../../src/core/mesh.js";
@@ -511,6 +512,8 @@ test("slimmed MCP context keeps tools/list under 16KB, prunes cross-platform too
     agentHub: createAgentHub({ baseDir: path.join(dir, "tasks"), defaultCwd: dir, providers: new Map() }),
   });
 
+  const extensibleTool = registry.descriptors.find((tool) => tool.name === "agent_project");
+  extensibleTool.annotations = { ...extensibleTool.annotations, title: "Projects", customHint: false };
   const secretTools = registry.descriptorsFor({ kind: "secret-key" });
   const secretChars = JSON.stringify(secretTools).length;
   assert.ok(secretChars < 16000, `Expected slimmed tools/list < 16000 chars, got ${secretChars}`);
@@ -520,6 +523,30 @@ test("slimmed MCP context keeps tools/list under 16KB, prunes cross-platform too
   const oauthTools = registry.descriptorsFor({ kind: "oauth" });
   assert.ok(oauthTools.some((tool) => tool._meta?.["openai/toolInvocation/invoking"]));
   assert.ok(oauthTools.some((tool) => Array.isArray(tool._meta?.securitySchemes)));
+  const annotationDefaults = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true };
+  for (const tool of secretTools) {
+    const oauthTool = oauthTools.find((candidate) => candidate.name === tool.name);
+    assert.ok(oauthTool, `Missing OAuth descriptor for ${tool.name}`);
+    assert.deepEqual({ ...annotationDefaults, ...tool.annotations }, { ...annotationDefaults, ...oauthTool.annotations }, `Effective annotation mismatch for ${tool.name}`);
+  }
+  assert.deepEqual(compactToolAnnotations({ ...annotationDefaults, title: "Keep", extension: false }), { title: "Keep", extension: false });
+  const serializedProject = JSON.parse(JSON.stringify(secretTools)).find((tool) => tool.name === "agent_project");
+  assert.equal(serializedProject.annotations.title, "Projects");
+  assert.equal(serializedProject.annotations.customHint, false);
+  assert.deepEqual(secretTools.find((tool) => tool.name === "read_file").annotations, {
+    readOnlyHint: true, destructiveHint: false, openWorldHint: false, idempotentHint: true,
+  });
+  assert.deepEqual(secretTools.find((tool) => tool.name === "desktop_inspect").annotations, {
+    readOnlyHint: true, openWorldHint: false, destructiveHint: false, idempotentHint: true,
+  });
+  assert.deepEqual({ ...annotationDefaults, ...secretTools.find((tool) => tool.name === "desktop_act").annotations }, {
+    readOnlyHint: false, destructiveHint: true, openWorldHint: false, idempotentHint: false,
+  });
+  for (const name of ["localmcp_info", "agent_project", "agent_register"]) {
+    for (const tools of [secretTools, oauthTools]) {
+      assert.equal(({ ...annotationDefaults, ...tools.find((tool) => tool.name === name).annotations }).idempotentHint, false, `${name} must not promise idempotence for every action`);
+    }
+  }
 
   const statusRes = await registry.callTool(
     { params: { name: "computer_status", arguments: {} } },

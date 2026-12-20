@@ -973,7 +973,7 @@ export function createSystemTools({
         },
         additionalProperties: false,
       },
-      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true, idempotentHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true, idempotentHint: false },
       _meta: toolMeta("Inspecting LocalMCP info", "LocalMCP info handled", CONTROL_SECURITY_SCHEMES),
       async handler(args, { authContext }) {
         const rawAction = typeof args?.action === "string" && args.action.trim() ? args.action.trim().toLowerCase() : "info";

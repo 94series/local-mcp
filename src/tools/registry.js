@@ -36,6 +36,20 @@ const AGENT_TOOLS = new Set([
   "agent_notify",
 ]);
 
+const ANNOTATION_DEFAULTS = Object.freeze({
+  readOnlyHint: false,
+  destructiveHint: true,
+  idempotentHint: false,
+  openWorldHint: true,
+});
+
+export function compactToolAnnotations(annotations) {
+  if (!annotations || typeof annotations !== "object") return annotations;
+  return Object.fromEntries(Object.entries(annotations).filter(([key, value]) =>
+    !Object.hasOwn(ANNOTATION_DEFAULTS, key) || value !== ANNOTATION_DEFAULTS[key]
+  ));
+}
+
 function stripControlPinFromSchema(schema) {
   if (!schema || typeof schema !== "object" || !schema.properties?.control_pin) {
     return schema;
@@ -160,14 +174,12 @@ export function createToolRegistry({
         if (isOAuth) {
           return inputSchema === descriptor.inputSchema ? descriptor : { ...descriptor, inputSchema };
         }
-        // Non-OAuth sessions omit ChatGPT-only _meta, title, and false boolean annotation hints to keep tool schemas lean.
-        const { _meta: _omitMeta, title: _omitTitle, annotations: rawAnn, ...lean } = descriptor;
-        const compactAnn = {};
-        if (rawAnn?.readOnlyHint) compactAnn.readOnlyHint = true;
-        if (rawAnn?.destructiveHint) compactAnn.destructiveHint = true;
+        // Omit only the protocol's explicit defaults; retain non-default and extension hints.
+        const { _meta: _omitMeta, title: _omitTitle, annotations, ...lean } = descriptor;
+        const compactAnnotations = compactToolAnnotations(annotations);
         return {
           ...lean,
-          ...(Object.keys(compactAnn).length > 0 ? { annotations: compactAnn } : {}),
+          ...(compactAnnotations && Object.keys(compactAnnotations).length ? { annotations: compactAnnotations } : {}),
           inputSchema,
         };
       });

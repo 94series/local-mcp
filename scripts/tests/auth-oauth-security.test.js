@@ -277,6 +277,13 @@ test("local desktop serves MCP without a tunnel and rejects foreign HTTP origins
     const client = new Client({ name: "local-mode-test", version: "1" });
     try {
       await client.connect(new StreamableHTTPClientTransport(new URL(state.connectorUrl)));
+      const sdkTools = (await client.listTools()).tools;
+      assert.deepEqual(sdkTools.find((tool) => tool.name === "read_file").annotations, {
+        readOnlyHint: true, destructiveHint: false, openWorldHint: false, idempotentHint: true,
+      });
+      for (const name of ["localmcp_info", "agent_project", "agent_register"]) {
+        assert.equal(sdkTools.find((tool) => tool.name === name).annotations?.idempotentHint ?? false, false);
+      }
       await client.callTool({ name: "agent_register", arguments: { agent_id: "mesh-fixture", engine: "custom", delivery_mode: "inbox" } });
       const agents = await client.callTool({ name: "agent_list", arguments: {} });
       assert.ok(agents.structuredContent.engines.some(engine => engine.engine === "dsh"));
@@ -400,6 +407,11 @@ test("ChatGPT secret-key mode strips mixed-auth securitySchemes while blocking u
     assert.equal(listModern.status, 200);
     const toolsModern = (await listModern.json()).result.tools;
     assert.ok(toolsModern.every(tool => tool._meta?.securitySchemes === undefined));
+    for (const tools of [toolsClassic, toolsModern]) {
+      assert.deepEqual(tools.find((tool) => tool.name === "read_file").annotations, {
+        readOnlyHint: true, destructiveHint: false, openWorldHint: false, idempotentHint: true,
+      });
+    }
   } finally {
     await manager.dispose();
   }
@@ -533,6 +545,10 @@ test("rotating secret key immediately revokes old secret, OAuth tokens/codes, UI
 
   const oauthRpcBefore = await mcpRpc({ authorization: `Bearer ${oldAccessToken}` }, "tools/list");
   assert.equal(oauthRpcBefore.status, 200);
+  const oauthToolsBefore = (await oauthRpcBefore.json()).result.tools;
+  assert.deepEqual(oauthToolsBefore.find((tool) => tool.name === "read_file").annotations, {
+    readOnlyHint: true, destructiveHint: false, openWorldHint: false, idempotentHint: true,
+  });
 
   // 3. Login to Web UI (/api/ui/login) and open live SSE stream (/api/ui/stream)
   const uiLoginRes = await fetch(`${origin}/api/ui/login`, {

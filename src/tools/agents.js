@@ -153,7 +153,7 @@ export function createAgentTools({ config, auth, agentHub, getAgentHub = null, e
         },
         additionalProperties: false,
       },
-      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: false },
       _meta: toolMeta("Managing agent project", "Agent project updated", CONTROL_SECURITY_SCHEMES),
       async handler(args, { authContext }) {
         const action = typeof args?.action === "string" ? args.action.trim().toLowerCase() : "list";
@@ -189,7 +189,7 @@ export function createAgentTools({ config, auth, agentHub, getAgentHub = null, e
         required: ["agent_id"],
         additionalProperties: false,
       },
-      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: false },
       _meta: toolMeta("Registering agent", "Agent registered", CONTROL_SECURITY_SCHEMES),
       async handler(args, { authContext }) {
         auth.requireCapability("ALLOW_AGENTS", config.state.allowAgents, args.control_pin, authContext);
