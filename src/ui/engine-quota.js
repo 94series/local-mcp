@@ -2292,7 +2292,7 @@ function parseAntigravityModelConfigs(rawConfigs) {
     if (entries.length === 0) return [];
     const dedup = new Map();
     for (const e of entries) {
-      const key = e.remainingPercent === null ? `unknown|${e.id}|${e.resetAt}` : `${Math.round(e.remainingPercent * 10)}|${e.resetAt}`;
+      const key = `${e.id}|${e.remainingPercent === null ? "unknown" : Math.round(e.remainingPercent * 10)}|${e.resetAt}`;
       if (!dedup.has(key)) dedup.set(key, { ...e, modelIds: [...e.modelIds] });
       else {
         const ids = dedup.get(key).modelIds;
@@ -2314,8 +2314,7 @@ function parseAntigravityModelConfigs(rawConfigs) {
         },
       ];
     }
-    let knownCount = 0;
-    return unique.filter((e) => e.remainingPercent === null || knownCount++ < 4).map((e, idx) => ({
+    return unique.map((e, idx) => ({
       id: `${prefix}-${idx}-${sanitizeQuotaText(e.id, 32)}`,
       name: sanitizeQuotaText(e.baseLabel || "Quota", 64),
       window: "Quota",
@@ -2447,16 +2446,13 @@ export async function collectAntigravityHubQuota({
   const groups = summaryGroups.length > 0 ? summaryGroups : modelGroups;
   if (summaryGroups.length > 0) {
     for (const modelGroup of modelGroups) {
-      const unknown = modelGroup.buckets.filter((bucket) => bucket.remainingPercent === null);
-      if (!unknown.length) continue;
+      const modelBuckets = modelGroup.buckets;
+      if (!modelBuckets.length) continue;
       const target = groups.find((group) => group.name.toLowerCase() === modelGroup.name.toLowerCase());
       if (!target) {
-        groups.push({ name: modelGroup.name, buckets: unknown });
+        groups.push({ name: modelGroup.name, buckets: modelBuckets });
       } else {
-        for (const bucket of unknown) {
-          const ids = bucket.modelIds || [];
-          if (!ids.length || !target.buckets.some((existing) => ids.every((id) => existing.modelIds?.includes(id)))) target.buckets.push(bucket);
-        }
+        target.buckets.push(...modelBuckets);
       }
     }
   }

@@ -2239,6 +2239,7 @@ test("Antigravity GetUserStatus direct RPC, GetCommandModelConfigs fallback, and
   let userTier = null;
   let summaryAvailable = false;
   let unknownGemini = false;
+  let manyKnownGemini = false;
   const server = createHttpServer((req, res) => {
     if (req.headers["x-codeium-csrf-token"] !== "test-csrf-token-ag") {
       res.writeHead(403, { "content-type": "application/json" });
@@ -2269,7 +2270,10 @@ test("Antigravity GetUserStatus direct RPC, GetCommandModelConfigs fallback, and
             ...(userTier ? { userTier } : {}),
             cascadeModelConfigData: {
               clientModelConfigs: [
-                ...(unknownGemini ? [
+                ...(manyKnownGemini ? [
+                  ...[0.9, 0.8, 0.7, 0.6, 0.5, 0].map((fraction, index) => ({ label: `Gemini Known ${index}`, modelId: `gemini-known-${index}`, quotaInfo: { remainingFraction: fraction, resetTime: "2026-12-14T01:22:04Z" } })),
+                  { label: "Gemini Unmapped", quotaInfo: { remainingFraction: 0.3, resetTime: "2026-12-14T01:22:04Z" } },
+                ] : unknownGemini ? [
                   ...["neon", "carbon", "helium", "hydrogen", "argon"].map((name) => ({ label: `Gemini ${name}`, modelId: `gemini-${name}`, quotaInfo: { resetTime: "2026-12-14T01:22:04Z" } })),
                   { label: "Gemini Empty", modelId: "gemini-empty", quotaInfo: { remainingFraction: 0, resetTime: "2026-12-14T01:22:04Z" } },
                 ] : [
@@ -2322,7 +2326,8 @@ test("Antigravity GetUserStatus direct RPC, GetCommandModelConfigs fallback, and
   assert.equal(hubOnly.groups.length, 2);
   assert.equal(hubOnly.groups[0].name, "Gemini Models");
   assert.equal(hubOnly.groups[0].buckets[0].remainingPercent, 42);
-  assert.deepEqual(hubOnly.groups[0].buckets[0].modelIds, ["gemini-4-neon-high", "gemini-pro-orchestrator-neon"]);
+  assert.deepEqual(hubOnly.groups[0].buckets[0].modelIds, ["gemini-4-neon-high"]);
+  assert.deepEqual(hubOnly.groups[0].buckets[1].modelIds, ["gemini-pro-orchestrator-neon"]);
   assert.equal(hubOnly.groups[1].name, "Claude and GPT models");
   assert.equal(hubOnly.groups[1].buckets[0].remainingPercent, 90);
 
@@ -2341,6 +2346,14 @@ test("Antigravity GetUserStatus direct RPC, GetCommandModelConfigs fallback, and
   assert.deepEqual(compact.tiers.find((tier) => tier.label.includes("Gemini neon")).modelIds, ["gemini-neon"]);
   assert.equal(compact.tiers.find((tier) => tier.label.includes("Gemini Empty")).remainingPct, 0);
   unknownGemini = false;
+
+  manyKnownGemini = true;
+  const manyKnown = await collectAntigravityQuota({ homeDir: home, env: {}, timeoutMs: 2000 });
+  const manyKnownBuckets = manyKnown.groups.find((group) => group.name === "Gemini Models").buckets;
+  assert.equal(manyKnownBuckets.length, 7);
+  assert.equal(manyKnownBuckets.find((bucket) => bucket.modelIds?.includes("gemini-known-5")).remainingPercent, 0);
+  assert.equal(formatCompactEngineQuota(manyKnown).tiers.find((tier) => tier.modelIds?.includes("gemini-known-5")).remainingPct, 0);
+  manyKnownGemini = false;
 
   userTier = { id: "g1-ultra-tier", name: "Google AI Ultra" };
   const ultraQuota = await collectAntigravityQuota({ homeDir: home, env: {}, timeoutMs: 2000 });
@@ -2365,13 +2378,15 @@ test("Antigravity GetUserStatus direct RPC, GetCommandModelConfigs fallback, and
   assert.equal(agyCliCallsWhenHubLive, 0);
   assert.equal(hubPreferred.quotaStatus, "ok");
   assert.equal(hubPreferred.planType, "Pro");
-  assert.equal(hubPreferred.groups[0].buckets.length, 3);
+  assert.equal(hubPreferred.groups[0].buckets.length, 5);
   assert.equal(hubPreferred.groups[0].buckets[0].window, "weekly");
   assert.equal(hubPreferred.groups[0].buckets[0].remainingPercent, 42);
   assert.equal(hubPreferred.groups[0].buckets[1].window, "5h");
   assert.equal(hubPreferred.groups[0].buckets[1].remainingPercent, 96);
   assert.equal(hubPreferred.groups[0].buckets[2].remainingPercent, null);
   assert.equal(hubPreferred.groups[0].buckets[2].usedPercent, null);
+  assert.deepEqual(hubPreferred.groups[0].buckets[3].modelIds, ["gemini-4-neon-high"]);
+  assert.deepEqual(hubPreferred.groups[0].buckets[4].modelIds, ["gemini-pro-orchestrator-neon"]);
 
   unknownGemini = true;
   const mixedQuota = await collectAntigravityQuota({ homeDir: home, env: {}, timeoutMs: 2000 });
@@ -2385,7 +2400,19 @@ test("Antigravity GetUserStatus direct RPC, GetCommandModelConfigs fallback, and
     assert.equal(bucket.usedPercent, null);
     assert.deepEqual(bucket.modelIds, [`gemini-${name}`]);
   }
+  assert.equal(mixedBuckets.find((bucket) => bucket.modelIds?.includes("gemini-empty")).remainingPercent, 0);
+  assert.equal(mixedBuckets.find((bucket) => bucket.id === "g5").modelIds, undefined);
   unknownGemini = false;
+
+  manyKnownGemini = true;
+  const summaryAndModels = await collectAntigravityQuota({ homeDir: home, env: {}, timeoutMs: 2000 });
+  const mixedKnown = summaryAndModels.groups.find((group) => group.name === "Gemini Models").buckets;
+  assert.equal(mixedKnown.filter((bucket) => bucket.modelIds?.some((id) => id.startsWith("gemini-known-"))).length, 6);
+  assert.equal(mixedKnown.find((bucket) => bucket.modelIds?.includes("gemini-known-5")).remainingPercent, 0);
+  assert.equal(mixedKnown.find((bucket) => bucket.name === "Gemini Unmapped").remainingPercent, 30);
+  assert.equal(mixedKnown.find((bucket) => bucket.name === "Gemini Unmapped").modelIds, undefined);
+  assert.equal(formatCompactEngineQuota(summaryAndModels).tiers.find((tier) => tier.modelIds?.includes("gemini-known-5")).remainingPct, 0);
+  manyKnownGemini = false;
 
   summaryAvailable = false;
   const cliFailureFallback = await collectAntigravityQuota({
