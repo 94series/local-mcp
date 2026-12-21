@@ -9295,60 +9295,53 @@ export default function App() {
                           Tong Li (QuietPhoenix) · Apache-2.0
                         </span>
                       </div>
-                      <div className="inline-grid w-[262px] shrink-0 grid-cols-[repeat(4,64px)] items-center gap-0.5">
-                        {[
-                          {
-                            key: "github",
-                            label: "GitHub",
-                            url: "https://github.com/ssesweb/local-mcp",
-                            title: dCopy.about.githubRepoTitle,
-                            star: false,
-                          },
-                          {
-                            key: "star",
-                            label: "Star",
-                            url: "https://github.com/ssesweb/local-mcp",
-                            star: true,
-                          },
-                          {
-                            key: "blog",
-                            label: dCopy.about.blogBtn,
-                            url: "https://www.quietphoenix.top",
-                            star: false,
-                          },
-                          {
-                            key: "x",
-                            label: "X",
-                            url: AUTHOR_X_URL,
-                            star: false,
-                          },
-                        ].map((link) => (
-                          <Button
-                            key={link.key}
-                            type="button"
-                            variant="outline"
-                            size="xs"
-                            className="w-full gap-0.5 overflow-hidden px-1 text-muted-foreground hover:text-foreground"
-                            title={link.title}
-                            onClick={() => api.invoke("openExternalUrl", { url: link.url })}
-                          >
-                            {link.star && (
-                              <Star size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} className={ICON_CLS.xs} />
-                            )}
-                            <span>{link.label}</span>
-                            <ArrowUpRight size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} className={ICON_CLS.xs} />
-                          </Button>
-                        ))}
-                      </div>
                     </div>
                     <div className="flex flex-col divide-y divide-border px-4">
                       {[
                         {
+                          key: "github",
+                          label: "GitHub",
+                          value: "ssesweb/local-mcp",
+                          actionLabel: "Star",
+                          actionTitle: dCopy.about.githubRepoTitle,
+                          actionStar: true,
+                          actionExternal: true,
+                          onAction: () =>
+                            api.invoke("openExternalUrl", {
+                              url: "https://github.com/ssesweb/local-mcp",
+                            }),
+                          copyText: "https://github.com/ssesweb/local-mcp",
+                          copyToast: dCopy.connect.copiedUrl,
+                        },
+                        {
+                          key: "blog",
+                          label: dCopy.about.blogBtn,
+                          value: "www.quietphoenix.top",
+                          actionLabel: dCopy.community.openLinkBtn,
+                          actionExternal: true,
+                          onAction: () =>
+                            api.invoke("openExternalUrl", {
+                              url: "https://www.quietphoenix.top",
+                            }),
+                          copyText: "https://www.quietphoenix.top",
+                          copyToast: dCopy.connect.copiedUrl,
+                        },
+                        {
+                          key: "x",
+                          label: "X",
+                          value: AUTHOR_X_HANDLE,
+                          actionLabel: dCopy.community.openLinkBtn,
+                          actionExternal: true,
+                          onAction: () => api.invoke("openExternalUrl", { url: AUTHOR_X_URL }),
+                          copyText: AUTHOR_X_URL,
+                          copyToast: dCopy.connect.copiedUrl,
+                        },
+                        {
                           key: "qq",
                           label: dCopy.about.qqGroupLabel,
                           value: AUTHOR_QQ_GROUP,
-                          scanLabel: dCopy.about.scanJoinBtn,
-                          onScan: () => {
+                          actionLabel: dCopy.about.scanJoinBtn,
+                          onAction: () => {
                             setCommunityQrTab("qq");
                             setManualCommunityOpen(true);
                           },
@@ -9359,8 +9352,8 @@ export default function App() {
                           key: "wechatAuthor",
                           label: dCopy.about.wechatLabel,
                           value: AUTHOR_WECHAT,
-                          scanLabel: dCopy.about.scanWechatBtn,
-                          onScan: () => {
+                          actionLabel: dCopy.about.scanWechatBtn,
+                          onAction: () => {
                             setCommunityQrTab("wechatAuthor");
                             setManualCommunityOpen(true);
                           },
@@ -9371,8 +9364,8 @@ export default function App() {
                           key: "wechatGroup",
                           label: dCopy.about.wechatGroupLabel,
                           value: WECHAT_GROUP_NAME,
-                          scanLabel: dCopy.about.scanJoinBtn,
-                          onScan: () => {
+                          actionLabel: dCopy.about.scanJoinBtn,
+                          onAction: () => {
                             setWechatQrSourceIdx((idx) =>
                               idx >= WECHAT_GROUP_QR_URLS.length ? 0 : idx
                             );
@@ -9386,8 +9379,8 @@ export default function App() {
                           key: "email",
                           label: dCopy.about.emailLabel,
                           value: getAuthorEmail(),
-                          scanLabel: dCopy.about.sendEmailBtn,
-                          onScan: async () => {
+                          actionLabel: dCopy.about.sendEmailBtn,
+                          onAction: async () => {
                             try {
                               await api.invoke("openExternalUrl", {
                                 url: `mailto:${getAuthorEmail()}`,
@@ -9408,16 +9401,27 @@ export default function App() {
                           <span className="min-w-0 truncate font-mono text-[13.5px] text-muted-foreground select-text">
                             {row.value}
                           </span>
-                          <div className="grid shrink-0 grid-flow-col auto-cols-[minmax(64px,auto)] items-center gap-0.5">
-                            {row.onScan && (
+                          <div className="grid w-[262px] shrink-0 grid-cols-[128px_128px] items-center gap-1.5">
+                            {row.onAction && (
                               <Button
                                 type="button"
                                 variant="outline"
                                 size="xs"
-                                className="w-full min-w-[64px] px-1.5"
-                                onClick={row.onScan}
+                                className={
+                                  row.copyText
+                                    ? "w-[128px] gap-1 px-2"
+                                    : "col-start-2 w-[128px] gap-1 px-2"
+                                }
+                                title={row.actionTitle}
+                                onClick={row.onAction}
                               >
-                                {row.scanLabel}
+                                {row.actionStar && (
+                                  <Star size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} className={ICON_CLS.xs} />
+                                )}
+                                <span>{row.actionLabel}</span>
+                                {row.actionExternal && (
+                                  <ArrowUpRight size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} className={ICON_CLS.xs} />
+                                )}
                               </Button>
                             )}
                             {row.copyText && (
@@ -9425,7 +9429,7 @@ export default function App() {
                                 type="button"
                                 variant="outline"
                                 size="xs"
-                                className="w-full min-w-[64px] px-1.5"
+                                className="w-[128px] px-2"
                                 onClick={async () => {
                                   await api.invoke("copyText", { text: row.copyText });
                                   pushToast(row.copyToast);
