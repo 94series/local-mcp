@@ -39,6 +39,11 @@ import {
 } from "./cli-runner.js";
 import { createDesktopDispatch, DESKTOP_WAKE } from "./codex-desktop.js";
 import { createCodexAppServerPool, lookupCodexThreadMetadata } from "./codex-rpc.js";
+import {
+  buildCodexLaunchInjection,
+  buildLocalMcpStdioServer,
+  mergeBotMcpServers,
+} from "../../bots/cli-inject.js";
 
 export function parseCodexLine(line, state) {
   try {
@@ -303,8 +308,9 @@ export function createCodexAdapter({
     },
     async dispatch({
       prompt, cwd, model, effort = "", mode = "", title = "", profile = "", foreground = false,
-      headless = false, sandbox = "", approvalPolicy = "", taskId, store,
+      headless = false, sandbox = "", approvalPolicy = "", botContext = null, config: dispatchConfig = null, taskId, store,
     }) {
+      const effectiveConfig = dispatchConfig || config || null;
       const wantsDesktop = profile === "desktop";
       const readOnly = wantsDesktop && (config?.isReadOnlyMode?.() ?? !(
         config?.state?.allowWrites || config?.state?.allowShell || config?.state?.allowUnsafeShell
@@ -364,6 +370,8 @@ export function createCodexAdapter({
             effort: effectiveEffort,
             ...(approval ? { approvalPolicy: approval } : {}),
             ...(restrictedSandbox ? { sandbox: restrictedSandbox } : {}),
+            botContext,
+            config: effectiveConfig,
             taskId,
             store,
           });
@@ -387,9 +395,37 @@ export function createCodexAdapter({
       if (["untrusted", "on-failure", "on-request", "never"].includes(String(mode || "").trim())) {
         args.push("-c", `approval_policy=${JSON.stringify(String(mode).trim())}`);
       }
+      let execCleanup = null;
+      if (botContext) {
+        const botId = String(botContext.botId || "").trim();
+        const localMcp = buildLocalMcpStdioServer({
+          config: effectiveConfig,
+          cwd: resolvedCwd || cwd || effectiveHome,
+          callerId: botId ? `bot:${botId}` : "codex:exec",
+          botContext,
+          modeId: approval || mode,
+          runtimeBaseDir: store?.baseDir || "",
+          homeDir: effectiveHome,
+          prefix: "codex-exec-mcp",
+        });
+        execCleanup = localMcp.cleanup;
+        const servers = mergeBotMcpServers({ localMcpServer: localMcp.server, botContext });
+        const injected = buildCodexLaunchInjection({
+          servers,
+          instructionsText: botContext.preamble || "",
+          homeDir: effectiveHome,
+          env: effectiveEnv,
+        });
+        args.push(...injected.cliConfigArgs);
+      }
       if (resolvedCwd) args.push("-C", resolvedCwd);
       args.push(prompt);
       const child = runSpawnCli({ bin, args, cwd: resolvedCwd || cwd, env: effectiveEnv, taskId, store, parseLine: parseCodexLine });
+      if (execCleanup && typeof child?.once === "function") {
+        child.once("exit", () => {
+          try { execCleanup(); } catch {}
+        });
+      }
       return {
         pid: child.pid || null,
         status: "working",
@@ -446,7 +482,8 @@ export function createCodexAdapter({
       }
       return { supported: false, reason: "no_active_codex_rpc_turn" };
     },
-    async pushMessage({ targetId = "", message, title = "", cwd, model = "", effort = "", mode = "", profile = "", deliveryMode = "auto", foreground = false, taskId, store, strictNativePermission = false }) {
+    async pushMessage({ targetId = "", message, title = "", cwd, model = "", effort = "", mode = "", profile = "", deliveryMode = "auto", foreground = false, taskId, store, strictNativePermission = false, botContext = null, config: dispatchConfig = null }) {
+      const effectiveConfig = dispatchConfig || config || null;
       const bin = findBin();
       const cliAuthed = Boolean(bin && inspectCodexAuth({ home: effectiveHome, env: effectiveEnv }).loggedIn);
       if (strictNativePermission && (!bin || !targetId || !cliAuthed || foreground || !resolveCodexApprovalPolicy(mode))) {
@@ -498,6 +535,8 @@ export function createCodexAdapter({
             ...(mode ? { approvalPolicy: mode } : {}),
             strictNativePermission,
             deliveryMode,
+            botContext,
+            config: effectiveConfig,
             taskId,
             store,
           });

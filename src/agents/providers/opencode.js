@@ -33,6 +33,11 @@ import {
   spawnAsyncCli,
 } from "./cli-runner.js";
 import { buildOpenCodeAuthHeaders, createOpenCodeRpcRuntime } from "./opencode-rpc.js";
+import {
+  buildLocalMcpStdioServer,
+  buildOpenCodeLaunchInjection,
+  mergeBotMcpServers,
+} from "../../bots/cli-inject.js";
 
 const loopbackUrlCaches = new Map();
 
@@ -131,6 +136,7 @@ export function parseOpenCodeLine(line, state) {
 }
 
 export function createOpenCodeAdapter({
+  config,
   findBin: findBinOverride,
   fetchImpl: fetchOverride,
   spawnCli: spawnCliOverride,
@@ -381,7 +387,8 @@ export function createOpenCodeAdapter({
     resolveSessionCwd(sessionId) {
       return findOpenCodeSessionContext(effectiveHome, sessionId, { env: effectiveEnv, platform: PLATFORM })?.cwd || "";
     },
-    async dispatch({ prompt, cwd, model = "", effort = "", mode = "", title = "", profile = "", foreground = false, taskId, store, bin: binOverride = "", env: envOverride = null }) {
+    async dispatch({ prompt, cwd, model = "", effort = "", mode = "", title = "", profile = "", foreground = false, botContext = null, config: dispatchConfig = null, taskId, store, bin: binOverride = "", env: envOverride = null }) {
+      const effectiveConfig = dispatchConfig || config || null;
       const targetCwd = resolveCwdPath(cwd);
       const binRes = resolveOpenCodeBin();
       const targetBin = binOverride || binRes.path;
@@ -500,15 +507,54 @@ export function createOpenCodeAdapter({
       if (cleanPermMode === "plan") args.push("--agent", "plan");
       if (cleanPermMode === "auto") args.push("--auto");
       args.push(prompt);
+      const ocCleanups = [];
+      let cliEnv = hasEnvOverrides ? effectiveRunEnv : undefined;
+      if (botContext) {
+        const botId = String(botContext.botId || "").trim();
+        const localMcp = buildLocalMcpStdioServer({
+          config: effectiveConfig,
+          cwd: targetCwd || cwd || effectiveHome,
+          callerId: botId ? `bot:${botId}` : "opencode:cli",
+          botContext,
+          modeId: cleanPermMode || mode,
+          runtimeBaseDir: store?.baseDir || "",
+          homeDir: effectiveHome,
+          prefix: "opencode-mcp",
+        });
+        ocCleanups.push(localMcp.cleanup);
+        const servers = mergeBotMcpServers({ localMcpServer: localMcp.server, botContext });
+        const injected = buildOpenCodeLaunchInjection({
+          servers,
+          instructionsText: botContext.preamble || "",
+          existingConfigContent: String(effectiveRunEnv?.OPENCODE_CONFIG_CONTENT || ""),
+          config: effectiveConfig,
+          homeDir: effectiveHome,
+        });
+        ocCleanups.push(injected.cleanup);
+        cliEnv = {
+          ...(effectiveRunEnv || {}),
+          ...injected.env,
+          ...(botId ? { LOCALMCP_BOT_ID: botId } : {}),
+          ...(botContext.botName ? { LOCALMCP_BOT_NAME: String(botContext.botName) } : {}),
+          ...(botContext.botHome ? { LOCALMCP_BOT_HOME: String(botContext.botHome) } : {}),
+        };
+      }
       const child = runSpawnCli({
         bin: targetBin,
         args,
         cwd: targetCwd || cwd,
-        ...(hasEnvOverrides ? { env: effectiveRunEnv } : {}),
+        ...(cliEnv ? { env: cliEnv } : {}),
         taskId,
         store,
         parseLine: parseOpenCodeLine,
       });
+      if (ocCleanups.length > 0 && typeof child?.once === "function") {
+        child.once("exit", () => {
+          while (ocCleanups.length > 0) {
+            try { ocCleanups.pop()?.(); } catch {}
+          }
+        });
+      }
       return {
         pid: child.pid || null,
         status: "working",

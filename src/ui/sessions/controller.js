@@ -1102,7 +1102,7 @@ export function createSessionController({
     }
   }
 
-  async function dispatchFollowUpNow(session, prompt, { model = "", effort = "", mode = "", clientMsgId = "", strictNativePermission = false } = {}) {
+  async function dispatchFollowUpNow(session, prompt, { model = "", effort = "", mode = "", clientMsgId = "", strictNativePermission = false, botContext = null } = {}) {
     const cleanPrompt = String(prompt || "").trim();
     if (!cleanPrompt) throw new Error("请输入内容");
     if (!config.state.allowAgents) {
@@ -1127,6 +1127,7 @@ export function createSessionController({
         ...(cleanModel ? { model: cleanModel } : {}),
         ...(cleanEffort ? { effort: cleanEffort } : {}),
         ...(cleanMode ? { mode: cleanMode } : {}),
+        ...(botContext ? { botContext } : {}),
         from_agent: "web-ui",
       });
       const t = res?.task || {};
@@ -1174,6 +1175,7 @@ export function createSessionController({
         ...(cleanModel ? { model: cleanModel } : {}),
         ...(cleanEffort ? { effort: cleanEffort } : {}),
         ...(cleanMode ? { mode: cleanMode } : {}),
+        ...(botContext ? { botContext } : {}),
         from_agent: "web-ui",
       });
       const reboundSid =
@@ -1233,6 +1235,8 @@ export function createSessionController({
       mode: cleanMode,
       strictNativePermission,
       asUser: true,
+      ...(botContext ? { botContext } : {}),
+      config,
       taskId: task.taskId,
       store: agentHub.store,
     });
@@ -1403,6 +1407,7 @@ export function createSessionController({
     effort = "",
     mode = "",
     profile = "",
+    botContext = null,
   }) {
     if (!config.state.allowAgents) {
       throw new Error("电脑端已关闭「智能体调度」权限");
@@ -1464,6 +1469,7 @@ export function createSessionController({
       ...(cleanModel ? { model: cleanModel } : {}),
       ...(cleanEffort ? { effort: cleanEffort } : {}),
       ...(cleanMode ? { mode: cleanMode } : {}),
+      ...(botContext ? { botContext } : {}),
       new_session: newSession !== false,
       title: summarizeTitle(cleanPrompt, "新建会话"),
       from_agent: "web-ui",
@@ -1504,6 +1510,7 @@ export function createSessionController({
     noQueueFallback = false,
     strictNativePermission = false,
     clientMsgId = "",
+    botContext = null,
   }) {
     const cleanPrompt = String(prompt || "").trim();
     if (!cleanPrompt) throw new Error("请输入内容");
@@ -1695,7 +1702,7 @@ export function createSessionController({
       }
       if (!wantInterrupt && !isAcpSession && !sessionSteerSupported) {
         if (!noQueueFallback && !cleanDeliveryMode && !steer && supportsLiveConcurrentPush) {
-          const dispatchedRes = await dispatchFollowUpNow(effectiveSession, cleanPrompt, { model, effort, mode: resolvedMode });
+          const dispatchedRes = await dispatchFollowUpNow(effectiveSession, cleanPrompt, { model, effort, mode: resolvedMode, botContext });
           return {
             ...dispatchedRes,
             engine: effectiveSession.engine,
@@ -1733,6 +1740,7 @@ export function createSessionController({
         ...(String(model || "").trim() ? { model: String(model).trim() } : {}),
         ...(normalizeEffortToken(effort) ? { effort: normalizeEffortToken(effort) } : {}),
         ...(resolvedMode ? { mode: resolvedMode } : {}),
+        ...(botContext ? { botContext } : {}),
         from_agent: "web-ui",
       });
       const t = res?.task || {};
@@ -1805,6 +1813,7 @@ export function createSessionController({
       mode: resolvedMode,
       strictNativePermission,
       clientMsgId: cleanClientMsgId,
+      botContext,
     });
     return {
       ...dispatchedRes,
@@ -2843,6 +2852,7 @@ export function createSessionController({
     mode = "",
     requestId = "",
     linkChain = true,
+    botContext = null,
   } = {}) {
     if (!config.state.allowAgents) {
       throw new Error("电脑端已关闭「智能体调度」权限");
@@ -2957,6 +2967,7 @@ export function createSessionController({
       ...(cleanModel ? { model: cleanModel } : {}),
       ...(cleanEffort ? { effort: cleanEffort } : {}),
       ...(cleanMode ? { mode: cleanMode } : {}),
+      ...(botContext ? { botContext } : {}),
       ...(useHook
         ? {
             contextBlocks: buildAcpHandoffPromptBlocks(snapshot, cleanPrompt),

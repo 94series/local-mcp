@@ -13,6 +13,7 @@ import {
 import { createBotFolderStore } from "./folders.js";
 import { createBotWorkerRegistry } from "./workers.js";
 import { createBotConnectorStore } from "./connectors.js";
+import { normalizeBotMcpServers } from "./cli-inject.js";
 
 export const BOT_MEMORY_LIMIT = 8000;
 
@@ -180,7 +181,7 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
       return base;
     });
   }
-  function create({ botId, id = botId || randomUUID(), ownerId = "", name, avatar = "", description = "", purpose = "", templateId = "", folderId = "", sortOrder = null, firstRun = null, importedFrom = null, homeDeviceId = deviceId, defaultEngine = "", defaultModel = "", defaultEffort = "", defaultCwd = "", defaultDistillEngine = "", permissions = { engineModes: {} }, skills = [], enabled = true, guardrails = {}, runtimeKind = "local", requestId = "", configHash = "" }) {
+  function create({ botId, id = botId || randomUUID(), ownerId = "", name, avatar = "", description = "", purpose = "", templateId = "", folderId = "", sortOrder = null, firstRun = null, importedFrom = null, homeDeviceId = deviceId, defaultEngine = "", defaultModel = "", defaultEffort = "", defaultCwd = "", defaultDistillEngine = "", permissions = { engineModes: {} }, skills = [], mcpServers = [], enabled = true, guardrails = {}, runtimeKind = "local", requestId = "", configHash = "" }) {
     validId(id);
     if (homeDeviceId !== deviceId) throw new Error("Only the home device can create a bot");
     if (get(id)) throw new Error("Bot already exists");
@@ -213,6 +214,7 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
     const safeAvatar = normalizeBotAvatar(avatar || (tpl ? tpl.avatar : ""));
     const createdAt = now();
     const mergedSkills = Array.isArray(skills) && skills.length ? skills : (tpl?.skills ? [...tpl.skills] : []);
+    const cleanMcpServers = normalizeBotMcpServers(mcpServers);
     const bot = {
       botId: id,
       ownerId,
@@ -233,6 +235,7 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
       defaultDistillEngine,
       permissions,
       skills: mergedSkills,
+      ...(cleanMcpServers.length ? { mcpServers: cleanMcpServers } : {}),
       enabled: Boolean(enabled),
       guardrails,
       createdAt,
@@ -287,14 +290,15 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
     return withWriteLock(() => {
       const bot = get(id);
       requireHome(bot);
-      const allowed = ["name", "avatar", "description", "purpose", "folderId", "sortOrder", "firstRun", "importedFrom", "defaultEngine", "defaultModel", "defaultEffort", "defaultCwd", "defaultDistillEngine", "permissions", "skills", "enabled", "guardrails"];
+      const allowed = ["name", "avatar", "description", "purpose", "folderId", "sortOrder", "firstRun", "importedFrom", "defaultEngine", "defaultModel", "defaultEffort", "defaultCwd", "defaultDistillEngine", "permissions", "skills", "mcpServers", "enabled", "guardrails"];
       for (const key of Object.keys(changes)) if (!allowed.includes(key)) throw new Error("Unsupported bot field");
       if (Object.hasOwn(changes, "permissions")) assertPermissions(changes.permissions);
-      const nextChanges = Object.hasOwn(changes, "avatar") ? { ...changes, avatar: normalizeBotAvatar(changes.avatar) } : changes;
+      const nextChanges = Object.hasOwn(changes, "avatar") ? { ...changes, avatar: normalizeBotAvatar(changes.avatar) } : { ...changes };
       if (Object.hasOwn(nextChanges, "purpose")) nextChanges.purpose = String(nextChanges.purpose || "").trim().slice(0, 500);
       if (Object.hasOwn(nextChanges, "folderId")) nextChanges.folderId = String(nextChanges.folderId || "").trim().slice(0, 100);
       if (Object.hasOwn(nextChanges, "sortOrder")) nextChanges.sortOrder = nextChanges.sortOrder === null ? null : Math.trunc(Number(nextChanges.sortOrder) || 0);
       if (Object.hasOwn(nextChanges, "firstRun")) nextChanges.firstRun = Boolean(nextChanges.firstRun);
+      if (Object.hasOwn(nextChanges, "mcpServers")) nextChanges.mcpServers = normalizeBotMcpServers(nextChanges.mcpServers);
       const next = { ...bot, ...nextChanges, updatedAt: now() };
       assertEngineSettings({ defaultEngine: next.defaultEngine === undefined ? "" : next.defaultEngine, defaultModel: next.defaultModel === undefined ? "" : next.defaultModel, defaultEffort: next.defaultEffort === undefined ? "" : next.defaultEffort, defaultCwd: next.defaultCwd === undefined ? "" : next.defaultCwd });
       atomicWrite(file(id, "bot.json"), `${JSON.stringify(next, null, 2)}\n`);
@@ -663,6 +667,7 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
     },
     list() { return readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => get(entry.name)).filter(Boolean); },
     pointerHistory(id) { validId(id); return db.prepare("SELECT device_id, engine, session_id, pointer_revision, changed_at FROM bot_switches WHERE bot_id = ? ORDER BY id").all(id).map((row) => ({ pointer: { deviceId: row.device_id, engine: row.engine, sessionId: row.session_id }, pointerRevision: row.pointer_revision, changedAt: row.changed_at })); },
+    botDir(id) { return dir(id); },
     folders,
     workers,
     connectors,

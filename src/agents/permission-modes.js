@@ -228,6 +228,21 @@ export function resolveAcpDispatchModeAndPolicy({ engine = "", mode = "", profil
   if (isAcpPolicyMode(cleanMode)) {
     return { modeId: "", policyMode: cleanMode };
   }
+  if (cleanEngine === "antigravity") {
+    const low = cleanMode.toLowerCase();
+    if (low === "turbo") {
+      return { modeId: "default", policyMode: "auto_approve" };
+    }
+    if (low === "request_review") {
+      return { modeId: "default", policyMode: "prompt_all" };
+    }
+    if (low === "auto") {
+      return { modeId: "auto", policyMode: profilePolicy || "balanced" };
+    }
+    if (low === "default") {
+      return { modeId: "default", policyMode: profilePolicy || "balanced" };
+    }
+  }
   if (cleanEngine === "cursor") {
     if (cleanMode === "yolo") return { modeId: "", policyMode: "auto_approve" };
     if (cleanMode === "default") return { modeId: "", policyMode: profilePolicy || "balanced" };

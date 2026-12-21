@@ -2666,6 +2666,7 @@ export class AgentHub {
       ttl_seconds,
       contextBlocks = null,
       handoffMeta = null,
+      botContext = null,
       _committeeSubtask = false,
     },
     { caller = null } = {}
@@ -3267,6 +3268,7 @@ export class AgentHub {
               effort,
               policyMode: acpModeCfg.policyMode,
               ...(Array.isArray(contextBlocks) && contextBlocks.length > 0 ? { contextBlocks } : {}),
+              ...(botContext ? { botContext } : {}),
               ...(sessCtx?.bin ? { executableOverride: sessCtx.bin } : {}),
               ...(sessCtx?.env ? { env: sessCtx.env } : {}),
             })) || task;
@@ -3302,6 +3304,8 @@ export class AgentHub {
             headless: Boolean(headless),
             ...(sessCtx?.bin ? { bin: sessCtx.bin } : {}),
             ...(sessCtx?.env ? { env: sessCtx.env } : {}),
+            ...(botContext ? { botContext } : {}),
+            config: this.config,
             taskId: task.taskId,
             store: this.store,
           });
@@ -3445,6 +3449,7 @@ export class AgentHub {
               effort: effectiveDispatchEffort,
               policyMode: acpModeCfg.policyMode,
               ...(Array.isArray(contextBlocks) && contextBlocks.length > 0 ? { contextBlocks } : {}),
+              ...(botContext ? { botContext } : {}),
             })) || task;
           transport = "acp";
           foregroundVisible = false;
@@ -3467,6 +3472,8 @@ export class AgentHub {
             profile,
             mode,
             ...(resolvedEngine === "codex" && (profile === "desktop" || profile === "rpc") ? { sandbox, approvalPolicy } : {}),
+            ...(botContext ? { botContext } : {}),
+            config: this.config,
             headless: Boolean(headless),
             taskId: task.taskId,
             store: this.store,

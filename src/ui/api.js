@@ -769,7 +769,7 @@ export function createUiRouter({
     if (keys.some((key) => store.isPrivateSession(key))) throw new Error("Bot sessions cannot be publicly shared.");
     const res = sessionCtl.getSessionDetail(cleanId, { limit: 2000, forceFullParse: true });
     const detail = res?.session || null;
-    if (detail && /\[Bot (?:SOUL|MEMORY|AGENTS)\]/.test(JSON.stringify(detail))) {
+    if (detail && /\[Bot (?:CONTEXT|SOUL|MEMORY|AGENTS)\]/.test(JSON.stringify(detail))) {
       throw new Error("Bot sessions cannot be publicly shared.");
     }
     return detail;
@@ -2080,6 +2080,7 @@ export function createUiRouter({
     getExternalBotAdapter,
     getOwnerId: () => roomService.getOwnerProfile()?.ownerId || "",
     sessionCtl,
+    config,
     getTask: (taskId) => agentHub?.store?.getTask?.(taskId) || null,
     recoverPrivateMemory,
     summarizeMemory: botMemorySummarize || createCodexMemorySummarizer({ agentHub, sessionCtl, getBotStore }),

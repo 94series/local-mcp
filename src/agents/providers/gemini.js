@@ -23,6 +23,10 @@ import {
   formatCuaDispatchResult,
   spawnAsyncCli,
 } from "./cli-runner.js";
+import {
+  prepareFolderContextForEngine,
+  resolveLocalMcpHostEndpoint,
+} from "../../bots/cli-inject.js";
 
 export function parseGeminiLine(line, state) {
   try {
@@ -35,6 +39,7 @@ export function parseGeminiLine(line, state) {
 }
 
 export function createGeminiCliAdapter({
+  config,
   findBin: findBinOverride,
   findBundled: findBundledOverride,
   spawnCli: spawnCliOverride,
@@ -145,7 +150,8 @@ export function createGeminiCliAdapter({
       });
       return applyAvailabilityToProbe(baseProbe, availability);
     },
-    async dispatch({ prompt, cwd, model, mode = "", foreground = false, title = "", taskId, store }) {
+    async dispatch({ prompt, cwd, model, mode = "", foreground = false, title = "", botContext = null, config: dispatchConfig = null, taskId, store }) {
+      const effectiveConfig = dispatchConfig || config || null;
       const bin = findBin();
       const cliReady = isCliReady(bin);
       const desktopExe = findBundled();
@@ -187,11 +193,30 @@ export function createGeminiCliAdapter({
         : "";
       if (cleanApproval === "yolo") args.push("--yolo");
       else if (cleanApproval) args.push("--approval-mode", cleanApproval);
+      let cliEnv = envOverride ? effectiveEnv : undefined;
+      if (botContext) {
+        const targetCwd = normalizedCwd || cwd;
+        const folderCtx = prepareFolderContextForEngine({
+          engine: "gemini",
+          cwd: targetCwd,
+          instructionsText: botContext.preamble || "",
+        });
+        const hostEndpoint = resolveLocalMcpHostEndpoint(effectiveConfig);
+        const botId = String(botContext.botId || "").trim();
+        cliEnv = {
+          ...(effectiveEnv || {}),
+          ...folderCtx.env,
+          ...(botId ? { LOCALMCP_BOT_ID: botId } : {}),
+          ...(botContext.botName ? { LOCALMCP_BOT_NAME: String(botContext.botName) } : {}),
+          ...(botContext.botHome ? { LOCALMCP_BOT_HOME: String(botContext.botHome) } : {}),
+          ...(hostEndpoint?.url ? { LOCALMCP_HOST_MCP_URL: hostEndpoint.url } : {}),
+        };
+      }
       const child = runSpawnCli({
         bin,
         args,
         cwd: normalizedCwd || cwd,
-        ...(envOverride ? { env: effectiveEnv } : {}),
+        ...(cliEnv ? { env: cliEnv } : {}),
         taskId,
         store,
         parseLine: parseGeminiLine,

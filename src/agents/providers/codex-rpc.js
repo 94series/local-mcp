@@ -10,6 +10,11 @@ import { sanitizeSensitiveText } from "../store.js";
 import { detectQuotaSignal, formatQuotaSystemMessage, formatUnverifiedResultMessage } from "../quota-signal.js";
 import { createTaskDiskLogger } from "../task-log.js";
 import { createJsonlRpcProcess } from "./jsonl-rpc.js";
+import {
+  buildCodexLaunchInjection,
+  buildLocalMcpStdioServer,
+  mergeBotMcpServers,
+} from "../../bots/cli-inject.js";
 
 const DEFAULT_IDLE_TTL_MS = 15 * 60_000;
 const INIT_TIMEOUT_MS = 12_000;
@@ -709,6 +714,7 @@ export function createCodexAppServerPool({
         initResult: null,
         idleTimer: null,
         rpc: null,
+        botCleanups: [],
       };
 
       const spawnWrapped =
@@ -733,6 +739,9 @@ export function createCodexAppServerPool({
         onRequest: (method, params, rpcId) => handleServerRequest(entry, method, params, rpcId),
         onExit: ({ error }) => {
           entry.closed = true;
+          while (entry.botCleanups?.length > 0) {
+            try { entry.botCleanups.pop()?.(); } catch {}
+          }
           if (clients.get(key) === entry) clients.delete(key);
           for (const run of Array.from(activeRunsByTaskId.values())) {
             if (run.entry === entry && !run.settled) {
@@ -814,6 +823,8 @@ export function createCodexAppServerPool({
     strictNativePermission = false,
     sandbox = "",
     deliveryMode = "auto",
+    botContext = null,
+    config = null,
     taskId = "",
     store = null,
   } = {}) {
@@ -857,31 +868,74 @@ export function createCodexAppServerPool({
       : "on-request";
     let resolvedThreadId = cleanThreadId;
     if (!resolvedThreadId) {
+      let botThreadConfig = null;
+      let botDevInstructions = "";
+      if (botContext) {
+        const botId = String(botContext.botId || "").trim();
+        const localMcp = buildLocalMcpStdioServer({
+          config,
+          cwd: cleanCwd,
+          callerId: botId ? `bot:${botId}` : "codex:rpc",
+          botContext,
+          modeId: cleanApprovalPolicy,
+          runtimeBaseDir: store?.baseDir || "",
+          homeDir,
+          prefix: "codex-mcp",
+        });
+        entry.botCleanups = entry.botCleanups || [];
+        entry.botCleanups.push(localMcp.cleanup);
+        const servers = mergeBotMcpServers({ localMcpServer: localMcp.server, botContext });
+        const injected = buildCodexLaunchInjection({
+          servers,
+          instructionsText: botContext.preamble || "",
+          codexHome: entry.initResult?.codexHome || resolveCodexHomeDir(homeDir, env),
+          homeDir,
+          env,
+        });
+        if (Object.keys(injected.threadConfig).length > 0) {
+          botThreadConfig = injected.threadConfig;
+        }
+        botDevInstructions = injected.developerInstructions || "";
+      }
       const baseStartParams = {
         cwd: cleanCwd,
         ...(effectiveModel ? { model: effectiveModel } : {}),
         approvalPolicy: cleanApprovalPolicy,
         ...(sandbox ? { sandbox } : {}),
       };
-      let started;
-      if (entry.supportsThreadSource !== false) {
+      const enrichedStartParams = {
+        ...baseStartParams,
+        ...(botThreadConfig ? { config: botThreadConfig } : {}),
+        ...(botDevInstructions ? { developerInstructions: botDevInstructions } : {}),
+      };
+      const startThreadWithFallback = async (params) => {
         try {
-          started = await entry.rpc.request("thread/start", {
-            ...baseStartParams,
-            threadSource: "user",
-          });
-        } catch (startErr) {
-          const msg = String(startErr?.message || "");
-          if (/threadSource|unknown field|invalid params|-32602/i.test(msg)) {
-            entry.supportsThreadSource = false;
-            started = await entry.rpc.request("thread/start", baseStartParams);
-          } else {
-            throw startErr;
+          return await entry.rpc.request("thread/start", params);
+        } catch (err) {
+          const msg = String(err?.message || "");
+          if (/unknown field|invalid params|-32602/i.test(msg)) {
+            if ("threadSource" in params) {
+              entry.supportsThreadSource = false;
+              const { threadSource: _ts, ...rest } = params;
+              return await startThreadWithFallback(rest);
+            }
+            if ("developerInstructions" in params) {
+              const { developerInstructions: _di, ...rest } = params;
+              return await startThreadWithFallback(rest);
+            }
+            if ("config" in params) {
+              const { config: _cfg, ...rest } = params;
+              return await startThreadWithFallback(rest);
+            }
           }
+          throw err;
         }
-      } else {
-        started = await entry.rpc.request("thread/start", baseStartParams);
-      }
+      };
+      const started = await startThreadWithFallback(
+        entry.supportsThreadSource !== false
+          ? { ...enrichedStartParams, threadSource: "user" }
+          : enrichedStartParams
+      );
       resolvedThreadId = String(started?.thread?.id || "").trim();
       if (!resolvedThreadId) {
         throw new Error("Codex app-server thread/start did not return thread id.");

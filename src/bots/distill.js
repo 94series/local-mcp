@@ -37,7 +37,7 @@ export function createCodexMemorySummarizer({ agentHub, sessionCtl, getBotStore,
     if (!supportsEngine(engine)) throw new Error("Memory engine is unavailable.");
     const detail = sessionCtl.getSessionDetail(sessionKey, { limit: 40, rawSegment: true });
     const timeline = Array.isArray(detail?.session?.timeline) ? detail.session.timeline : [];
-    const eligible = timeline.filter((item) => ["user", "assistant"].includes(item?.kind) && typeof item.text === "string" && item.text.trim() && !/\[Bot (?:SOUL|MEMORY|AGENTS)\]/.test(item.text));
+    const eligible = timeline.filter((item) => ["user", "assistant"].includes(item?.kind) && typeof item.text === "string" && item.text.trim() && !/\[Bot (?:CONTEXT|SOUL|MEMORY|AGENTS)\]/.test(item.text));
     if (eligible.length < 2) throw new Error("Not enough independent session messages to summarize.");
     const latest = [...eligible].reverse().find((item) => item.kind === "user") || eligible.at(-1);
     const excerpt = `${latest.kind}: ${latest.text.slice(0, 2000)}`;

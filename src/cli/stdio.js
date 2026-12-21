@@ -129,7 +129,10 @@ export async function startStdio(opts = {}, lang = "en", t = (en) => en, io = {}
   const sessionEnvFile = rawSessionEnvFile ? path.resolve(rawSessionEnvFile) : "";
   const hostEndpoint = parseTrustedLoopbackMcpUrl(sourceEnv.LOCALMCP_HOST_MCP_URL);
   const hostSecretKey = hostEndpoint ? String(sourceEnv.LOCALMCP_HOST_SECRET_KEY || "").trim() : "";
-  const callerId = String(sourceEnv.LOCALMCP_CALLER_ID || "stdio").trim().slice(0, 160) || "stdio";
+  const botId = String(sourceEnv.LOCALMCP_BOT_ID || "").trim().slice(0, 100);
+  const botName = String(sourceEnv.LOCALMCP_BOT_NAME || "").trim().slice(0, 160);
+  const botHome = String(sourceEnv.LOCALMCP_BOT_HOME || "").trim().slice(0, 1024);
+  const callerId = String(sourceEnv.LOCALMCP_CALLER_ID || (botId ? `bot:${botId}` : "stdio")).trim().slice(0, 160) || "stdio";
 
   // Scrub internal bridge secrets from live process.env so user shell tools never inherit them.
   if (sourceEnv === process.env) {
@@ -254,7 +257,17 @@ export async function startStdio(opts = {}, lang = "en", t = (en) => en, io = {}
     scope: "local.control",
     caller: { id: callerId, transport: "stdio" },
   };
-  const server = await registry.createStatelessMcpServer(authContext, { includeInstructions: true });
+  const botRuntimeInstructions = botId
+    ? [
+        `[LocalMCP Bot Runtime] Connected as LocalMCP Bot "${botName || botId}" (botId: ${botId}).`,
+        ...(botHome ? [`Bot home folder: ${botHome}`] : []),
+        "LocalMCP MCP tools are natively loaded in this session. Manage recurring schedules and event rules via LocalMCP Bot Automations.",
+      ].join("\n")
+    : "";
+  const server = await registry.createStatelessMcpServer(authContext, {
+    includeInstructions: true,
+    extraInstructions: botRuntimeInstructions,
+  });
   activeServer = server;
 
   if (sessionEnvFile || hostEndpoint) {

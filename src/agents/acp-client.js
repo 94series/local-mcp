@@ -1317,7 +1317,7 @@ export class AcpClient extends EventEmitter {
   /**
    * Load an existing ACP session with history replay via `session/load`.
    */
-  async loadSession({ sessionId, cwd = this.cwd, mcpServers = [], additionalDirectories, systemPrompt } = {}) {
+  async loadSession({ sessionId, cwd = this.cwd, mcpServers = [], additionalDirectories, systemPrompt, _meta } = {}) {
     if (!this.initialized) {
       throw new AcpClientError("AcpClient must be initialized before loadSession().", {
         code: ACP_ERROR_CODES.INVALID_REQUEST,
@@ -1345,6 +1345,7 @@ export class AcpClient extends EventEmitter {
     if (systemPrompt && this.agentCapabilities.sessionCapabilities?.systemPrompt) {
       params.systemPrompt = systemPrompt;
     }
+    if (_meta && typeof _meta === "object") params._meta = _meta;
     const state = createInitialSessionState(cleanId, resolvedCwd);
     this._sessions.set(cleanId, state);
     const result = await this._sendRequest("session/load", params);
@@ -1361,7 +1362,7 @@ export class AcpClient extends EventEmitter {
   /**
    * Resume an existing ACP session without history replay via `session/resume`.
    */
-  async resumeSession({ sessionId, cwd = this.cwd, mcpServers = [], additionalDirectories, systemPrompt } = {}) {
+  async resumeSession({ sessionId, cwd = this.cwd, mcpServers = [], additionalDirectories, systemPrompt, _meta } = {}) {
     if (!this.initialized) {
       throw new AcpClientError("AcpClient must be initialized before resumeSession().", {
         code: ACP_ERROR_CODES.INVALID_REQUEST,
@@ -1389,6 +1390,7 @@ export class AcpClient extends EventEmitter {
     if (systemPrompt && this.agentCapabilities.sessionCapabilities?.systemPrompt) {
       params.systemPrompt = systemPrompt;
     }
+    if (_meta && typeof _meta === "object") params._meta = _meta;
     const state = this._sessions.get(cleanId) || createInitialSessionState(cleanId, resolvedCwd);
     this._sessions.set(cleanId, state);
     const result = await this._sendRequest("session/resume", params);

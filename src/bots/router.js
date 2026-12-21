@@ -8,29 +8,61 @@ import { buildFirstRunGreeting, buildFirstRunPromptBlock, completeFirstRunIfElig
 import { matchEventAutomations } from "./automations.js";
 import { parseConnectorEvent } from "./connectors.js";
 import { BOT_IMPORT_EXPORT_PROMPT, applyImportPlan, buildImportPlan, findBotImportSources } from "./importer.js";
+import { buildBotPreamble, engineSupportsNativeLocalMcp, resolveLocalMcpHostEndpoint } from "./cli-inject.js";
 
 function deliveryResult(delivery) {
   const status = delivery.status === "running" && !delivery.task_id ? "uncertain" : delivery.status;
   return { ok: status !== "failed" && status !== "cancelled" && status !== "uncertain", deduplicated: true, deliveryId: delivery.delivery_id, status, taskId: delivery.task_id };
 }
 
-function renderBotContext(store, id) {
+function renderBotContext(store, id, { engine = "", config = null, isAcp = false } = {}) {
   const bot = store.get(id);
-  const parts = [["SOUL.md", "SOUL"], ["MEMORY.md", "MEMORY"], ["AGENTS.md", "AGENTS"]]
-    .map(([name, label]) => {
-      const content = store.readDocument(id, name);
-      return content ? `[Bot ${label}]\n${content}` : "";
-    }).filter(Boolean);
-  const topics = store.listMemoryTopics ? store.listMemoryTopics(id) : [];
-  if (topics.length) {
-    parts.push(`[Bot Memory Topics]\n${topics.map((t) => `- memory/${t}`).join("\n")}`);
-  }
+  const botHome = typeof store.botDir === "function" ? store.botDir(id) : "";
+  const soul = store.readDocument(id, "SOUL.md");
+  const memory = store.readDocument(id, "MEMORY.md");
+  const agents = store.readDocument(id, "AGENTS.md");
+  const memoryTopics = store.listMemoryTopics ? store.listMemoryTopics(id) : [];
+  const automations = store.readAutomations ? store.readAutomations(id) : [];
+  const connectors = store.connectors?.list ? store.connectors.list(id) : [];
   const firstRunBlock = buildFirstRunPromptBlock(bot);
-  if (firstRunBlock) parts.push(firstRunBlock);
-  return parts.join("\n\n");
+  const cleanEngine = String(engine || bot?.defaultEngine || "").trim().toLowerCase();
+  const hostEndpoint = resolveLocalMcpHostEndpoint(config);
+  const mcpMounted = engineSupportsNativeLocalMcp(cleanEngine, {
+    isAcp: isAcp || (cleanEngine === "antigravity" && Boolean(config?.state?.antigravityOfficialAcpOnly)),
+  });
+  return buildBotPreamble({
+    bot,
+    botHome,
+    soul,
+    memory,
+    agents,
+    memoryTopics,
+    automations,
+    connectors,
+    engine: cleanEngine,
+    mcpMounted,
+    localMcpUrl: hostEndpoint?.url || "",
+    firstRunBlock,
+  });
 }
 
-export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdapter = null, sessionCtl, getTask = () => null, recoverPrivateMemory = null, summarizeMemory = null, resolveAllowedPath = null, broadcastBotUpdate = null, readJsonBody, sendJson }) {
+function buildBotDispatchContext(store, id, { engine = "", preamble = "", config = null } = {}) {
+  const bot = store.get(id);
+  if (!bot) return null;
+  const botHome = typeof store.botDir === "function" ? store.botDir(id) : "";
+  const effectivePreamble = preamble || renderBotContext(store, id, { engine, config });
+  return {
+    botId: bot.botId,
+    botName: bot.name || bot.botId,
+    botHome,
+    engine: String(engine || bot.defaultEngine || "").trim().toLowerCase(),
+    preamble: effectivePreamble,
+    mcpServers: Array.isArray(bot.mcpServers) ? bot.mcpServers : [],
+    firstRun: Boolean(bot.firstRun),
+  };
+}
+
+export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdapter = null, sessionCtl, config = null, getTask = () => null, recoverPrivateMemory = null, summarizeMemory = null, resolveAllowedPath = null, broadcastBotUpdate = null, readJsonBody, sendJson }) {
   const distillers = new WeakMap();
   async function normalizeBotCwd(rawCwd) {
     const clean = String(rawCwd || "").trim();
@@ -483,11 +515,12 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
             store.failUnsentDelivery(id, body.deliveryId);
             throw new Error("Bot session changed; retry with a new deliveryId.");
           }
-          const context = renderBotContext(store, id);
+          const context = renderBotContext(store, id, { engine, config });
+          const botContext = buildBotDispatchContext(store, id, { engine, preamble: context, config });
           const effectiveCwd = await normalizeBotCwd(body.cwd || bot.defaultCwd || "");
           let result;
           try {
-            result = await sessionCtl.createNewSession({ engine, model: bot.defaultModel || "", effort: bot.defaultEffort || "", mode, cwd: effectiveCwd, prompt: context ? `${context}\n\n${content}` : content, newSession: true });
+            result = await sessionCtl.createNewSession({ engine, model: bot.defaultModel || "", effort: bot.defaultEffort || "", mode, cwd: effectiveCwd, prompt: context ? `${context}\n\n${content}` : content, newSession: true, botContext });
           } catch {
             sendJson(res, 202, { ok: false, deliveryId: body.deliveryId, status: "uncertain", error: "Session creation could not be confirmed; do not retry with a new id." });
             return true;
@@ -554,10 +587,11 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
             store.failUnsentDelivery(id, body.deliveryId);
             throw new Error("Bot session changed; retry with a new deliveryId.");
           }
-          const context = runtime.contextRevision === runtime.pointerRevision && runtime.injectedGeneration === runtime.contextGeneration ? "" : renderBotContext(store, id);
+          const context = runtime.contextRevision === runtime.pointerRevision && runtime.injectedGeneration === runtime.contextGeneration ? "" : renderBotContext(store, id, { engine: runtime.engine, config });
+          const botContext = buildBotDispatchContext(store, id, { engine: runtime.engine, preamble: context || renderBotContext(store, id, { engine: runtime.engine, config }), config });
           let result;
           try {
-            result = await sessionCtl.sendToSession({ id: sessionKey, prompt: context ? `${context}\n\n${content}` : content, model: String(bot.defaultModel || ""), effort: String(bot.defaultEffort || ""), mode, rawSegment: true, noQueueFallback: true, clientMsgId: body.deliveryId });
+            result = await sessionCtl.sendToSession({ id: sessionKey, prompt: context ? `${context}\n\n${content}` : content, model: String(bot.defaultModel || ""), effort: String(bot.defaultEffort || ""), mode, rawSegment: true, noQueueFallback: true, clientMsgId: body.deliveryId, botContext });
           } catch {
             sendJson(res, 202, { ok: false, deliveryId: body.deliveryId, status: "uncertain", error: "Delivery could not be confirmed; do not resend with a new id." });
             return true;
@@ -617,10 +651,11 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
             throw new Error("Bot session changed; retry with a new deliveryId.");
           }
           scheduleMemoryDistill(store, bot, `${runtime.engine}:${runtime.sessionId}`);
-          const context = renderBotContext(store, id);
+          const context = renderBotContext(store, id, { engine: targetEngine, config });
+          const botContext = buildBotDispatchContext(store, id, { engine: targetEngine, preamble: context, config });
           let result;
           try {
-            result = await sessionCtl.handoffSession({ fromSessionId: `${runtime.engine}:${runtime.sessionId}`, targetEngine, targetModel, targetEffort, mode, prompt: context ? `${context}\n\n${content}` : content });
+            result = await sessionCtl.handoffSession({ fromSessionId: `${runtime.engine}:${runtime.sessionId}`, targetEngine, targetModel, targetEffort, mode, prompt: context ? `${context}\n\n${content}` : content, botContext });
           } catch {
             sendJson(res, 202, { ok: false, deliveryId: body.deliveryId, status: "uncertain", error: "Handoff could not be confirmed; do not retry with a new id." });
             return true;

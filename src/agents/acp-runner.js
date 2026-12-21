@@ -15,50 +15,23 @@ import { isAcpPolicyMode, normalizeAcpPolicyMode } from "./permission-modes.js";
 import { resolveElectronNodeExecPath, shouldInjectElectronRunAsNode } from "./process-utils.js";
 import { sanitizeSensitiveText } from "./store.js";
 import { detectQuotaSignal, formatQuotaSystemMessage, formatUnverifiedResultMessage } from "./quota-signal.js";
+import {
+  STDIO_MCP_ENTRY_PATH,
+  buildAcpLaunchServers,
+  buildAcpSessionMeta,
+  buildLocalMcpStdioServer,
+  computeInternalChatMcpCapabilities,
+  mergeBotMcpServers,
+  prepareFolderContextForEngine,
+} from "../bots/cli-inject.js";
 
-const STDIO_MCP_ENTRY_PATH = fileURLToPath(new URL("../cli/stdio-entry.js", import.meta.url));
-const READ_ONLY_CHAT_MODES = new Set(["strict_deny", "read-only", "readonly", "plan", "ask", "untrusted"]);
+export { computeInternalChatMcpCapabilities };
 
 export function resolveAcpFinalResult(result, items, turnStartIdx) {
   const streamed = items.slice(turnStartIdx + 1).filter((item) => item.kind === "assistant").map((item) => item.text || "").join("\n");
   const structured = result?.structuredContent;
   const structuredText = structured && typeof structured === "object" && Object.keys(structured).length ? JSON.stringify(structured) : "";
   return [result?.text, streamed, structuredText].map((value) => sanitizeSensitiveText(String(value || "")).trim()).find(Boolean) || "";
-}
-
-export function computeInternalChatMcpCapabilities({ config = null, policyMode = "balanced", modeId = "" } = {}) {
-  const cleanPolicy = String(policyMode || "").trim().toLowerCase();
-  const cleanMode = String(modeId || "").trim().toLowerCase();
-  const isStrictDeny = cleanPolicy === "strict_deny";
-  const isReadOnlySession =
-    isStrictDeny || READ_ONLY_CHAT_MODES.has(cleanPolicy) || READ_ONLY_CHAT_MODES.has(cleanMode);
-  const hostState = config?.state || null;
-
-  if (!hostState) {
-    return {
-      isReadOnlySession,
-      ALLOW_WRITES: !isReadOnlySession,
-      ALLOW_SHELL: !isReadOnlySession,
-      ALLOW_UNSAFE_SHELL: !isReadOnlySession,
-      ALLOW_SCREENSHOT: false,
-      ALLOW_OPEN: false,
-      ALLOW_APPLESCRIPT: false,
-      ALLOW_GUI: false,
-      ALLOW_AGENTS: !isStrictDeny,
-    };
-  }
-
-  return {
-    isReadOnlySession,
-    ALLOW_WRITES: !isReadOnlySession && Boolean(hostState.allowWrites),
-    ALLOW_SHELL: !isReadOnlySession && Boolean(hostState.allowShell),
-    ALLOW_UNSAFE_SHELL: !isReadOnlySession && Boolean(hostState.allowUnsafeShell),
-    ALLOW_SCREENSHOT: !isStrictDeny && Boolean(hostState.allowScreenshot),
-    ALLOW_OPEN: !isReadOnlySession && Boolean(hostState.allowOpen),
-    ALLOW_APPLESCRIPT: !isReadOnlySession && Boolean(hostState.allowAppleScript),
-    ALLOW_GUI: !isReadOnlySession && Boolean(hostState.allowGui),
-    ALLOW_AGENTS: !isStrictDeny && hostState.allowAgents !== false,
-  };
 }
 
 const DEFAULT_POOL_IDLE_MS = 5 * 60_000;
@@ -410,53 +383,35 @@ export class AcpTaskManager {
   }
 
   _buildInternalMcpServers(entry) {
-    if (!this.enableInternalMcp || !entry || !existsSync(STDIO_MCP_ENTRY_PATH)) {
-      return [];
+    if (!entry) return [];
+    const botContext = entry.botContext || null;
+    const callerId = botContext?.botId
+      ? `bot:${botContext.botId}`
+      : entry.acpSessionId
+        ? `${entry.engine}:${entry.acpSessionId}`
+        : `${entry.engine}:acp`;
+    let localMcpServer = null;
+    if (this.enableInternalMcp && existsSync(STDIO_MCP_ENTRY_PATH)) {
+      const envFile = this._syncEntryMcpEnv(entry);
+      const built = buildLocalMcpStdioServer({
+        config: this.config,
+        cwd: entry.cwd,
+        callerId,
+        botContext,
+        policyMode: entry.policyMode,
+        modeId: entry.modeId,
+        envFile,
+        runtimeBaseDir: this.hub?.store?.baseDir || "",
+        homeDir: this.homeDir,
+      });
+      localMcpServer = built.server;
     }
-    const envFile = this._syncEntryMcpEnv(entry);
-    const resolvedCwd = path.resolve(String(entry.cwd || process.cwd()));
-    const needsElectronNode = shouldInjectElectronRunAsNode();
-    const nodeExec = needsElectronNode ? resolveElectronNodeExecPath() : process.execPath;
-    const modeFlag = entry.mcpReadOnly ? "--read-only" : "--full-control";
-    const uiLang = String(this.config?.state?.uiLanguage || "").trim();
-    const args = [
-      STDIO_MCP_ENTRY_PATH,
-      modeFlag,
-      "--root",
-      resolvedCwd,
-      ...(uiLang && uiLang !== "auto" ? ["--lang", uiLang] : []),
-    ];
-
-    const callerId = entry.acpSessionId
-      ? `${entry.engine}:${entry.acpSessionId}`
-      : `${entry.engine}:acp`;
-    const envList = [
-      ...(needsElectronNode ? [{ name: "ELECTRON_RUN_AS_NODE", value: "1" }] : []),
-      { name: "NO_UPDATE_NOTIFIER", value: "1" },
-      { name: "AGY_CLI_DISABLE_AUTO_UPDATE", value: "true" },
-      { name: "LOCALMCP_INTERNAL_CHAT", value: "1" },
-      ...(envFile ? [{ name: "LOCALMCP_SESSION_ENV_FILE", value: envFile }] : []),
-      { name: "LOCALMCP_CALLER_ID", value: callerId },
-    ];
-
-    const hostPort = Number(this.config?.state?.port || 0);
-    if (Number.isInteger(hostPort) && hostPort > 0 && hostPort <= 65535) {
-      const mcpPath = String(this.config?.state?.mcpPath || "/mcp").trim() || "/mcp";
-      envList.push({ name: "LOCALMCP_HOST_MCP_URL", value: `http://127.0.0.1:${hostPort}${mcpPath}` });
-      const secretKey = String(this.config?.state?.secretKey || "").trim();
-      if (secretKey) {
-        envList.push({ name: "LOCALMCP_HOST_SECRET_KEY", value: secretKey });
-      }
-    }
-
-    return [
-      {
-        name: "localmcp",
-        command: nodeExec,
-        args,
-        env: envList,
-      },
-    ];
+    const merged = mergeBotMcpServers({ localMcpServer, botContext });
+    return buildAcpLaunchServers({
+      engine: entry.engine,
+      servers: merged,
+      botId: botContext?.botId || null,
+    });
   }
 
   get hasCustomClientFactory() {
@@ -592,6 +547,7 @@ export class AcpTaskManager {
     acpArgs = [],
     executableOverride = "",
     env: extraEnv = null,
+    botContext = null,
   } = {}) {
     const cleanSid = String(sessionId || "").trim();
     const spec = this._resolveCommandSpec(engine, {
@@ -604,11 +560,23 @@ export class AcpTaskManager {
     const baseExactKey = cleanSid ? buildPoolKey({ engine: spec.engine, cwd, sessionId: cleanSid }) : "";
     const exactKey = baseExactKey && envDataHome ? `${baseExactKey}::${normalizePathKey(envDataHome)}` : baseExactKey;
 
+    const folderContext = botContext?.preamble
+      ? prepareFolderContextForEngine({ engine: spec.engine, cwd, instructionsText: botContext.preamble })
+      : { applied: false, env: {} };
     const def = resolveAcpAgentDefinition(spec.engine);
-    const mergedEnv =
-      def?.env || spec.env || extraEnv
-        ? { ...(def?.env || {}), ...(this.env || {}), ...(spec.env || {}), ...(extraEnv || {}) }
-        : this.env;
+    const botIdentityEnv = botContext?.botId
+      ? {
+          LOCALMCP_BOT_ID: String(botContext.botId),
+          ...(botContext.botName ? { LOCALMCP_BOT_NAME: String(botContext.botName) } : {}),
+          ...(botContext.botHome ? { LOCALMCP_BOT_HOME: String(botContext.botHome) } : {}),
+        }
+      : {};
+    const hasCustomEnv = Boolean(
+      def?.env || spec.env || extraEnv || Object.keys(folderContext.env).length || Object.keys(botIdentityEnv).length
+    );
+    const mergedEnv = hasCustomEnv
+      ? { ...(def?.env || {}), ...(this.env || {}), ...(spec.env || {}), ...(extraEnv || {}), ...folderContext.env, ...botIdentityEnv }
+      : this.env;
 
     const effectivePolicyMode = normalizeAcpPolicyMode(policyMode) || (policyMode && policyMode !== "default" ? String(policyMode) : "balanced");
 
@@ -695,6 +663,7 @@ export class AcpTaskManager {
       modeId: modeId && !isAcpPolicyMode(modeId) ? modeId : "",
       mcpSessionEnvFile: "",
       mcpReadOnly: false,
+      botContext: botContext || null,
       client,
       protocolVersion: 1,
       agentInfo: null,
@@ -729,10 +698,17 @@ export class AcpTaskManager {
     entry.agentCapabilities = init.agentCapabilities;
 
     const mcpServers = this._buildInternalMcpServers(entry);
+    const sessionMeta = botContext?.preamble
+      ? buildAcpSessionMeta({ engine: spec.engine, instructionsText: botContext.preamble, initResult: init })
+      : undefined;
     const callWithMcpFallback = async (fn, params) => {
       try {
         return await fn(params);
       } catch (err) {
+        if (err?.code === ACP_ERROR_CODES.INVALID_PARAMS && params?._meta) {
+          const { _meta: _ignored, ...withoutMeta } = params;
+          return await callWithMcpFallback(fn, withoutMeta);
+        }
         if (err?.code === ACP_ERROR_CODES.INVALID_PARAMS && Array.isArray(params?.mcpServers) && params.mcpServers.length > 0) {
           return await fn({ ...params, mcpServers: [] });
         }
@@ -746,7 +722,7 @@ export class AcpTaskManager {
       if (client.agentCapabilities?.loadSession) {
         try {
           entry.replaying = true;
-          await callWithMcpFallback((p) => client.loadSession(p), { sessionId: cleanSid, cwd, mcpServers });
+          await callWithMcpFallback((p) => client.loadSession(p), { sessionId: cleanSid, cwd, mcpServers, ...(sessionMeta ? { _meta: sessionMeta } : {}) });
           loaded = true;
         } catch (err) {
           if (err?.code !== ACP_ERROR_CODES.RESOURCE_NOT_FOUND && err?.code !== ACP_ERROR_CODES.METHOD_NOT_FOUND) {
@@ -760,7 +736,7 @@ export class AcpTaskManager {
       }
       if (!loaded && client.agentCapabilities?.sessionCapabilities?.resume) {
         try {
-          await callWithMcpFallback((p) => client.resumeSession(p), { sessionId: cleanSid, cwd, mcpServers });
+          await callWithMcpFallback((p) => client.resumeSession(p), { sessionId: cleanSid, cwd, mcpServers, ...(sessionMeta ? { _meta: sessionMeta } : {}) });
           loaded = true;
         } catch (err) {
           if (err?.code !== ACP_ERROR_CODES.RESOURCE_NOT_FOUND && err?.code !== ACP_ERROR_CODES.METHOD_NOT_FOUND) {
@@ -770,11 +746,11 @@ export class AcpTaskManager {
         }
       }
       if (!loaded) {
-        const created = await callWithMcpFallback((p) => client.newSession(p), { cwd, mcpServers });
+        const created = await callWithMcpFallback((p) => client.newSession(p), { cwd, mcpServers, ...(sessionMeta ? { _meta: sessionMeta } : {}) });
         effectiveSessionId = created.sessionId;
       }
     } else {
-      const created = await callWithMcpFallback((p) => client.newSession(p), { cwd, mcpServers });
+      const created = await callWithMcpFallback((p) => client.newSession(p), { cwd, mcpServers, ...(sessionMeta ? { _meta: sessionMeta } : {}) });
       effectiveSessionId = created.sessionId;
     }
 
@@ -980,6 +956,7 @@ export class AcpTaskManager {
     executableOverride = "",
     env = null,
     contextBlocks = null,
+    botContext = null,
   }) {
     if (!this.hub?.store) {
       throw new Error("AcpTaskManager requires an AgentHub instance.");
@@ -1001,6 +978,7 @@ export class AcpTaskManager {
         acpArgs,
         executableOverride,
         env,
+        botContext,
       });
     } catch (err) {
       this.startingTaskIds.delete(taskId);

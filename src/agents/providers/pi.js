@@ -14,6 +14,11 @@ import { detectQuotaSignal, formatQuotaSystemMessage, formatUnverifiedResultMess
 import { createTaskDiskLogger } from "../task-log.js";
 import { createBinResolver, guardMacAppQuarantine, resolveCwdPath } from "./bin-resolve.js";
 import { createJsonlRpcProcess } from "./jsonl-rpc.js";
+import {
+  buildLocalMcpStdioServer,
+  buildPiLaunchInjection,
+  mergeBotMcpServers,
+} from "../../bots/cli-inject.js";
 
 const DEFAULT_IDLE_TTL_MS = 5 * 60_000;
 
@@ -33,6 +38,7 @@ function extractPiAssistantText(msg) {
  * Create the native persistent bidirectional `pi --mode rpc` provider adapter.
  */
 export function createPiAdapter({
+  config,
   findBin: findBinOverride,
   spawnRpc: spawnRpcOverride,
   checkQuarantine,
@@ -243,14 +249,15 @@ export function createPiAdapter({
     }
   }
 
-  async function acquireSession({ bin, cwd, sessionId = "", model = "", effort = "", mode = "" } = {}) {
+  async function acquireSession({ bin, cwd, sessionId = "", model = "", effort = "", mode = "", botContext = null, config: dispatchConfig = null, runtimeBaseDir = "" } = {}) {
     if (closing) throw new Error("Pi RPC provider is closed.");
     const cleanSid = String(sessionId || "").trim();
     const cleanModel = String(model || "").trim();
     const cleanEffort = normalizeEffortToken(effort);
     const cleanMode = resolvePiPermissionMode(mode);
     const wantReadOnlyTools = cleanMode === "read-only";
-    const key = cleanSid ? `sid:${cleanSid}` : `cwd:${cwd}`;
+    const botId = String(botContext?.botId || "").trim();
+    const key = cleanSid ? `sid:${cleanSid}` : botId ? `bot:${botId}::${cwd}` : `cwd:${cwd}`;
     const existing = sessions.get(key);
     const toolsChanged = Boolean(existing && cleanMode && Boolean(existing.readOnlyTools) !== wantReadOnlyTools);
     if (existing && !existing.rpc.closed && !toolsChanged) {
@@ -290,6 +297,44 @@ export function createPiAdapter({
       args.push("--tools", "read,grep,find,ls");
     }
 
+    const cleanups = [];
+    let spawnEnv = effectiveEnv;
+    const effectiveConfig = dispatchConfig || config || null;
+    if (botContext) {
+      const localMcp = buildLocalMcpStdioServer({
+        config: effectiveConfig,
+        cwd: cwd || effectiveHome,
+        callerId: botId ? `bot:${botId}` : "pi:rpc",
+        botContext,
+        modeId: cleanMode || mode,
+        runtimeBaseDir,
+        homeDir: effectiveHome,
+        prefix: "pi-mcp",
+      });
+      cleanups.push(localMcp.cleanup);
+      const servers = mergeBotMcpServers({ localMcpServer: localMcp.server, botContext });
+      const injected = buildPiLaunchInjection({
+        servers,
+        instructionsText: botContext.preamble || "",
+        config: effectiveConfig,
+        homeDir: effectiveHome,
+      });
+      cleanups.push(injected.cleanup);
+      args.push(...injected.args);
+      spawnEnv = {
+        ...(effectiveEnv || {}),
+        ...injected.env,
+        ...(botId ? { LOCALMCP_BOT_ID: botId } : {}),
+        ...(botContext.botName ? { LOCALMCP_BOT_NAME: String(botContext.botName) } : {}),
+        ...(botContext.botHome ? { LOCALMCP_BOT_HOME: String(botContext.botHome) } : {}),
+      };
+    }
+    const runCleanups = () => {
+      while (cleanups.length > 0) {
+        try { cleanups.pop()?.(); } catch {}
+      }
+    };
+
     const entry = {
       key,
       cwd,
@@ -314,11 +359,12 @@ export function createPiAdapter({
       bin,
       args,
       cwd: cwd || effectiveHome,
-      env: effectiveEnv,
+      env: spawnEnv,
       spawnImpl: spawnWrapped,
       diagnosticName: "Pi RPC",
       onEvent: (evt) => handlePiEvent(entry, evt),
       onExit: ({ error }) => {
+        runCleanups();
         entry.isStreaming = false;
         if (sessions.get(entry.key) === entry) sessions.delete(entry.key);
         if (entry.activeRun && !entry.activeRun.settled) {
@@ -388,7 +434,7 @@ export function createPiAdapter({
       });
       return applyAvailabilityToProbe(baseProbe, availability);
     },
-    async dispatch({ prompt, cwd, model = "", effort = "", mode = "", taskId, store } = {}) {
+    async dispatch({ prompt, cwd, model = "", effort = "", mode = "", botContext = null, config: dispatchConfig = null, taskId, store } = {}) {
       const bin = findBin();
       if (!bin) throw new Error("Pi CLI is not installed on this machine.");
       await guardMacAppQuarantine({ engine: "pi", bin, checkQuarantine, allowCuaFallback: false });
@@ -400,7 +446,7 @@ export function createPiAdapter({
         env: effectiveEnv,
         allowNativeFallback: true,
       });
-      const entry = await acquireSession({ bin, cwd: resolvedCwd, model: effectiveModel, effort: effectiveEffort, mode });
+      const entry = await acquireSession({ bin, cwd: resolvedCwd, model: effectiveModel, effort: effectiveEffort, mode, botContext, config: dispatchConfig || config || null, runtimeBaseDir: store?.baseDir || "" });
 
       const diskLogger =
         taskId && store
@@ -512,12 +558,12 @@ export function createPiAdapter({
         store,
       });
     },
-    async pushMessage({ targetId = "", message, cwd, model = "", effort = "", mode = "", deliveryMode = "auto", taskId, store } = {}) {
+    async pushMessage({ targetId = "", message, cwd, model = "", effort = "", mode = "", deliveryMode = "auto", botContext = null, config: dispatchConfig = null, taskId, store } = {}) {
       const bin = findBin();
       if (!bin) throw new Error("Pi CLI is not installed on this machine.");
       await guardMacAppQuarantine({ engine: "pi", bin, checkQuarantine, allowCuaFallback: false });
       const resolvedCwd = resolveCwdPath(cwd) || effectiveHome;
-      const entry = await acquireSession({ bin, cwd: resolvedCwd, sessionId: targetId, model, effort, mode });
+      const entry = await acquireSession({ bin, cwd: resolvedCwd, sessionId: targetId, model, effort, mode, botContext, config: dispatchConfig || config || null, runtimeBaseDir: store?.baseDir || "" });
 
       const diskLogger =
         taskId && store

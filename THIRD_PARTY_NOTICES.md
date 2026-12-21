@@ -10,7 +10,8 @@ adapted from the following open-source project.
 Portions of the Bot system — including the 24 built-in Bot templates catalog,
 Bot home folder layout conventions (`SOUL.md`, `MEMORY.md`, `AGENTS.md`,
 `CLAUDE.md`, `memory/`), first-run guidance flow, sidebar folder/search model,
-and cross-app Bot import source discovery and plan schema — were adapted from
+cross-app Bot import source discovery and plan schema, and per-session Bot-to-CLI
+MCP/instructions injection (`src/bots/cli-inject.js`) — were adapted from
 Orca (commit `a3c5d0e`).
 
 MIT License

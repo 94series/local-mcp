@@ -299,13 +299,16 @@ export function createToolRegistry({
     return mcpSdkPromise;
   }
 
-  async function createStatelessMcpServer(authContext, { includeInstructions = true } = {}) {
+  async function createStatelessMcpServer(authContext, { includeInstructions = true, extraInstructions = "" } = {}) {
     const { Server, CallToolRequestSchema, ListToolsRequestSchema } = await loadMcpSdk();
+    const baseInstructions = includeInstructions ? getInstructions(authContext) : "";
+    const cleanExtra = String(extraInstructions || "").trim();
+    const mergedInstructions = [baseInstructions, cleanExtra].filter(Boolean).join("\n\n");
     const server = new Server(
       { name: config.state.serverName, version: config.state.version },
       {
         capabilities: { tools: { listChanged: true } },
-        ...(includeInstructions ? { instructions: getInstructions(authContext) } : {}),
+        ...(mergedInstructions ? { instructions: mergedInstructions } : {}),
       }
     );
 

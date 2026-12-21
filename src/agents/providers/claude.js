@@ -35,6 +35,11 @@ import {
   spawnAsyncCli,
 } from "./cli-runner.js";
 import { createClaudeStreamPool } from "./claude-rpc.js";
+import {
+  buildClaudeLaunchInjection,
+  buildLocalMcpStdioServer,
+  mergeBotMcpServers,
+} from "../../bots/cli-inject.js";
 
 export function checkClaudeErrorText(rawText, state, { allowQuota = true } = {}) {
   const text = String(rawText || "").trim();
@@ -93,6 +98,7 @@ export function parseClaudeLine(line, state) {
 }
 
 export function createClaudeAdapter({
+  config,
   findBin: findBinOverride,
   spawnCli: spawnCliOverride,
   streamRpc: streamRpcOption,
@@ -320,7 +326,8 @@ export function createClaudeAdapter({
       }
       return { supported: false, reason: "no_active_claude_stream_or_inbox" };
     },
-    async dispatch({ prompt, cwd, model, effort = "", mode = "", profile = "", title = "", foreground = false, taskId, store }) {
+    async dispatch({ prompt, cwd, model, effort = "", mode = "", profile = "", title = "", foreground = false, botContext = null, config: dispatchConfig = null, taskId, store }) {
+      const effectiveConfig = dispatchConfig || config || null;
       const bin = findBin();
       const normalizedCwd = resolveCwdPath(cwd);
       const cliAuthed = Boolean(bin && checkAuth(bin).loggedIn);
@@ -355,6 +362,8 @@ export function createClaudeAdapter({
             model: effectiveModel,
             effort: effectiveEffort,
             mode,
+            botContext,
+            config: effectiveConfig,
             taskId,
             store,
           });
@@ -370,16 +379,56 @@ export function createClaudeAdapter({
       if (cleanEffort) args.push("--effort", cleanEffort);
       const cleanPermMode = resolveClaudePermissionMode(mode);
       if (cleanPermMode) args.push("--permission-mode", cleanPermMode);
+      const cliCleanups = [];
+      let cliEnv = envOverride ? effectiveEnv : undefined;
+      if (botContext) {
+        const botId = String(botContext.botId || "").trim();
+        const localMcp = buildLocalMcpStdioServer({
+          config: effectiveConfig,
+          cwd: normalizedCwd || cwd || effectiveHome,
+          callerId: botId ? `bot:${botId}` : "claude:cli",
+          botContext,
+          modeId: cleanPermMode || mode,
+          runtimeBaseDir: store?.baseDir || "",
+          homeDir: effectiveHome,
+          prefix: "claude-cli-mcp",
+        });
+        cliCleanups.push(localMcp.cleanup);
+        const servers = mergeBotMcpServers({ localMcpServer: localMcp.server, botContext });
+        const injected = buildClaudeLaunchInjection({
+          servers,
+          instructionsText: botContext.preamble || "",
+          config: effectiveConfig,
+          homeDir: effectiveHome,
+        });
+        cliCleanups.push(injected.cleanup);
+        args.push(...injected.args);
+        if (botId) {
+          cliEnv = {
+            ...(effectiveEnv || {}),
+            LOCALMCP_BOT_ID: botId,
+            ...(botContext.botName ? { LOCALMCP_BOT_NAME: String(botContext.botName) } : {}),
+            ...(botContext.botHome ? { LOCALMCP_BOT_HOME: String(botContext.botHome) } : {}),
+          };
+        }
+      }
       const child = runSpawnCli({
         bin,
         args,
         cwd: normalizedCwd || cwd,
-        ...(envOverride ? { env: effectiveEnv } : {}),
+        ...(cliEnv ? { env: cliEnv } : {}),
         taskId,
         store,
         parseLine: parseClaudeLine,
         parseStderr: true,
       });
+      if (cliCleanups.length > 0 && typeof child?.once === "function") {
+        child.once("exit", () => {
+          while (cliCleanups.length > 0) {
+            try { cliCleanups.pop()?.(); } catch {}
+          }
+        });
+      }
       return {
         pid: child.pid || null,
         status: "working",
@@ -389,7 +438,8 @@ export function createClaudeAdapter({
         foregroundVisible: false,
       };
     },
-    async pushMessage({ targetId = "", message, title = "", cwd, model = "", effort = "", mode = "", profile = "", deliveryMode = "auto", fromAgent = "local-mcp", foreground = false, taskId, store }) {
+    async pushMessage({ targetId = "", message, title = "", cwd, model = "", effort = "", mode = "", profile = "", deliveryMode = "auto", fromAgent = "local-mcp", foreground = false, botContext = null, config: dispatchConfig = null, taskId, store }) {
+      const effectiveConfig = dispatchConfig || config || null;
       let armedTarget = targetId ? getArmedSession(targetId) : null;
       if (!armedTarget && !targetId) {
         const armedList = getArmedSessions();
@@ -479,6 +529,8 @@ export function createClaudeAdapter({
             effort,
             mode,
             deliveryMode,
+            botContext,
+            config: effectiveConfig,
             taskId,
             store,
           });
@@ -495,7 +547,47 @@ export function createClaudeAdapter({
       if (cleanEffort) args.push("--effort", cleanEffort);
       const cleanPermMode = resolveClaudePermissionMode(mode);
       if (cleanPermMode) args.push("--permission-mode", cleanPermMode);
-      const child = runSpawnCli({ bin, args, cwd: effectiveCwd, taskId, store, parseLine: parseClaudeLine, parseStderr: true });
+      const cliCleanups = [];
+      let cliEnv = envOverride ? effectiveEnv : undefined;
+      if (botContext) {
+        const botId = String(botContext.botId || "").trim();
+        const localMcp = buildLocalMcpStdioServer({
+          config: effectiveConfig,
+          cwd: effectiveCwd || effectiveHome,
+          callerId: botId ? `bot:${botId}` : "claude:cli",
+          botContext,
+          modeId: cleanPermMode || mode,
+          runtimeBaseDir: store?.baseDir || "",
+          homeDir: effectiveHome,
+          prefix: "claude-resume-mcp",
+        });
+        cliCleanups.push(localMcp.cleanup);
+        const servers = mergeBotMcpServers({ localMcpServer: localMcp.server, botContext });
+        const injected = buildClaudeLaunchInjection({
+          servers,
+          instructionsText: "",
+          config: effectiveConfig,
+          homeDir: effectiveHome,
+        });
+        cliCleanups.push(injected.cleanup);
+        args.push(...injected.args);
+        if (botId) {
+          cliEnv = {
+            ...(effectiveEnv || {}),
+            LOCALMCP_BOT_ID: botId,
+            ...(botContext.botName ? { LOCALMCP_BOT_NAME: String(botContext.botName) } : {}),
+            ...(botContext.botHome ? { LOCALMCP_BOT_HOME: String(botContext.botHome) } : {}),
+          };
+        }
+      }
+      const child = runSpawnCli({ bin, args, cwd: effectiveCwd, ...(cliEnv ? { env: cliEnv } : {}), taskId, store, parseLine: parseClaudeLine, parseStderr: true });
+      if (cliCleanups.length > 0 && typeof child?.once === "function") {
+        child.once("exit", () => {
+          while (cliCleanups.length > 0) {
+            try { cliCleanups.pop()?.(); } catch {}
+          }
+        });
+      }
       return {
         delivered: true,
         transport: "claude_cli",

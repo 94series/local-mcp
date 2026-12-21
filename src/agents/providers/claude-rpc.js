@@ -10,6 +10,11 @@ import { detectQuotaSignal, formatQuotaSystemMessage, formatUnverifiedResultMess
 import { createTaskDiskLogger } from "../task-log.js";
 import { resolveCwdPath } from "./bin-resolve.js";
 import { createJsonlRpcProcess } from "./jsonl-rpc.js";
+import {
+  buildClaudeLaunchInjection,
+  buildLocalMcpStdioServer,
+  mergeBotMcpServers,
+} from "../../bots/cli-inject.js";
 
 const DEFAULT_IDLE_TTL_MS = 15 * 60_000;
 
@@ -217,11 +222,12 @@ export function createClaudeStreamPool({
     }
   }
 
-  async function acquireSession({ bin, cwd, sessionId = "", model = "", effort = "", mode = "" } = {}) {
+  async function acquireSession({ bin, cwd, sessionId = "", model = "", effort = "", mode = "", botContext = null, config = null, runtimeBaseDir = "" } = {}) {
     if (closing) throw new Error("Claude stream-json pool is closed.");
     const cleanSid = String(sessionId || "").trim();
     const cleanPermMode = resolveClaudePermissionMode(mode);
-    const key = cleanSid ? `sid:${cleanSid}` : `new:${randomUUID()}`;
+    const botId = String(botContext?.botId || "").trim();
+    const key = cleanSid ? `sid:${cleanSid}` : botId ? `bot:${botId}:${randomUUID()}` : `new:${randomUUID()}`;
     const existing = cleanSid ? sessions.get(`sid:${cleanSid}`) : null;
     const modeChanged = Boolean(existing && cleanPermMode && existing.lastMode !== cleanPermMode && !existing.activeRun);
     if (existing && !existing.rpc.closed && !modeChanged) {
@@ -248,6 +254,44 @@ export function createClaudeStreamPool({
       args.push("--permission-mode", cleanPermMode);
     }
 
+    const cleanups = [];
+    let spawnEnv = env;
+    if (botContext) {
+      const localMcp = buildLocalMcpStdioServer({
+        config,
+        cwd: cwd || homeDir,
+        callerId: botId ? `bot:${botId}` : "claude:rpc",
+        botContext,
+        modeId: cleanPermMode || mode,
+        runtimeBaseDir,
+        homeDir,
+        prefix: "claude-mcp",
+      });
+      cleanups.push(localMcp.cleanup);
+      const servers = mergeBotMcpServers({ localMcpServer: localMcp.server, botContext });
+      const injected = buildClaudeLaunchInjection({
+        servers,
+        instructionsText: botContext.preamble || "",
+        config,
+        homeDir,
+      });
+      cleanups.push(injected.cleanup);
+      args.push(...injected.args);
+      if (botId) {
+        spawnEnv = {
+          ...(env || {}),
+          LOCALMCP_BOT_ID: botId,
+          ...(botContext.botName ? { LOCALMCP_BOT_NAME: String(botContext.botName) } : {}),
+          ...(botContext.botHome ? { LOCALMCP_BOT_HOME: String(botContext.botHome) } : {}),
+        };
+      }
+    }
+    const runCleanups = () => {
+      while (cleanups.length > 0) {
+        try { cleanups.pop()?.(); } catch {}
+      }
+    };
+
     const entry = {
       key,
       bin,
@@ -258,6 +302,7 @@ export function createClaudeStreamPool({
       activeRun: null,
       pendingControl: new Map(),
       rpc: null,
+      cleanup: runCleanups,
     };
 
     const spawnWrapped =
@@ -270,11 +315,12 @@ export function createClaudeStreamPool({
       bin,
       args,
       cwd: cwd || homeDir,
-      env,
+      env: spawnEnv,
       spawnImpl: spawnWrapped,
       diagnosticName: "Claude stream-json",
       onEvent: (evt) => handleClaudeEvent(entry, evt),
       onExit: ({ error }) => {
+        runCleanups();
         for (const [k, v] of sessions.entries()) {
           if (v === entry) sessions.delete(k);
         }
@@ -310,6 +356,8 @@ export function createClaudeStreamPool({
     effort = "",
     mode = "",
     deliveryMode = "auto",
+    botContext = null,
+    config = null,
     taskId = "",
     store = null,
   } = {}) {
@@ -333,6 +381,9 @@ export function createClaudeStreamPool({
       model: defaults.model,
       effort: defaults.effort,
       mode,
+      botContext,
+      config,
+      runtimeBaseDir: store?.baseDir || "",
     });
 
     const diskLogger =
