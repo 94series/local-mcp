@@ -307,10 +307,12 @@ function createFakeDomEnvironment() {
   return { doc, win, FakeEvent };
 }
 
-test("CI workflow enables automated checks on both main and preview branches", () => {
+test("CI workflow runs split fast/browser pools on main pushes and PRs without duplicating preview release CI", () => {
   const ciYaml = readFileSync(path.join(REPO_ROOT, ".github", "workflows", "ci.yml"), "utf8");
-  assert.match(ciYaml, /push:\s*\r?\n\s*branches:\s*\[main,\s*preview\]/);
+  assert.match(ciYaml, /push:\s*\r?\n\s*branches:\s*\[main\]/);
   assert.match(ciYaml, /pull_request:\s*\r?\n\s*branches:\s*\[main,\s*preview\]/);
+  assert.match(ciYaml, /LOCALMCP_TEST_POOL:\s*"fast"/);
+  assert.match(ciYaml, /LOCALMCP_TEST_POOL:\s*"browser"/);
 });
 
 test("src/peers/uri.js supports dual-format encoding, extraction, and strict anti-injection validation", () => {

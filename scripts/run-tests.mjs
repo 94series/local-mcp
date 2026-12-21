@@ -43,7 +43,10 @@ const LPT_WEIGHT_SEC = new Map([
   ["scripts/tests/ui-windowed-file-preview.test.js", 8],
   ["scripts/tests/boot-recovery-guard.test.js", 8],
   // Fast Node pool
+  ["scripts/tests/hermes-session-filter.test.js", 55],
+  ["scripts/tests/external-bot-server.test.js", 50],
   ["scripts/tests/ui-desktop-governance.test.js", 45],
+  ["scripts/tests/external-bot-cross-db-race.test.js", 25],
   ["scripts/tests/tunnel-lease.test.js", 30],
   ["scripts/tests/tunnel-lease-part2.test.js", 35],
   ["scripts/tests/tunnel-lease-part3.test.js", 35],

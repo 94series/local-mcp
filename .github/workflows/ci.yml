@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, preview]
+    branches: [main]
   pull_request:
     branches: [main, preview]
   workflow_dispatch:
@@ -15,11 +15,52 @@ permissions:
   contents: read
 
 jobs:
-  verify:
-    name: Check, Test & UI Build (${{ matrix.os }})
+  fast-unit:
+    name: Fast Unit, Check & UI Build (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 20
     env:
+      LOCALMCP_TEST_POOL: "fast"
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-15]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install Linux ACL utilities
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends acl
+
+      - name: Install dependencies
+        run: npm ci
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build desktop renderer UI & Web bundle
+        run: |
+          npm run desktop:ui
+          npm run ui:web
+
+      - name: Syntax check & test registration gate
+        run: npm run check
+
+      - name: Run fast Node test pool
+        run: npm test
+
+  browser-e2e:
+    name: Browser & Electron E2E (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      LOCALMCP_TEST_POOL: "browser"
       LOCALMCP_TEST_BROWSER_CONCURRENCY: "1"
     strategy:
       fail-fast: false
@@ -75,8 +116,5 @@ jobs:
           npm run desktop:ui
           npm run ui:web
 
-      - name: Syntax check & test registration gate
-        run: npm run check
-
-      - name: Run automated test suite
+      - name: Run browser & Electron E2E test pool
         run: npm test
