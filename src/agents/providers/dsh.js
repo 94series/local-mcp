@@ -16,6 +16,7 @@ import { pushViaCua, stopViaCua } from "../cua-push.js";
 import { resolveEngineDispatchDefaults } from "../model-catalog.js";
 import { resolveDshPermissionArgs } from "../permission-modes.js";
 import { isPidAlive, killProcessTree } from "../process-utils.js";
+import { detectQuotaSignal, formatQuotaSystemMessage } from "../quota-signal.js";
 import { TERMINAL_TASK_STATUSES } from "../store.js";
 import {
   ensureDshProjectRegistered,
@@ -81,6 +82,14 @@ async function captureDshEventBaseline(server, sessionId, prompt, runFetch) {
   }
 }
 
+/**
+ * Direct HTTP adapter compatibility note (R06 fail-closed contract):
+ * DSH HTTP dispatch/pushMessage/steer require a valid persistent `taskId` and
+ * `store` (`getTask`/`updateTask`) so the pre-send baseline and `dshRequestId`
+ * are saved and read back before `session/prompt` is called. Direct callers
+ * without `taskId`/`store` fail closed with `issue: "delivery_persistence_failed"`
+ * before any prompt is transmitted.
+ */
 function persistDshBaseline(store, taskId, baseline, sessionId) {
   try {
     if (!taskId) throw new Error("Task identifier unavailable");
@@ -178,12 +187,15 @@ export function extractDshNewReply(records, task) {
   return task.dshBaselineHashes.length === 0 && matchedUser ? candidate : "";
 }
 
-function hasVerifiedDshTurnFailure(records, task) {
-  if (!task?.dshBaselineKnown || !task?.dshRequestId || !task?.dshExpectedUserHash || !Array.isArray(task.dshBaselineHashes) || !Array.isArray(records)) return false;
+function inspectVerifiedDshTurnFailure(records, task) {
+  if (!task?.dshBaselineKnown || !task?.dshRequestId || !task?.dshExpectedUserHash || !Array.isArray(task.dshBaselineHashes) || !Array.isArray(records)) {
+    return { failed: false, errorPayload: null };
+  }
   const baseline = new Set(task.dshBaselineHashes);
   const typeOf = (record) => record?.event?.type || record?.type;
   const dataOf = (record) => record?.event?.data || record?.data || {};
   let matchedFailure = null;
+  let errorPayload = null;
   for (let start = 0; start < records.length; start += 1) {
     if (typeOf(records[start]) !== "turn/start") continue;
     let end = start + 1;
@@ -196,16 +208,56 @@ function hasVerifiedDshTurnFailure(records, task) {
       if ((typeOf(records[i]) === "user/message" || message?.role === "user") && !["agent-instructions", "runtime-context", "skill-catalog", "time-context"].includes(sourceKind)) users.push({ index: i, message });
     }
     if (users.length === 1 && users[0].message?.source?.rpcId === task.dshRequestId) {
-      if (matchedFailure !== null) return false;
+      if (matchedFailure !== null) return { failed: false, errorPayload: null };
       const { index, message } = users[0];
       const content = typeof message.content === "string" ? message.content : (Array.isArray(message.content) ? message.content : []).filter((part) => part?.type === "text" && part?.text).map((part) => part.text).join("\n");
-      if (dshTextFingerprint(content) !== task.dshExpectedUserHash || baseline.has(dshEventFingerprint(records[index]))) return false;
-      if (baseline.size > 0 && !records.slice(0, index).some((record) => baseline.has(dshEventFingerprint(record)))) return false;
-      matchedFailure = records.slice(index + 1, end).some((record) => typeOf(record) === "turn/end" && dataOf(record)?.reason?.kind === "error");
+      if (dshTextFingerprint(content) !== task.dshExpectedUserHash || baseline.has(dshEventFingerprint(records[index]))) return { failed: false, errorPayload: null };
+      if (baseline.size > 0 && !records.slice(0, index).some((record) => baseline.has(dshEventFingerprint(record)))) return { failed: false, errorPayload: null };
+      const turnSlice = records.slice(index + 1, end);
+      const endErrRecord = turnSlice.find((record) => typeOf(record) === "turn/end" && dataOf(record)?.reason?.kind === "error");
+      matchedFailure = Boolean(endErrRecord);
+      if (matchedFailure) {
+        const endData = dataOf(endErrRecord);
+        const turnErrRecord = turnSlice.find((record) => /^(?:error|turn\/error)$/i.test(String(typeOf(record) || "")));
+        errorPayload = endData?.error || endData?.reason || (turnErrRecord ? dataOf(turnErrRecord) : null) || endData;
+      }
     }
     start = end - 1;
   }
-  return matchedFailure === true;
+  return { failed: matchedFailure === true, errorPayload };
+}
+
+function hasVerifiedDshTurnFailure(records, task) {
+  return inspectVerifiedDshTurnFailure(records, task).failed;
+}
+
+function wrapDshHttpRpcFailure(err, { actionLabel = "dispatch", promptAttempted = false, model = "", taskId = null, store = null, explicitCuaFallbackOnHttpError = false } = {}) {
+  const dshHttpError = err instanceof Error ? err : new Error(String(err || "DSH HTTP RPC failed."));
+  if (taskId && store?.appendTaskOutput) {
+    try { store.appendTaskOutput(taskId, `[dsh_http] ${actionLabel} RPC failed: ${dshHttpError.message}\n`); } catch {}
+  }
+  const quota = detectQuotaSignal(dshHttpError.message, { engine: "dsh", model, errorContext: true, nowMs: Date.now() });
+  const quotaMsg = quota ? formatQuotaSystemMessage(quota) : "";
+  if (quotaMsg && taskId && store?.appendTaskOutput) {
+    try { store.appendTaskOutput(taskId, `\n[system] ${quotaMsg}\n`); } catch {}
+  }
+  if (!explicitCuaFallbackOnHttpError || dshHttpError.issue === "delivery_persistence_failed" || promptAttempted || quota) {
+    const wrapped = new Error(quotaMsg && !promptAttempted ? quotaMsg : `DSH HTTP RPC failed: ${dshHttpError.message}`);
+    wrapped.code = "DSH_HTTP_RPC_FAILED";
+    wrapped.cause = dshHttpError;
+    if (quota) wrapped.quota = quota;
+    if (dshHttpError.issue === "delivery_persistence_failed") {
+      wrapped.issue = dshHttpError.issue;
+    } else if (promptAttempted) {
+      wrapped.issue = "delivery_outcome_unknown";
+      wrapped.nextStep = "Check the target session before retrying; the message may already be delivered.";
+    } else if (quota) {
+      wrapped.issue = "quota_exhausted";
+      wrapped.nextStep = "请更换模型或等待恢复后重试。";
+    }
+    throw wrapped;
+  }
+  return dshHttpError;
 }
 
 export function resolveDshHome(dshHomeOverride, { env = process.env, home = os.homedir() } = {}) {
@@ -812,21 +864,14 @@ export function createDshAdapter({
             baseline,
           };
         } catch (err) {
-          dshHttpError = err instanceof Error ? err : new Error(String(err || "DSH HTTP RPC failed."));
-          if (taskId && store?.appendTaskOutput) {
-            try { store.appendTaskOutput(taskId, `[dsh_http] dispatch RPC failed: ${dshHttpError.message}\n`); } catch {}
-          }
-          if (!explicitCuaFallbackOnHttpError || dshHttpError.issue === "delivery_persistence_failed" || promptAttempted) {
-            const wrapped = new Error(`DSH HTTP RPC failed: ${dshHttpError.message}`);
-            wrapped.code = "DSH_HTTP_RPC_FAILED";
-            wrapped.cause = dshHttpError;
-            if (dshHttpError.issue === "delivery_persistence_failed") wrapped.issue = dshHttpError.issue;
-            if (promptAttempted) {
-              wrapped.issue = "delivery_outcome_unknown";
-              wrapped.nextStep = "Check the target session before retrying; the message may already be delivered.";
-            }
-            throw wrapped;
-          }
+          dshHttpError = wrapDshHttpRpcFailure(err, {
+            actionLabel: "dispatch",
+            promptAttempted,
+            model: cleanModel,
+            taskId,
+            store,
+            explicitCuaFallbackOnHttpError,
+          });
         }
       }
 
@@ -1015,21 +1060,14 @@ export function createDshAdapter({
               : `Queued message for DSH foreground session ${sessionId}`,
           };
         } catch (err) {
-          dshHttpError = err instanceof Error ? err : new Error(String(err || "DSH HTTP RPC failed."));
-          if (taskId && store?.appendTaskOutput) {
-            try { store.appendTaskOutput(taskId, `[dsh_http] pushMessage RPC failed: ${dshHttpError.message}\n`); } catch {}
-          }
-          if (!explicitCuaFallbackOnHttpError || dshHttpError.issue === "delivery_persistence_failed" || promptAttempted) {
-            const wrapped = new Error(`DSH HTTP RPC failed: ${dshHttpError.message}`);
-            wrapped.code = "DSH_HTTP_RPC_FAILED";
-            wrapped.cause = dshHttpError;
-            if (dshHttpError.issue === "delivery_persistence_failed") wrapped.issue = dshHttpError.issue;
-            if (promptAttempted) {
-              wrapped.issue = "delivery_outcome_unknown";
-              wrapped.nextStep = "Check the target session before retrying; the message may already be delivered.";
-            }
-            throw wrapped;
-          }
+          dshHttpError = wrapDshHttpRpcFailure(err, {
+            actionLabel: "pushMessage",
+            promptAttempted,
+            model: cleanModel,
+            taskId,
+            store,
+            explicitCuaFallbackOnHttpError,
+          });
         }
       }
 
@@ -1143,9 +1181,13 @@ export function createDshAdapter({
               } catch {
                 return null;
               }
-              if (hasVerifiedDshTurnFailure(records, task)) {
-                const message = "DSH turn failed; inspect the target session for details.";
-                return { status: "failed", statusMessage: message, dshReplyUnverified: false, error: { code: -32000, message } };
+              const failureInfo = inspectVerifiedDshTurnFailure(records, task);
+              if (failureInfo.failed) {
+                const quota = failureInfo.errorPayload
+                  ? detectQuotaSignal(failureInfo.errorPayload, { engine: "dsh", model: task.model, errorContext: true, nowMs: Date.now() })
+                  : null;
+                const message = quota ? formatQuotaSystemMessage(quota) : "DSH turn failed; inspect the target session for details.";
+                return { status: "failed", statusMessage: message, dshReplyUnverified: false, error: { code: -32000, message, ...(quota ? { quota } : {}) } };
               }
               const summary = extractDshNewReply(records, task);
               if (!summary) {

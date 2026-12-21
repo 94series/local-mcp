@@ -18,3 +18,9 @@
 | ecosystem 及 ACP 目录其他引擎 | 不同宿主和供应商可能提供各自事件、stderr 或不暴露额度接口。 | 仅核查共享接入方式；逐产品原始信号未验证。 |
 
 统一事件包含 `type`、`engine`、`model`、`remaining`、`resetAt` 和经脱敏的 `rawExcerpt`。仅在错误上下文识别额度关键字，避免把用户或助手讨论 429 的正文当成故障。未提供的恢复时间或剩余量保持未知。
+
+## DSH 直接 HTTP 适配器兼容说明（R06 失败关闭边界）
+
+- `dsh.js` 的 HTTP 通道（`dsh_http`）在发送 `session/prompt` 前，必须通过 `persistDshBaseline(store, taskId, baseline, sessionId)` 将预发送事件基线与唯一 `dshRequestId` 持久化并回读校验，才能发出请求。
+- 若外部或脚本直接调用 `createDshAdapter().dispatch(...)` / `pushMessage(...)` / `steer(...)` 而未传入有效的 `taskId` 与 `store`（`getTask` / `updateTask`），适配器会按**失败关闭（fail-closed）**策略在发送前拒绝并抛出 `issue: "delivery_persistence_failed"`，不会在缺少持久化任务追踪的情况下向目标会话发送消息。
+- 已发出 `session/prompt` 但回执丢失（超时、连接重置、写入态失败等）时，会保留 `issue: "delivery_outcome_unknown"`（对应任务状态 `input_required`），禁止回退重发到队列或 CUA；当目标会话空闲但无匹配 `dshRequestId` 的新助手回复或空输出时，状态保持 `input_required`（`DSH_REPLY_UNVERIFIED` / `dshReplyUnverified: true`）并阻塞同会话后续队列，直到后续确认到可归属回复、明确失败或人工核查完成。

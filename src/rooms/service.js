@@ -1303,6 +1303,7 @@ export function createRoomService({
         chainId,
         chainStep,
         status: "error",
+        ...(err?.issue || err?.quota ? { meta: { ...(err?.issue ? { issue: err.issue } : {}), ...(err?.quota ? { quota: err.quota } : {}) } } : {}),
       });
       emit({ type: "room_message", roomId: room.id, message: errRecord });
       emit({ type: "room_updated", roomId: room.id, action: "dispatch_error", memberId: member.id });
@@ -1790,6 +1791,7 @@ export function createRoomService({
         reason: item.reason,
         ok: res.ok,
         taskId: res.taskId || "",
+        ...(res.error ? { error: res.error } : {}),
       });
     }
 
@@ -3051,6 +3053,23 @@ export function createRoomService({
       }
     } catch (err) {
       wakeup.error = err instanceof Error ? err.message : String(err);
+      if (updated.roomId && (err?.issue === "quota_exhausted" || err?.quota)) {
+        const quotaMsg = repo.appendMessage({
+          roomId: updated.roomId,
+          senderKind: "system",
+          senderId: "quota-guard",
+          senderAlias: "SYSTEM",
+          senderEngine: updated.engine || "",
+          senderSessionKey: updated.sessionKey || "",
+          role: "system",
+          kind: "result",
+          content: wakeup.error,
+          summary: summarizeLine(wakeup.error, 100),
+          status: "error",
+          meta: { ...(err?.issue ? { issue: err.issue } : {}), ...(err?.quota ? { quota: err.quota } : {}) },
+        });
+        emit({ type: "room_message", roomId: updated.roomId, message: quotaMsg });
+      }
     }
 
     const pendingCount = repo.countPendingQuestions();

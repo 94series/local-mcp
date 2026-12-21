@@ -1193,6 +1193,7 @@ export function createSessionController({
     if (!provider || !probe?.available || typeof provider.pushMessage !== "function") {
       throw new Error(probe?.nextStep || "当前工具不支持直接继续对话");
     }
+    await agentHub._checkQuotaBeforeDispatch?.(session.engine, cleanModel || session.model || "");
 
     const initialStopCap = resolveSessionStopCapability({
       engine: session.engine,
@@ -1296,8 +1297,38 @@ export function createSessionController({
               effort: nextItem.effort || "",
               mode: nextItem.mode || "",
             });
-          } catch {
-            // Leave remaining items untouched if dispatch fails
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err || "排队消息发送失败");
+            const quota = err?.quota || null;
+            if (agentHub?.store) {
+              try {
+                const failedTask = agentHub.store.createTask({
+                  engine: cur.engine,
+                  targetAgent: formatShortAgentId(cur.engine, cur.sessionId),
+                  fromAgent: "web-ui",
+                  sessionId: cur.sessionId,
+                  model: nextItem.model || cur.model || "",
+                  title: summarizeTitle(nextItem.prompt, cur.title),
+                  prompt: nextItem.prompt,
+                  cwd: cur.cwd || config.state.cwd,
+                  statusMessage: msg,
+                });
+                agentHub.store.updateTask(failedTask.taskId, {
+                  status: "failed",
+                  statusMessage: msg,
+                  pid: null,
+                  error: { code: -32000, message: msg, ...(quota ? { quota } : {}) },
+                });
+                agentHub.store.appendTaskOutput(failedTask.taskId, `\n[system] ${msg}\n`);
+              } catch {}
+            }
+            emitChange({
+              type: "session_dispatch_failed",
+              sessionId: id,
+              error: msg,
+              ...(err?.issue ? { issue: err.issue } : {}),
+              ...(quota ? { quota } : {}),
+            });
           }
         }
       }

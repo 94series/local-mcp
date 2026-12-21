@@ -2774,7 +2774,7 @@ test("Issue #46(b): running liveTimeline version updates on appendTaskOutput and
   });
   hub.store.appendTaskOutput(task.taskId, "[cmd] npm test\n");
 
-  const ctl = createSessionController({ config: cfg, agentHub: hub, homeDir: home, uiDb: null });
+  const ctl = createSessionController({ config: cfg, agentHub: hub, homeDir: home, dbPath: null });
   t.after(async () => {
     ctl.close?.();
     await hub.close?.();
@@ -3319,17 +3319,15 @@ test("Status accuracy: steer-only task never supersedes active turn, calibration
     homeDir: ctlHome,
     providers: new Map([["antigravity", fakeAgProvider]]),
   });
-  const ctlDb = openUiDb(path.join(ctlHome, "ui.sqlite"));
   const ctl = sessionsEntry.createSessionController({
     config: ctlCfg,
     agentHub: ctlHub,
     homeDir: ctlHome,
-    uiDb: ctlDb,
+    dbPath: path.join(ctlHome, "ui.sqlite"),
     enableTurnIndexer: false,
   });
   t.after(async () => {
     ctl.close?.();
-    ctlDb?.close();
     await ctlHub.close?.();
   });
   await ctl.ensureFreshLiveStatuses({ maxWaitMs: 500, force: true });
@@ -3446,18 +3444,15 @@ test("stopSession and stale respondToPermission invalidate both Antigravity live
     homeDir: ctlHome,
     providers: new Map([["antigravity", fakeAgProvider]]),
   });
-  const { openUiDb } = await import("../../src/ui/ui-db.js");
-  const ctlDb = openUiDb(path.join(ctlHome, "ui.sqlite"));
   const ctl = sessionsEntry.createSessionController({
     config: ctlCfg,
     agentHub: ctlHub,
     homeDir: ctlHome,
-    uiDb: ctlDb,
+    dbPath: path.join(ctlHome, "ui.sqlite"),
     enableTurnIndexer: false,
   });
   t.after(async () => {
     ctl.close?.();
-    ctlDb?.close();
     await ctlHub.close?.();
   });
 
@@ -3737,10 +3732,8 @@ test("Issue #62: DSH respondToPermission refuses queue fallback, hides unsupport
   };
   const ctlCfg = createRuntimeConfig({ cwd: ctlRepo, env: { SECRET_KEY: "test-secret", ALLOW_AGENTS: "1" } });
   const ctlHub = createAgentHub({ baseDir: path.join(ctlHome, "hub"), defaultCwd: ctlRepo, homeDir: ctlHome, providers: new Map([["dsh", fakeDshProvider]]) });
-  const { openUiDb } = await import("../../src/ui/ui-db.js");
-  const ctlDb = openUiDb(path.join(ctlHome, "ui.sqlite"));
-  const ctl = sessionsEntry.createSessionController({ config: ctlCfg, agentHub: ctlHub, homeDir: ctlHome, uiDb: ctlDb, enableTurnIndexer: false });
-  t.after(async () => { ctl.close?.(); ctlDb?.close(); await ctlHub.close?.(); });
+  const ctl = sessionsEntry.createSessionController({ config: ctlCfg, agentHub: ctlHub, homeDir: ctlHome, dbPath: path.join(ctlHome, "ui.sqlite"), enableTurnIndexer: false });
+  t.after(async () => { ctl.close?.(); await ctlHub.close?.(); });
 
   const waitingTask = ctlHub.store.createTask({ engine: "dsh", sessionId: sid, targetAgent: "dsh:12345678", status: "input_required", transport: "dsh_http", prompt: "Run status", cwd: ctlRepo });
   ctlHub.store.updateTask(waitingTask.taskId, { inputRequests: { dsh_approval: { requestId: "req-dsh-1", kind: "approval", toolName: "bash", command: "git status", summary: "bash: git status" } } });

@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { AgentStore, DEFAULT_TASK_TTL_MS, TERMINAL_TASK_STATUSES } from "./store.js";
-import { exhaustedQuotaForModel, formatQuotaSystemMessage } from "./quota-signal.js";
+import { detectQuotaSignal, exhaustedQuotaForModel, formatQuotaSystemMessage } from "./quota-signal.js";
 
 export function markTaskResultUnverified(store, task, reason = "") {
   if (!task?.taskId) return task;
@@ -1716,9 +1716,16 @@ export class AgentHub {
           }
         }
 
-        // Session is now idle: pop FIFO item and dispatch immediately!
+        // Session is now idle: pop FIFO item and check quota before dispatching!
         queue.shift();
         if (queue.length === 0) this._sessionQueues.delete(queueKey);
+
+        try {
+          await this._checkQuotaBeforeDispatch(spec.engine, spec.model || "");
+        } catch (quotaErr) {
+          this._recordQuotaFailureOnTask(nextTaskId, quotaErr, { engine: spec.engine, model: spec.model || "" });
+          continue;
+        }
 
         const freshBaseline =
           !spec.useAcp && typeof provider?.captureBaseline === "function" && spec.sessionId
@@ -1808,12 +1815,7 @@ export class AgentHub {
             } catch {}
             return false;
           }
-          this.store.updateTask(nextTaskId, {
-            status: "failed",
-            statusMessage: msg || "Queued delivery failed",
-            pid: null,
-            error: { code: -32000, message: msg || "Queued delivery failed" },
-          });
+          this._recordQuotaFailureOnTask(nextTaskId, err, { engine: spec.engine, model: spec.model || "", defaultMessage: "Queued delivery failed" });
           // Continue loop so next queued task is not stranded by an isolated error if session is idle.
           continue;
         }
@@ -2455,21 +2457,84 @@ export class AgentHub {
       return pushRes;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err || "");
+      const quota =
+        err?.quota ||
+        detectQuotaSignal(msg, { engine: task?.engine, model: params?.model || task?.model, errorContext: true, nowMs: Date.now() });
+      const quotaMsg = quota ? (/额度不足或请求受限/.test(msg) ? msg : formatQuotaSystemMessage(quota)) : "";
+      if (quotaMsg && task?.taskId) {
+        try { this.store.appendTaskOutput(task.taskId, `\n[system] ${quotaMsg}\n`); } catch {}
+      }
       try {
         this.store.updateTask(task.taskId, {
           pushing: false,
           status: err?.issue === "delivery_outcome_unknown" ? "input_required" : "failed",
-          statusMessage: msg || "Provider delivery failed",
+          statusMessage: quotaMsg || msg || "Provider delivery failed",
           pid: null,
+          ...(err?.issue !== "delivery_outcome_unknown"
+            ? { error: { code: -32000, message: quotaMsg || msg || "Provider delivery failed", ...(quota ? { quota } : {}) } }
+            : {}),
         });
       } catch (storeError) {
         if (!["delivery_outcome_unknown", "delivery_persistence_failed"].includes(err?.issue)) throw storeError;
       }
       if (err && typeof err === "object" && (err.issue || err.nextStep)) {
+        if (quota && !err.quota) err.quota = quota;
         throw err;
+      }
+      if (quota) {
+        const quotaErr = createStructuredError(quotaMsg, {
+          engine: task?.engine || "",
+          issue: "quota_exhausted",
+          nextStep: "请更换模型或等待恢复后重试。",
+        });
+        quotaErr.quota = quota;
+        throw quotaErr;
       }
       throw new Error(`Provider delivery failed for task ${task.taskId}.`);
     }
+  }
+
+  async _checkQuotaBeforeDispatch(targetEngine, model = "") {
+    if (!targetEngine || targetEngine === "auto") return;
+    const effectiveModel = String(model || "").trim() || resolveEngineDefaultModelOverride(targetEngine, this._getEffectiveEnv());
+    if (!effectiveModel || !this.quotaService?.getCompactQuotaMap) return;
+    const quotas = await this.quotaService.getCompactQuotaMap({ maxWaitMs: this.quotaWaitMs }).catch(() => new Map());
+    const signal = exhaustedQuotaForModel(quotas.get(targetEngine), targetEngine, effectiveModel);
+    if (!signal) return;
+    const message = formatQuotaSystemMessage(signal);
+    const err = createStructuredError(message, { engine: targetEngine, issue: "quota_exhausted", nextStep: "请更换模型或等待恢复后重试。" });
+    err.quota = signal;
+    throw err;
+  }
+
+  _recordQuotaFailureOnTask(taskId, err, { engine = "", model = "", defaultMessage = "Task failed" } = {}) {
+    const rawMsg = err instanceof Error ? err.message : String(err || "");
+    const quota = err?.quota || detectQuotaSignal(rawMsg, { engine, model, errorContext: true, nowMs: Date.now() });
+    const message = quota
+      ? (/额度不足或请求受限/.test(rawMsg) ? rawMsg : formatQuotaSystemMessage(quota))
+      : rawMsg || defaultMessage;
+    if (quota && taskId) {
+      try { this.store.appendTaskOutput(taskId, `\n[system] ${message}\n`); } catch {}
+    }
+    try {
+      const updated = this.store.updateTask(taskId, {
+        status: "failed",
+        statusMessage: message,
+        pid: null,
+        error: { code: -32000, message, ...(quota ? { quota } : {}) },
+      });
+      if (updated?.targetAgent) this._syncRegisteredAgentStatus(updated.targetAgent);
+      this.emitChange({
+        type: "task_updated",
+        taskId,
+        engine: updated?.engine || engine || "",
+        sessionId: updated?.sessionId || "",
+        status: "failed",
+        uiStatus: "error",
+        ...(quota ? { quota } : {}),
+      });
+    } catch {}
+    return { quota, message };
   }
 
   async manageProject(
@@ -2687,17 +2752,7 @@ export class AgentHub {
     const forceNewSession = Boolean(new_session);
     const resolvedSpec = this._resolveTargetSpec({ cleanTarget, cleanEngine, forceNewSession });
     const registeredTarget = resolvedSpec.kind === "registered" ? resolvedSpec.registeredTarget : null;
-    const checkQuotaBeforeDispatch = async (targetEngine) => {
-      const effectiveModel = String(model || "").trim() || resolveEngineDefaultModelOverride(targetEngine, this._getEffectiveEnv());
-      if (!effectiveModel || !this.quotaService?.getCompactQuotaMap) return;
-      const quotas = await this.quotaService.getCompactQuotaMap({ maxWaitMs: this.quotaWaitMs }).catch(() => new Map());
-      const signal = exhaustedQuotaForModel(quotas.get(targetEngine), targetEngine, effectiveModel);
-      if (!signal) return;
-      const message = formatQuotaSystemMessage(signal);
-      const err = createStructuredError(message, { engine: targetEngine, issue: "quota_exhausted", nextStep: "请更换模型或等待恢复后重试。" });
-      err.quota = signal;
-      throw err;
-    };
+    const checkQuotaBeforeDispatch = async (targetEngine) => this._checkQuotaBeforeDispatch(targetEngine, model);
     if (resolvedSpec.kind === "session" || resolvedSpec.kind === "engine" || registeredTarget?.engine) {
       const targetEngine = registeredTarget ? normalizeEngineName(registeredTarget.engine) : resolvedSpec.engine;
       if (targetEngine && targetEngine !== "auto") await checkQuotaBeforeDispatch(targetEngine);
@@ -3453,15 +3508,33 @@ export class AgentHub {
           });
         }
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
+        const rawMessage = err instanceof Error ? err.message : String(err);
+        const quota =
+          err?.quota ||
+          detectQuotaSignal(rawMessage, { engine: resolvedEngine, model: effectiveDispatchModel, errorContext: true, nowMs: Date.now() });
+        const message = quota
+          ? (/额度不足或请求受限/.test(rawMessage) ? rawMessage : formatQuotaSystemMessage(quota))
+          : rawMessage;
+        if (quota) {
+          try { this.store.appendTaskOutput(task.taskId, `\n[system] ${message}\n`); } catch {}
+        }
         try {
           task = this.store.updateTask(task.taskId, {
             status: err?.issue === "delivery_outcome_unknown" ? "input_required" : "failed",
             statusMessage: message,
-            error: { code: -32000, message },
+            ...(err?.issue !== "delivery_outcome_unknown" ? { error: { code: -32000, message, ...(quota ? { quota } : {}) } } : {}),
           });
         } catch (storeError) {
           if (!["delivery_outcome_unknown", "delivery_persistence_failed"].includes(err?.issue)) throw storeError;
+        }
+        if (quota && !err?.issue) {
+          const quotaErr = createStructuredError(message, {
+            engine: resolvedEngine,
+            issue: "quota_exhausted",
+            nextStep: "请更换模型或等待恢复后重试。",
+          });
+          quotaErr.quota = quota;
+          throw quotaErr;
         }
         throw err;
       }
@@ -3643,7 +3716,7 @@ export class AgentHub {
           if (inspected.inputRequests?.result_verification && !current.inputRequests?.result_verification) {
             this.store.appendTaskOutput(taskId, `\n[system] ${inspected.statusMessage}\n`);
           }
-          if (current.engine === "antigravity" && inspected.status === "failed" && inspected.error?.message) {
+          if (inspected.status === "failed" && inspected.error?.message && (current.engine === "antigravity" || inspected.error?.quota)) {
             this.store.appendTaskOutput(taskId, `\n[system] ${inspected.error.message}\n`);
           }
           if (current.transport === "codex_desktop_wake" && inspected.status === "completed" && inspected.result?.summary) {
@@ -4472,17 +4545,33 @@ export class AgentHub {
               ? pushRes.baseline
               : preBaseline;
         } catch (err) {
+          const rawMsg = err instanceof Error ? err.message : String(err || "");
+          const quota =
+            err?.quota ||
+            detectQuotaSignal(rawMsg, { engine: pushEngine, errorContext: true, nowMs: Date.now() });
           if (
             err?.issue === "invalid_session_id" ||
             err?.issue === "session_not_found" ||
             err?.issue === "ambiguous_session_id" ||
             err?.issue === "delivery_outcome_unknown" ||
-            err?.issue === "delivery_persistence_failed"
+            err?.issue === "delivery_persistence_failed" ||
+            err?.issue === "quota_exhausted" ||
+            quota
           ) {
             markDshDeliveryError(err);
+            if (quota && !err?.issue) {
+              const quotaMsg = /额度不足或请求受限/.test(rawMsg) ? rawMsg : formatQuotaSystemMessage(quota);
+              const quotaErr = createStructuredError(quotaMsg, {
+                engine: pushEngine,
+                issue: "quota_exhausted",
+                nextStep: "请更换模型或等待恢复后重试。",
+              });
+              quotaErr.quota = quota;
+              throw quotaErr;
+            }
             throw err;
           }
-          pushError = err instanceof Error ? err.message : String(err);
+          pushError = rawMsg;
           delivery = "inbox_fallback";
         }
       } else if (!handledBySteerOrQueue) {

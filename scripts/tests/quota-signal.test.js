@@ -15,7 +15,11 @@ import { resolveAcpFinalResult } from "../../src/agents/acp-runner.js";
 import { parseZCodeLine } from "../../src/agents/providers/zcode.js";
 import { parseDoubaoLine } from "../../src/agents/providers/doubao.js";
 import { parseClaudeLine } from "../../src/agents/providers/claude.js";
+import { createDshAdapter } from "../../src/agents/providers/dsh.js";
 import { createAgentTools } from "../../src/tools/agents.js";
+import { createRuntimeConfig } from "../../src/core/config.js";
+import { createSessionController } from "../../src/ui/sessions.js";
+import { createRoomService } from "../../src/rooms/service.js";
 
 test("quota errors are structured and ordinary assistant text is not treated as an error", () => {
   assert.equal(detectQuotaSignal("The documentation describes HTTP 429", { engine: "codex" }), null);
@@ -480,4 +484,228 @@ test("observed Antigravity stderr produces an estimated reset in the task result
     assert.ok(reset <= Date.now() + (5 * 3600 + 7 * 60 + 2) * 1000);
     assert.match(store.readTaskOutput(task.taskId).text, /预计恢复时间/);
   } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("queued drain, notifyOrInbox, controller drainQueues, and rooms never silently drop quota exhaustion", async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "localmcp-quota-surface-"));
+  let hub = null;
+  let roomSvc = null;
+  let ctl = null;
+  try {
+    // 1. AgentHub._drainSessionQueue preflight + push failure both surface explicit [system] messages
+    const quotaService = {
+      setProviders() {},
+      getCompactQuotaMap: async () =>
+        new Map([
+          ["gemini", { status: "ok", updatedAt: new Date().toISOString(), tiers: [{ label: "model-exhausted", remainingPct: 0, resetAt: "2026-12-22T00:00:00Z" }] }],
+        ]),
+    };
+    const pushFailureProvider = {
+      probe: () => ({ engine: "gemini", available: true, supportsPush: true, foregroundPush: true }),
+      async getSessionStatus() { return { status: "idle", busy: false }; },
+      async pushMessage() { throw new Error("HTTP 429 rate limit exceeded"); },
+    };
+    hub = createAgentHub({
+      baseDir: path.join(home, "hub"),
+      homeDir: home,
+      defaultCwd: home,
+      providers: new Map([["gemini", pushFailureProvider]]),
+      quotaService,
+    });
+    const preflightQueued = hub.store.createTask({
+      engine: "gemini",
+      sessionId: "sess-q-1",
+      model: "model-exhausted",
+      status: "queued",
+      queuedDispatch: {
+        queueKey: "session:gemini:sess-q-1",
+        engine: "gemini",
+        sessionId: "sess-q-1",
+        model: "model-exhausted",
+        prompt: "run queued",
+        cwd: home,
+      },
+    });
+    const pushFailQueued = hub.store.createTask({
+      engine: "gemini",
+      sessionId: "sess-q-1",
+      model: "model-ok",
+      status: "queued",
+      queuedDispatch: {
+        queueKey: "session:gemini:sess-q-1",
+        engine: "gemini",
+        sessionId: "sess-q-1",
+        model: "model-ok",
+        prompt: "run second queued",
+        cwd: home,
+      },
+    });
+    hub._enqueueToSessionQueue("session:gemini:sess-q-1", preflightQueued.taskId);
+    hub._enqueueToSessionQueue("session:gemini:sess-q-1", pushFailQueued.taskId);
+    await hub._drainSessionQueue("session:gemini:sess-q-1");
+
+    const q1 = hub.store.getTask(preflightQueued.taskId);
+    const q2 = hub.store.getTask(pushFailQueued.taskId);
+    assert.equal(q1.status, "failed");
+    assert.equal(q1.error?.quota?.model, "model-exhausted");
+    assert.match(hub.store.readTaskOutput(preflightQueued.taskId).text, /\[system\].*额度不足/);
+    assert.equal(q2.status, "failed");
+    assert.equal(q2.error?.quota?.type, "quota_exhausted");
+    assert.match(hub.store.readTaskOutput(pushFailQueued.taskId).text, /\[system\].*额度不足/);
+
+    // 2. notifyOrInbox must throw quota_exhausted instead of falling back silently to inbox_fallback
+    await hub.registerAgent({ agent_id: "gem-worker", engine: "gemini", target_id: "sess-q-1", delivery_mode: "push" });
+    await assert.rejects(
+      () => hub.notifyOrInbox({ action: "send", to_agent: "gem-worker", message: "hello" }),
+      (err) => err?.issue === "quota_exhausted" && err?.quota?.type === "quota_exhausted" && /额度不足/.test(err?.message || "")
+    );
+    assert.equal(hub.store.readInbox("gem-worker", { includeRead: true }).totalCount, 0);
+
+    // 3. RoomService dispatchMemberTask and answerPendingQuestion surface system errors on quota_exhausted
+    const roomEvents = [];
+    roomSvc = createRoomService({
+      agentHub: hub,
+      config: { state: { allowAgents: true } },
+      enableScheduleTimer: false,
+      onEvent: (ev) => roomEvents.push(ev),
+    });
+    const roomDetail = roomSvc.createRoom({ title: "Quota Room" });
+    const member = roomSvc.bindExistingSessionMember(roomDetail.room.id, {
+      alias: "gem",
+      engine: "gemini",
+      sessionId: "sess-q-1",
+      model: "model-exhausted",
+    });
+    const roomDispatchRes = await roomSvc.postHumanMessage(roomDetail.room.id, {
+      content: "@gem test quota in room",
+      senderAlias: "owner",
+    });
+    assert.equal(roomDispatchRes.dispatches?.[0]?.ok, false);
+    assert.match(roomDispatchRes.dispatches?.[0]?.error || "", /额度不足/);
+    const roomMsgs = roomSvc.getRoomDetail(roomDetail.room.id).messages;
+    assert.ok(roomMsgs.some((m) => m.role === "system" && m.status === "error" && /额度不足/.test(m.content)));
+
+    const pq = await roomSvc.createPendingQuestion({
+      roomId: roomDetail.room.id,
+      sessionKey: `gemini:sess-q-1`,
+      engine: "gemini",
+      question: "Continue?",
+      resumeTarget: `gemini:sess-q-1`,
+    });
+    const origDispatch = hub.dispatchTask.bind(hub);
+    hub.dispatchTask = async () => {
+      const err = new Error("gemini model-exhausted 额度不足或请求受限。");
+      err.issue = "quota_exhausted";
+      err.quota = { type: "quota_exhausted", engine: "gemini", model: "model-exhausted", remaining: 0, resetAt: "", rawExcerpt: "429" };
+      throw err;
+    };
+    const ans = await roomSvc.answerPendingQuestion(pq.questionId, { freeText: "Yes" });
+    assert.match(ans.wakeup?.error || "", /额度不足/);
+    const afterAnsMsgs = roomSvc.getRoomDetail(roomDetail.room.id).messages;
+    assert.ok(afterAnsMsgs.some((m) => m.role === "system" && m.senderAlias === "SYSTEM" && /额度不足/.test(m.content)));
+    hub.dispatchTask = origDispatch;
+
+    // 4. SessionController drainQueues surfaces [system] task failure + emits session_dispatch_failed instead of silent catch
+    const cfg = createRuntimeConfig({ cwd: home, env: { ALLOW_AGENTS: "1", LOCALMCP_ALLOWED_ROOTS: home } });
+    ctl = createSessionController({
+      config: cfg,
+      agentHub: hub,
+      homeDir: home,
+      dbPath: path.join(home, "ctl-ui.sqlite"),
+      enableTurnIndexer: false,
+      enableBackgroundSync: false,
+    });
+    const ctlEvents = [];
+    ctl.events.on("change", (ev) => ctlEvents.push(ev));
+    const rolloutDir = path.join(home, ".gemini", "tmp", "proj", "chats");
+    mkdirSync(rolloutDir, { recursive: true });
+    writeFileSync(
+      path.join(rolloutDir, "session-2026-12-21T01-00-sess-q-1.json"),
+      JSON.stringify({ sessionId: "sess-q-1", cwd: home, messages: [{ type: "user", content: "hi" }, { type: "gemini", content: "ok" }] }),
+      "utf8"
+    );
+    const snap = ctl.listSessions({ view: "legacy", force: true });
+    const geminiSess = snap.sessions.find((s) => s.engine === "gemini");
+    assert.ok(geminiSess);
+    await ctl.sendToSession({ id: geminiSess.id, prompt: "queued from ui", model: "model-exhausted", forceQueue: true });
+    await new Promise((r) => setTimeout(r, 2700));
+    assert.ok(ctlEvents.some((ev) => ev.type === "session_dispatch_failed" && /额度不足/.test(ev.error || "")));
+    const failedUiTasks = hub.store.listTasks({ limit: 20 }).filter((t) => t.fromAgent === "web-ui" && t.sessionId === "sess-q-1");
+    assert.equal(failedUiTasks.length, 1);
+    assert.equal(failedUiTasks[0].status, "failed");
+    assert.equal(failedUiTasks[0].error?.quota?.type, "quota_exhausted");
+    assert.match(hub.store.readTaskOutput(failedUiTasks[0].taskId).text, /\[system\].*额度不足/);
+
+  } finally {
+    try { ctl?.close?.(); } catch {}
+    try { await roomSvc?.close?.(); } catch {}
+    try { hub?.close?.(); } catch {}
+    try { rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); } catch {}
+  }
+});
+
+test("DSH adapter surfaces quota exhaustion explicitly in RPC errors and verified turn failures without masking ACK loss", async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "localmcp-dsh-quota-"));
+  try {
+    const store = new AgentStore(path.join(home, "store"), { homeDir: home });
+    const okRpc = (value) => new Response(JSON.stringify({ type: "server-response", result: { ok: true, value } }), { status: 200 });
+    let failMode = "pre_prompt_quota";
+    let records = [];
+    const dsh = createDshAdapter({
+      homeDir: home,
+      dshHome: path.join(home, ".dsh"),
+      env: {},
+      findBin: () => "",
+      probeServer: async () => ({ url: "http://127.0.0.1:41999", cookie: "test" }),
+      fetchImpl: async (url) => {
+        const method = String(url).split("/api/")[1];
+        if (method === "session/list") return okRpc({ items: [{ sessionId: "dsh-quota-1" }] });
+        if (method === "session/events") return okRpc({ records });
+        if (method === "session/state") return okRpc({ running: false, queue: [], pendingInput: [] });
+        if (method === "session/create") {
+          if (failMode === "pre_prompt_quota") {
+            return new Response(JSON.stringify({ type: "server-response", result: { ok: false, error: { code: 429, message: "429 quota exceeded" } } }), { status: 200 });
+          }
+          return okRpc({ sessionId: "dsh-quota-1" });
+        }
+        if (method === "session/prompt") {
+          if (failMode === "post_prompt_ack_loss_quota") {
+            throw new Error("HTTP 429 connection reset after accept");
+          }
+          return okRpc({});
+        }
+        return okRpc({});
+      },
+    });
+
+    const t1 = store.createTask({ engine: "dsh", model: "deepseek-reasoner" });
+    await assert.rejects(
+      () => dsh.dispatch({ prompt: "hello", model: "deepseek-reasoner", taskId: t1.taskId, store, allowCuaFallback: true }),
+      (err) => err?.code === "DSH_HTTP_RPC_FAILED" && err?.issue === "quota_exhausted" && err?.quota?.type === "quota_exhausted" && /额度不足/.test(err?.message || "")
+    );
+    assert.match(store.readTaskOutput(t1.taskId).text, /\[system\].*额度不足/);
+
+    failMode = "post_prompt_ack_loss_quota";
+    const t2 = store.createTask({ engine: "dsh", sessionId: "dsh-quota-1", model: "deepseek-reasoner" });
+    await assert.rejects(
+      () => dsh.pushMessage({ targetId: "dsh-quota-1", message: "hello", model: "deepseek-reasoner", taskId: t2.taskId, store, allowCuaFallback: true }),
+      (err) => err?.issue === "delivery_outcome_unknown" && err?.quota?.type === "quota_exhausted"
+    );
+    assert.match(store.readTaskOutput(t2.taskId).text, /\[system\].*额度不足/);
+
+    failMode = "none";
+    const t3 = store.createTask({ engine: "dsh", sessionId: "dsh-quota-1", model: "deepseek-reasoner" });
+    const sent = await dsh.pushMessage({ targetId: "dsh-quota-1", message: "run turn", model: "deepseek-reasoner", taskId: t3.taskId, store });
+    records = [
+      { type: "turn/start" },
+      { event: { type: "user/message", data: { role: "user", source: { kind: "user", rpcId: sent.baseline.dshRequestId }, content: "run turn" } } },
+      { event: { type: "turn/end", data: { reason: { kind: "error", message: "HTTP 429 insufficient_quota" } } } },
+    ];
+    const inspected = await dsh.inspect(store.getTask(t3.taskId));
+    assert.equal(inspected?.status, "failed");
+    assert.equal(inspected?.error?.quota?.type, "quota_exhausted");
+    assert.match(inspected?.statusMessage || "", /额度不足/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });
