@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { lstat, realpath } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -9,6 +9,7 @@ import dotenv from "dotenv";
 import { getStandardSkillCandidates } from "./context-discovery.js";
 import { resolveOrCreateDeviceId } from "./device-id.js";
 import { normalizeDefaultShell } from "./shell-resolve.js";
+import { resolveBotDataDir } from "../bots/catalog.js";
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(MODULE_DIR, "..", "..");
@@ -452,6 +453,7 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env, co
     version,
     startedAt: new Date(),
     envFilePath,
+    botDataDir: String(env.LOCAL_MCP_DATA_DIR || env.LOCALMCP_RUNTIME_DIR || ""),
     artifactDir,
     auditDir,
     guideFilePath,
@@ -689,9 +691,23 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env, co
     }
   }
 
+  const botDataRoot = path.resolve(resolveBotDataDir({ config: { state }, env }));
+  let realBotDataRoot = botDataRoot;
+  try {
+    let existing = botDataRoot;
+    while (!existsSync(existing) && path.dirname(existing) !== existing) existing = path.dirname(existing);
+    realBotDataRoot = path.join(stripWindowsVerbatimPrefix(realpathSync(existing)), path.relative(existing, botDataRoot));
+  } catch {}
+  const botDataRoots = [...new Set([botDataRoot, realBotDataRoot])];
+  const privateBotEntries = new Set(["bots", "bot-pending", "bots.sqlite", "bots.sqlite-wal", "bots.sqlite-shm", "bots.sqlite-journal"]);
   function assertPublicPath(candidate) {
     const parts = candidate.split(path.sep);
-    if (parts.some(part => /^(?:\.env(?:\..*)?|\.mcp-(?:audit|artifacts|logs))$/i.test(part)) ||
+    const privateBotData = botDataRoots.some((root) => {
+      const relative = path.relative(root, candidate);
+      return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative) && privateBotEntries.has(relative.split(path.sep)[0].toLowerCase());
+    });
+    if (parts.some(part => /^(?:\.env(?:\..*)?|\.mcp-(?:audit|artifacts|logs)|localmcp-botauthority(?:-test-[a-f0-9]{32})?|\.localmcp-bot-authority(?:-test-[a-f0-9]{32})?)$/i.test(part)) ||
+        privateBotData ||
         path.relative(state.envFilePath, candidate) === "") {
       throw new Error("Private runtime path.");
     }

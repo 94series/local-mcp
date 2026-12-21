@@ -1,10 +1,27 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { createRuntimeConfig, isSensitiveReadOnlyPath } from "../../src/core/config.js";
 import { createFilesystemTools } from "../../src/tools/filesystem.js";
+
+test("bot authority and bot data remain private when the sensitive path guard is disabled", () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "localmcp-bot-guard-"));
+  try {
+    const config = createRuntimeConfig({ cwd: root, env: { SECRET_KEY: "test", SENSITIVE_PATH_GUARD: "0", LOCAL_MCP_DATA_DIR: root } });
+    for (const candidate of [path.join(root, "bots", "other", "MEMORY.md"), path.join(root, "bots.sqlite"), path.join(root, "bot-pending", "item"), path.join(root, "LocalMCP-BotAuthority", "authority.sqlite"), path.join(root, ".localmcp-bot-authority", ".authority.key")]) {
+      assert.throws(() => config.assertPublicPath(candidate), /Private runtime path/);
+    }
+    assert.doesNotThrow(() => config.assertPublicPath(path.join(root, "ordinary.txt")));
+    const realData = path.join(root, "real-data");
+    const linkedData = path.join(root, "linked-data");
+    mkdirSync(realData);
+    symlinkSync(realData, linkedData, process.platform === "win32" ? "junction" : "dir");
+    const linkedConfig = createRuntimeConfig({ cwd: root, env: { SECRET_KEY: "test", SENSITIVE_PATH_GUARD: "0", LOCAL_MCP_DATA_DIR: linkedData } });
+    assert.throws(() => linkedConfig.assertPublicPath(path.join(realData, "bots", "other", "MEMORY.md")), /Private runtime path/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
 
 test("isSensitiveReadOnlyPath detects sensitive directories, key files, browser stores, and OS keychains", () => {
   const winHome = "C:\\Users\\alice";

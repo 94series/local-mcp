@@ -4,7 +4,7 @@ import path from "node:path";
 import { brotliCompressSync, constants as zlibConstants, gzipSync } from "node:zlib";
 
 const DEFAULT_CSP =
-  "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' ws: wss:; frame-src 'self'";
+  "default-src 'self'; img-src 'self' data: blob: https:; media-src 'self' blob:; font-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' ws: wss:; frame-src 'self'";
 
 const COMPRESSIBLE_CONTENT_TYPE_RE = /^(?:text\/|application\/(?:javascript|json|manifest\+json)|image\/svg\+xml)/i;
 const MIN_COMPRESS_BYTES = 512;
@@ -100,6 +100,7 @@ export const UI_STATIC_ASSET_DEFS = Object.freeze([
   { routePath: "/assets/room-side-module.js", relFile: "room-side-module.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
   { routePath: "/assets/mobile-tabs-module.js", relFile: "mobile-tabs-module.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
   { routePath: "/assets/about-feedback.js", relFile: "about-feedback.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
+  { routePath: "/assets/external-bot-create.js", relFile: "external-bot-create.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
   { routePath: "/assets/selection-toolbar.js", relFile: "selection-toolbar.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
   { routePath: "/assets/drop-intake.js", relFile: "drop-intake.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
   { routePath: "/assets/workspace-kit.js", relFile: "workspace-kit.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },

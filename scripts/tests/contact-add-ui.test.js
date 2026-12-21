@@ -137,6 +137,7 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
           const query = new URL(request.url()).searchParams;
           return route.fulfill({ json: query.get("engine") === "old-engine" ? { ok: true, available: false, options: [] } : { ok: true, available: true, live: query.has("sessionId") && permissionLive, mode: "on-request", options: [{ id: "on-request", label: "On Request" }] } });
         }
+        if (pathname === "/api/ui/bots/external/capabilities" && request.method() === "GET") return route.fulfill({ json: { ok: true, enabled: false } });
         if (pathname === "/api/ui/bots" && request.method() === "GET") return route.fulfill({ json: { ok: true, bots: [{ botId: "saved-bot", name: "Pinned Bot", defaultEngine: "codex" }, { botId: "offline-bot", name: "Offline Bot", defaultEngine: "old-engine" }] } });
         if (pathname === "/api/ui/bots/offline-bot" && request.method() === "GET") return route.fulfill({ json: { ok: true, bot: { botId: "offline-bot", name: "Offline Bot", defaultEngine: "old-engine", permissions: { engineModes: { "old-engine": "safe" } } }, runtime: {}, soul: "Offline soul", memory: "Offline memory" } });
         if (pathname === "/api/ui/bots/offline-bot" && request.method() === "PATCH") {

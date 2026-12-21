@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { statSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { auditJsonByteLength as safeJsonByteLength } from "../core/audit.js";
 import { errorResult } from "../core/protocol.js";
 import { buildServerInstructions } from "../core/context-discovery.js";
@@ -15,6 +15,9 @@ import { createFilesystemTools } from "./filesystem.js";
 import { createWindowsGuiTools } from "./gui-windows.js";
 import { createPortProxyTools } from "./port-proxy.js";
 import { createSystemTools } from "./system.js";
+import { createExternalBotTools, createOwnerBotTool } from "./external-bot.js";
+import { BOT_READ_TOOLS } from "../bots/scopes.js";
+import { isSensitiveReadOnlyPath, stripWindowsVerbatimPrefix } from "../core/config.js";
 
 const WIN_ONLY_TOOLS = new Set([
   "run_powershell",
@@ -70,6 +73,9 @@ export function createToolRegistry({
   portProxy,
   onToolsChanged,
   peerGateway = null,
+  getExternalAuthority = null,
+  getExternalBotAdapter = null,
+  projectBotReply = null,
 }) {
   const resolveLoadedHub = () =>
     typeof getLoadedAgentHub === "function" ? getLoadedAgentHub() : agentHub;
@@ -85,15 +91,37 @@ export function createToolRegistry({
   });
   const diagTools = createDiagnosticsTools({ config, auth });
   const fsTools = createFilesystemTools({ config, auth });
+  const botReadConfig = { ...config,
+    assertPublicPath(candidate) {
+      config.assertPublicPath(candidate);
+      if (isSensitiveReadOnlyPath(candidate)) throw new Error("Sensitive path blocked for external bot.");
+      const real = stripWindowsVerbatimPrefix(realpathSync(candidate));
+      config.assertPublicPath(real);
+      if (isSensitiveReadOnlyPath(real)) throw new Error("Sensitive path blocked for external bot.");
+    },
+    async resolveAllowedPath(...args) {
+      const result = await config.resolveAllowedPath(...args);
+      config.assertPublicPath(result);
+      if (isSensitiveReadOnlyPath(result)) throw new Error("Sensitive path blocked for external bot.");
+      return result;
+    },
+  };
+  const botReadTools = createFilesystemTools({ config: botReadConfig, auth }).filter((tool) => BOT_READ_TOOLS.includes(tool.name));
+  const botReadByName = new Map(botReadTools.map((tool) => [tool.name, tool]));
   const guiTools = createWindowsGuiTools({ config, auth });
   const cuaTools = createDesktopCuaTools({ config, auth });
-  const agentTools = createAgentTools({ config, auth, agentHub, getAgentHub, ensureRoomService, getSessionController });
+  const agentTools = createAgentTools({ config, auth, agentHub, getAgentHub, ensureRoomService, getSessionController, getExternalAuthority });
   const proxyTools = createPortProxyTools({ config, auth, portProxy });
+  const botTools = createExternalBotTools({ getExternalAuthority, projectBotReply, ensureRoomService });
+  const ownerBotTool = getExternalBotAdapter ? createOwnerBotTool({ getExternalBotAdapter, config }) : null;
+  const botToolNames = new Set(botTools.map((tool) => tool.name));
 
   const byName = new Map();
   for (const tool of [...systemTools, ...diagTools, ...fsTools, ...guiTools, ...cuaTools, ...agentTools, ...proxyTools]) {
     byName.set(tool.name, tool);
   }
+  for (const tool of botTools) byName.set(tool.name, tool);
+  if (ownerBotTool) byName.set(ownerBotTool.name, ownerBotTool);
 
   // Deterministic ordering keeps LLM prompt caches stable across stateless requests.
   const orderedNames = [
@@ -153,6 +181,13 @@ export function createToolRegistry({
   }
 
   function descriptorsFor(authContext) {
+    if (authContext?.kind === "external-bot") {
+      if (config.state.allowAgents === false) return [];
+      const lifecycle = botTools.filter((tool) => authContext.scopes?.includes(tool.name)).map(({ handler: _handler, ...descriptor }) => descriptor);
+      const readable = botReadTools.filter((tool) => authContext.scopes?.includes(tool.name))
+        .map(({ handler: _handler, _meta: _omitMeta, title: _omitTitle, ...descriptor }) => ({ ...descriptor, inputSchema: stripControlPinFromSchema(descriptor.inputSchema) }));
+      return [...lifecycle, ...readable];
+    }
     const platform = config.state.platform;
     const allowAgents = config.state.allowAgents !== false;
     const isOAuth = Boolean(authContext?.kind === "oauth" && config.getCapabilities().oauth);
@@ -163,7 +198,8 @@ export function createToolRegistry({
     );
     const peerVersion = peerGateway ? peerGateway.getSchemaVersion() : "0";
 
-    const cacheKey = `${platform}|${allowAgents ? 1 : 0}|${isOAuth ? 1 : 0}|${showPin ? 1 : 0}|${peerVersion}`;
+    const canCreateBot = Boolean(ownerBotTool && allowAgents && ["secret-key", "local"].includes(authContext?.kind));
+    const cacheKey = `${platform}|${allowAgents ? 1 : 0}|${isOAuth ? 1 : 0}|${showPin ? 1 : 0}|${peerVersion}|${canCreateBot ? 1 : 0}`;
     const hit = descriptorCache.get(cacheKey);
     if (hit) return hit;
 
@@ -184,7 +220,9 @@ export function createToolRegistry({
         };
       });
 
-    const finalTools = peerGateway ? peerGateway.getInjectedDescriptors(filtered) : filtered;
+    const ownerDescriptor = ownerBotTool && canCreateBot ? (({ handler: _handler, ...descriptor }) => descriptor)(ownerBotTool) : null;
+    const scoped = ownerDescriptor ? [...filtered, ownerDescriptor] : filtered;
+    const finalTools = peerGateway ? peerGateway.getInjectedDescriptors(scoped) : scoped;
     if (descriptorCache.size >= 32) {
       descriptorCache.clear();
     }
@@ -199,7 +237,8 @@ export function createToolRegistry({
     instructionsCache = { key: "", at: 0, text: "" };
   }
 
-  function getInstructions() {
+  function getInstructions(authContext = null) {
+    if (authContext?.kind === "external-bot") return "Claim the referenced delivery, process it, then submit the final result with bot_reply.";
     const now = Date.now();
     let guideStamp = "0:0";
     try {
@@ -254,7 +293,7 @@ export function createToolRegistry({
       { name: config.state.serverName, version: config.state.version },
       {
         capabilities: { tools: { listChanged: true } },
-        ...(includeInstructions ? { instructions: getInstructions() } : {}),
+        ...(includeInstructions ? { instructions: getInstructions(authContext) } : {}),
       }
     );
 
@@ -298,7 +337,18 @@ export function createToolRegistry({
   async function callTool(request, authContext) {
     const toolName = String(request.params?.name || "");
     const args = request.params?.arguments === undefined ? {} : request.params.arguments;
-    const tool = byName.get(toolName);
+    const tool = authContext?.kind === "external-bot" && BOT_READ_TOOLS.includes(toolName) ? botReadByName.get(toolName) : byName.get(toolName);
+    if (authContext?.kind === "external-bot" && config.state.allowAgents === false) return errorResult(new Error("Agent capability is disabled."));
+    if (toolName === "bot_create" && !["secret-key", "local"].includes(authContext?.kind)) return errorResult(new Error("Owner authorization required."));
+    if ((authContext?.kind === "external-bot" && ((!botToolNames.has(toolName) && !BOT_READ_TOOLS.includes(toolName)) || !authContext.scopes?.includes(toolName))) || (authContext?.kind !== "external-bot" && botToolNames.has(toolName))) {
+      return errorResult(new Error("Tool is not authorized."));
+    }
+    if (authContext?.kind === "external-bot" && BOT_READ_TOOLS.includes(toolName)) {
+      try {
+        if (typeof getExternalAuthority !== "function" || !(await getExternalAuthority()).isScopeAuthorized(authContext.botId, authContext.credentialHash, toolName)) throw new Error("Tool is not authorized.");
+      } catch { return errorResult(new Error("Tool is not authorized.")); }
+      authContext = { ...authContext, externalReadAuthorized: true };
+    }
     if (!tool) {
       return errorResult(new Error(`Unknown tool: ${toolName}`));
     }
@@ -313,7 +363,7 @@ export function createToolRegistry({
       ...(isPeerContext && authContext?.permission ? { permission: String(authContext.permission) } : {}),
     };
 
-    const peersActive = Boolean(peerGateway?.hasPeers?.());
+    const peersActive = authContext?.kind !== "external-bot" && Boolean(peerGateway?.hasPeers?.());
     const isListDevicesCall =
       Boolean(peerGateway) &&
       toolName === "localmcp_info" &&
@@ -400,7 +450,7 @@ export function createToolRegistry({
     try {
       const rawResult = await tool.handler(argsToValidate, { authContext });
       let result = rawResult;
-      if (rawResult && !rawResult.isError) {
+      if (rawResult && !rawResult.isError && authContext?.kind !== "external-bot") {
         let workbenchUrl = "";
         try {
           if (config?.state?.publicMcpUrl) {
