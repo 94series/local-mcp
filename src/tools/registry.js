@@ -78,6 +78,9 @@ export function createToolRegistry({
   peerGateway = null,
   getExternalAuthority = null,
   getExternalBotAdapter = null,
+  getBotStore = null,
+  getOwnerId = null,
+  onBotsChanged = null,
   projectBotReply = null,
 }) {
   const resolveLoadedHub = () =>
@@ -113,10 +116,10 @@ export function createToolRegistry({
   const botReadByName = new Map(botReadTools.map((tool) => [tool.name, tool]));
   const guiTools = createWindowsGuiTools({ config, auth });
   const cuaTools = createDesktopCuaTools({ config, auth });
-  const agentTools = createAgentTools({ config, auth, agentHub, getAgentHub, ensureRoomService, getSessionController, getExternalAuthority });
+  const agentTools = createAgentTools({ config, auth, agentHub, getAgentHub, ensureRoomService, getSessionController, getExternalAuthority, getBotStore, onBotsChanged });
   const proxyTools = createPortProxyTools({ config, auth, portProxy });
   const botTools = createExternalBotTools({ getExternalAuthority, projectBotReply, ensureRoomService });
-  const ownerBotTool = getExternalBotAdapter ? createOwnerBotTool({ getExternalBotAdapter, config }) : null;
+  const ownerBotTool = getExternalBotAdapter ? createOwnerBotTool({ getExternalBotAdapter, getBotStore, getSessionController, getAgentHub, agentHub, getOwnerId, onBotsChanged, config }) : null;
   const botToolNames = new Set(botTools.map((tool) => tool.name));
 
   const byName = new Map();

@@ -79,13 +79,16 @@ export function createPrivateExternalBotAdapter({ authority, config, getOwnerId,
   async function createReferenceEnrollment(input = {}) {
     if (config?.state?.allowAgents === false) throw new Error("Agent capability is disabled");
     mcpUrl();
-    if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).some((key) => !["requestId", "name", "avatar", "description", "permissions", "transports"].includes(key)) ||
-        ["name", "description"].some((key) => input[key] !== undefined && typeof input[key] !== "string") ||
+    if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).some((key) => !["requestId", "name", "avatar", "description", "permissions", "transports", "defaultCwd", "soul", "memory"].includes(key)) ||
+        ["name", "description", "defaultCwd", "soul", "memory"].some((key) => input[key] !== undefined && typeof input[key] !== "string") ||
         (input.avatar !== undefined && typeof input.avatar !== "string" && (typeof input.avatar !== "object" || input.avatar === null || Array.isArray(input.avatar))) ||
         (input.permissions !== undefined && (!input.permissions || typeof input.permissions !== "object" || Array.isArray(input.permissions) || Object.keys(input.permissions).some((key) => key !== "tools")))) throw new Error("Invalid bot configuration");
     const name = String(input.name || "External Bot").trim();
     const description = String(input.description || "");
-    if (!name || name.length > 100 || description.length > 1000) throw new Error("Invalid bot profile");
+    const defaultCwd = String(input.defaultCwd || "").trim();
+    const soul = String(input.soul || "");
+    const memory = String(input.memory || "");
+    if (!name || name.length > 100 || description.length > 1000 || defaultCwd.length > 1024 || soul.length > 64000 || memory.length > 8000) throw new Error("Invalid bot profile");
     let avatar = "";
     try { avatar = normalizeBotAvatar(input.avatar); } catch { throw new Error("Invalid bot avatar"); }
     const tools = input.permissions && Object.hasOwn(input.permissions, "tools") ? input.permissions.tools : [...BOT_LIFECYCLE_TOOLS];
@@ -95,15 +98,20 @@ export function createPrivateExternalBotAdapter({ authority, config, getOwnerId,
     if (typeof getBotStore !== "function") throw new Error("Bot store is unavailable");
     const context = identityContext();
     const reservation = authority.reserveRequest({ actor: "owner", requestId: input.requestId, name });
-    const configHash = createHash("sha256").update(JSON.stringify({ name, avatar, description, tools: [...tools].sort(), transports })).digest("hex");
+    const configHash = createHash("sha256").update(JSON.stringify({ name, avatar, description, ...(defaultCwd ? { defaultCwd } : {}), ...(soul ? { soul } : {}), ...(memory ? { memory } : {}), tools: [...tools].sort(), transports })).digest("hex");
     authority.reserveCreationFingerprint(reservation.botId, configHash);
     const store = await getBotStore();
     const identity = authority.publicStatus(reservation.botId);
     if (!identity) authority.createIdentity({ botId: reservation.botId, name, type: "external_bot", ...context });
     else if (identity.ownerId !== context.ownerId || identity.homeDeviceId !== context.homeDeviceId || identity.name !== name) throw new Error("External bot request conflict");
     let bot = store.get(reservation.botId);
-    if (!bot) bot = store.create({ botId: reservation.botId, ownerId: context.ownerId, homeDeviceId: context.homeDeviceId, name, avatar, description, runtimeKind: "external" });
-    else if (bot.runtimeKind !== "external" || bot.ownerId !== context.ownerId || bot.homeDeviceId !== context.homeDeviceId || bot.name !== name) throw new Error("External bot profile conflict");
+    if (!bot) {
+      bot = store.create({ botId: reservation.botId, ownerId: context.ownerId, homeDeviceId: context.homeDeviceId, name, avatar, description, defaultCwd, runtimeKind: "external" });
+      if (soul) store.writeDocument(bot.botId, "SOUL.md", soul);
+      if (memory) store.writeDocument(bot.botId, "MEMORY.md", memory);
+    } else if (bot.runtimeKind !== "external" || bot.ownerId !== context.ownerId || bot.homeDeviceId !== context.homeDeviceId || bot.name !== name) {
+      throw new Error("External bot profile conflict");
+    }
     if (!reservation.inserted && authority.enrollmentPhase(bot.botId)) return { ok: true, recovered: true, bot };
     authority.setBotScopes(bot.botId, tools);
     const { signal } = authority.setWakeSettings(bot.botId, transports);

@@ -19003,3 +19003,38 @@ html[data-embed-shell="desktop"] .filter-bar {
   flex-shrink: 0;
   color: var(--gold);
 }
+
+.pinned-bots-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.pinned-bots-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.session-item.is-bot-pinned {
+  border-color: color-mix(in srgb, var(--gold) 28%, var(--border));
+}
+
+.bot-engine-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.bot-engine-row > .field-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.bot-copy-cfg-btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}

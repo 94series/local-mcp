@@ -17,8 +17,16 @@ function renderBotContext(store, id) {
     }).filter(Boolean).join("\n\n");
 }
 
-export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdapter = null, sessionCtl, getTask = () => null, recoverPrivateMemory = null, summarizeMemory = null, readJsonBody, sendJson }) {
+export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdapter = null, sessionCtl, getTask = () => null, recoverPrivateMemory = null, summarizeMemory = null, resolveAllowedPath = null, broadcastBotUpdate = null, readJsonBody, sendJson }) {
   const distillers = new WeakMap();
+  async function normalizeBotCwd(rawCwd) {
+    const clean = String(rawCwd || "").trim();
+    if (!clean) return "";
+    if (typeof resolveAllowedPath === "function") {
+      return await resolveAllowedPath(clean, { mustExist: true });
+    }
+    return clean;
+  }
   function scheduleMemoryDistill(store, bot, sessionKey) {
     if (!bot?.guardrails?.autoMemoryEnabled || typeof summarizeMemory !== "function") return;
     let distiller = distillers.get(store);
@@ -141,8 +149,16 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
             ? { ...extIdentity, inboxState: extInbox?.state || "", inboxUpdatedAt: extInbox?.updatedAt || 0 }
             : null;
           const avatarState = mapBotRuntimeToAvatarState({ bot, runtime, delivery, session, task, external });
-          return { ...bot, runtime, avatarState };
+          const lastActiveAt = Math.max(
+            Number(runtime?.lastInteraction) || 0,
+            Number(delivery?.updated_at) || 0,
+            Number(extInbox?.updatedAt) || 0,
+            Number(bot.updatedAt) || 0,
+            Number(bot.createdAt) || 0
+          );
+          return { ...bot, runtime, avatarState, lastActiveAt };
         });
+        bots.sort((a, b) => (b.lastActiveAt - a.lastActiveAt) || String(a.name || "").localeCompare(String(b.name || "")) || String(a.botId || "").localeCompare(String(b.botId || "")));
         sendJson(res, 200, { ok: true, bots });
         return true;
       }
@@ -151,9 +167,20 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
         if (body?.runtimeKind && body.runtimeKind !== "local") throw new Error("Use external bot enrollment for external runtimes.");
         const ownerId = String(getOwnerId?.() || "").trim();
         if (!ownerId) throw new Error("Owner identity is unavailable.");
-        if (Object.hasOwn(body || {}, "permissions")) await validatePermissions(body.permissions);
-        validateAutoMemory(body);
-        const bot = store.create({ ...(body || {}), ownerId });
+        const { soul, memory, ...createInput } = body || {};
+        if (Object.hasOwn(createInput, "defaultCwd")) createInput.defaultCwd = await normalizeBotCwd(createInput.defaultCwd);
+        if (Object.hasOwn(createInput, "permissions")) {
+          await validatePermissions(createInput.permissions);
+        } else if (createInput.defaultEngine && typeof sessionCtl?.getPermissionMode === "function") {
+          const perm = await sessionCtl.getPermissionMode({ engine: createInput.defaultEngine });
+          const defaultMode = perm?.available ? (perm.mode || perm.options?.[0]?.id || "") : "";
+          if (defaultMode) createInput.permissions = { engineModes: { [createInput.defaultEngine]: defaultMode } };
+        }
+        validateAutoMemory(createInput);
+        const bot = store.create({ ...createInput, ownerId });
+        if (typeof soul === "string" && soul) store.writeDocument(bot.botId, "SOUL.md", soul);
+        if (typeof memory === "string" && memory) store.writeDocument(bot.botId, "MEMORY.md", memory);
+        try { broadcastBotUpdate?.(); } catch {}
         sendJson(res, 201, { ok: true, bot, runtime: store.runtime(bot.botId) });
         return true;
       }
@@ -194,10 +221,14 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
         }
         if (!match[2] && req.method === "PATCH") {
           const body = await readJsonBody(req, 128 * 1024);
-          if (Object.hasOwn(body || {}, "permissions")) await validatePermissions(body.permissions, store.runtime(id), bot.permissions);
-          const nextSettings = { ...bot, ...(body || {}) };
+          const patch = { ...(body || {}) };
+          if (Object.hasOwn(patch, "defaultCwd")) patch.defaultCwd = await normalizeBotCwd(patch.defaultCwd);
+          if (Object.hasOwn(patch, "permissions")) await validatePermissions(patch.permissions, store.runtime(id), bot.permissions);
+          const nextSettings = { ...bot, ...patch };
           if (nextSettings.guardrails?.autoMemoryEnabled && (!bot.guardrails?.autoMemoryEnabled || nextSettings.defaultDistillEngine !== bot.defaultDistillEngine)) validateAutoMemory(nextSettings);
-          sendJson(res, 200, { ok: true, bot: store.update(id, body || {}) });
+          const updated = store.update(id, patch);
+          try { broadcastBotUpdate?.(); } catch {}
+          sendJson(res, 200, { ok: true, bot: updated });
           return true;
         }
         if (match[2] && req.method === "PUT") {
@@ -205,6 +236,7 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
           const body = await readJsonBody(req, 128 * 1024);
           if (!body || !["SOUL.md", "MEMORY.md", "AGENTS.md"].includes(body.name) || typeof body.content !== "string") throw new Error("Invalid document.");
           const changed = store.writeDocument(id, body.name, body.content);
+          try { broadcastBotUpdate?.(); } catch {}
           sendJson(res, 200, { ok: true, changed, content: store.readDocument(id, body.name) });
           return true;
         }
@@ -243,9 +275,10 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
             throw new Error("Bot session changed; retry with a new deliveryId.");
           }
           const context = renderBotContext(store, id);
+          const effectiveCwd = await normalizeBotCwd(body.cwd || bot.defaultCwd || "");
           let result;
           try {
-            result = await sessionCtl.createNewSession({ engine, model: bot.defaultModel || "", effort: bot.defaultEffort || "", mode, cwd: String(body.cwd || ""), prompt: context ? `${context}\n\n${content}` : content, newSession: true });
+            result = await sessionCtl.createNewSession({ engine, model: bot.defaultModel || "", effort: bot.defaultEffort || "", mode, cwd: effectiveCwd, prompt: context ? `${context}\n\n${content}` : content, newSession: true });
           } catch {
             sendJson(res, 202, { ok: false, deliveryId: body.deliveryId, status: "uncertain", error: "Session creation could not be confirmed; do not retry with a new id." });
             return true;
@@ -262,6 +295,7 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
           const pointer = store.bindCreatedTask(latestTask);
           if (["completed", "failed", "cancelled"].includes(latestTask.status)) store.completeDeliveryByTask(taskId, latestTask.status);
           const currentRuntime = pointer || store.runtime(id);
+          try { broadcastBotUpdate?.(); } catch {}
           sendJson(res, 200, { ok: !["failed", "cancelled"].includes(latestTask.status), deliveryId: body.deliveryId, taskId, status: latestTask.status || "running", runtime: currentRuntime, sessionPending: !currentRuntime?.sessionId });
           return true;
         }

@@ -47,8 +47,8 @@ const SAMPLE_PROPS = {
 };
 
 test("resolveSelectedContactKey falls back to first visible contact entry", () => {
-  assert.equal(resolveSelectedContactKey(SAMPLE_PROPS, ""), "ext:ext_1");
-  assert.equal(resolveSelectedContactKey(SAMPLE_PROPS, "missing:id"), "ext:ext_1");
+  assert.equal(resolveSelectedContactKey(SAMPLE_PROPS, ""), "bot:bot_local");
+  assert.equal(resolveSelectedContactKey(SAMPLE_PROPS, "missing:id"), "bot:bot_local");
   assert.equal(resolveSelectedContactKey(SAMPLE_PROPS, "engine:gemini"), "engine:gemini");
   assert.equal(resolveSelectedContactKey({ devices: [], engines: [], bots: [], rooms: [], templates: [] }, ""), "");
 });

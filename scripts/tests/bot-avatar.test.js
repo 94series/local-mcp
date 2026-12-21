@@ -267,7 +267,7 @@ test("real UI renders open-bot-avatar picker, 4 template presets, state transiti
 
   // Open Bot Manager -> Create Bot -> verify 16 shapes, 11 colors, name seed, shuffle
   await page.locator('[data-action="open-bot-manager"]').click();
-  await page.locator('[data-action="create-bot"]').click();
+  await page.locator('#bot-manager-modal [data-action="create-bot"]').click();
   await page.locator("#bot-editor-form").waitFor();
   assert.equal(await page.locator('#bot-editor-form [data-action="bot-avatar-select-shape"]').count(), 16);
   assert.equal(await page.locator('#bot-editor-form [data-action="bot-avatar-select-color"]').count(), 11);

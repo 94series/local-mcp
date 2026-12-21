@@ -42,6 +42,10 @@ export function renderExternalBotCreate({
   avatar = null,
   avatarUrl = "",
   description = "",
+  defaultCwd = "",
+  projectOptions = [],
+  soul = "",
+  memory = "",
   advancedOpen = false,
 }) {
   const disabled = saving ? "disabled" : "";
@@ -66,14 +70,20 @@ export function renderExternalBotCreate({
     showUrlInput: allowUrlInput,
     disabled: saving,
   });
+  const cwdList = Array.isArray(projectOptions) ? projectOptions.filter((item) => item?.path) : [];
+  const hasDefaultCwd = defaultCwd && cwdList.some((item) => item.path === defaultCwd);
+  const cwdSelectHtml = `<div class="field-group"><label class="field-label" for="external-bot-cwd">${esc(c.botCwd || "Working Directory")}</label><select id="external-bot-cwd" name="defaultCwd" class="field-input" ${disabled}><option value="">${esc(c.botCwdAuto || "Default directory")}</option>${defaultCwd && !hasDefaultCwd ? `<option value="${esc(defaultCwd)}" selected>${esc(defaultCwd)}</option>` : ""}${cwdList.map((item) => `<option value="${esc(item.path)}"${item.path === defaultCwd ? " selected" : ""}>${esc(item.name || item.path)}${item.sub && item.sub !== item.name ? ` (${esc(item.sub)})` : ""}</option>`).join("")}</select></div>`;
   return `<form id="external-bot-create-form" class="modal-form"><div class="modal-body"><fieldset style="border:0;padding:0;margin:0;min-width:0" ${disabled}>
     <div class="field-group"><label class="field-label" for="external-bot-name">${esc(c.botName)}</label><input id="external-bot-name" name="name" class="field-input" value="${esc(defaultName)}" maxlength="100" required /></div>
     <div class="field-group"><span class="field-label">${esc(c.externalBotAvatar)}</span>${pickerHtml}</div>
-    <div class="field-group"><label class="field-label" for="external-bot-description">${esc(c.externalBotDescription)}</label><textarea id="external-bot-description" name="description" class="field-input field-textarea" rows="2" maxlength="1000">${esc(description)}</textarea></div>
     <div class="field-group"><span class="field-label">${esc(c.externalBotRuntime)}</span><span>${esc(c.externalBotExternal)}</span></div>
+    ${cwdSelectHtml}
+    <div class="field-group"><label class="field-label" for="external-bot-soul">${esc(c.botSoul || "SOUL.md")}</label><textarea id="external-bot-soul" name="soul" class="field-input field-textarea" rows="2" maxlength="64000">${esc(soul)}</textarea></div>
+    <div class="field-group"><label class="field-label" for="external-bot-memory">${esc(c.botMemory || "MEMORY.md")}</label><textarea id="external-bot-memory" name="memory" class="field-input field-textarea" rows="2" maxlength="8000">${esc(memory)}</textarea></div>
     <details id="external-bot-advanced" class="external-bot-advanced"${advancedOpen ? " open" : ""}>
       <summary class="external-bot-advanced-summary">${esc(c.externalBotAdvanced || "Advanced settings")}</summary>
       <div class="external-bot-advanced-body">
+        <div class="field-group"><label class="field-label" for="external-bot-description">${esc(c.externalBotDescription)}</label><textarea id="external-bot-description" name="description" class="field-input field-textarea" rows="2" maxlength="1000">${esc(description)}</textarea></div>
         <fieldset class="external-bot-fields"><legend>${esc(c.externalBotAdapters)}</legend>${transports}</fieldset>
         <fieldset class="external-bot-fields"><legend>${esc(c.externalBotTools)}</legend>${tools}</fieldset>
       </div>
@@ -87,7 +97,10 @@ export function externalBotCreatePayload(form, caps, requestId) {
   if (!name || name.length > 100) throw new Error("name");
   const avatarInput = String(fd.get("avatar") || "").trim();
   const description = String(fd.get("description") || "").trim();
-  if (description.length > 1000 || avatarInput.length > caps.avatar.maxLength) throw new Error("profile");
+  const defaultCwd = String(fd.get("defaultCwd") || "").trim();
+  const soul = String(fd.get("soul") || "");
+  const memory = String(fd.get("memory") || "");
+  if (description.length > 1000 || avatarInput.length > caps.avatar.maxLength || defaultCwd.length > 1024 || soul.length > 64000 || memory.length > 8000) throw new Error("profile");
   let avatar = "";
   if (avatarInput) {
     const localUrl = safeAvatarImageUrl(avatarInput);
@@ -126,5 +139,15 @@ export function externalBotCreatePayload(form, caps, requestId) {
   }
   const selectedTools = new Set(fd.getAll("tool").map(String));
   const tools = caps.tools.filter((item) => selectedTools.has(item.name)).map((item) => item.name);
-  return { requestId, name, avatar, description, permissions: { tools }, transports };
+  return {
+    requestId,
+    name,
+    avatar,
+    description,
+    ...(defaultCwd ? { defaultCwd } : {}),
+    ...(soul ? { soul } : {}),
+    ...(memory ? { memory } : {}),
+    permissions: { tools },
+    transports,
+  };
 }

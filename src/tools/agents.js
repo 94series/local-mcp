@@ -1,8 +1,10 @@
+import { createHash, randomUUID } from "node:crypto";
 import { CONTROL_SECURITY_SCHEMES, okResult, toolMeta } from "../core/protocol.js";
 import { buildRemoteSessionUrl, buildRemoteWorkbenchLinks } from "../core/remote-links.js";
 import { isHandoffAnchorRef, readHandoffSnapshot, resolveDefaultHandoffDir } from "../ui/handoff.js";
 import { resolveAndReadSession } from "../agents/session-read.js";
 import { readBotCatalog, resolveBotDataDir } from "../bots/catalog.js";
+import { createBotStore } from "../bots/store.js";
 
 function withTaskRemoteLinks(result, { config, authContext, fallbackEngine = "" } = {}) {
   if (!result || typeof result !== "object") return result;
@@ -33,7 +35,7 @@ function requireAgentReadCapability(auth, config, authContext) {
   auth.requireReadAuth(authContext);
 }
 
-export function createAgentTools({ config, auth, agentHub, getAgentHub = null, ensureRoomService = null, getSessionController = null, getExternalAuthority = null }) {
+export function createAgentTools({ config, auth, agentHub, getAgentHub = null, ensureRoomService = null, getSessionController = null, getExternalAuthority = null, getBotStore = null, onBotsChanged = null }) {
   const resolveHub = async () => (typeof getAgentHub === "function" ? getAgentHub() : agentHub);
   const resolveRoomService = async (hub) => {
     if (hub?.roomService) return hub.roomService;
@@ -249,6 +251,89 @@ export function createAgentTools({ config, auth, agentHub, getAgentHub = null, e
               fromAgent: args.from_agent || authContext?.caller?.id || "",
             });
             return okResult(JSON.stringify(roomRes), roomRes);
+          }
+        }
+        if (args?.target && authContext?.kind !== "peer") {
+          const candidateId = String(args.target || "").trim().replace(/^bot:/i, "");
+          if (/^[a-zA-Z0-9_-]{1,100}$/.test(candidateId)) {
+            let ownStore = null;
+            let store = null;
+            try {
+              store = typeof getBotStore === "function"
+                ? await getBotStore()
+                : (ownStore = createBotStore({
+                    dataDir: resolveBotDataDir({ config, homeDir: hub?.homeDir, env: hub?.env || process.env }),
+                    deviceId: String(config?.state?.deviceId || "local"),
+                  }));
+              const bot = store.get(candidateId);
+              if (bot && bot.runtimeKind !== "external") {
+                if (!bot.enabled) throw new Error("Bot is disabled.");
+                const runtime = store.runtime(bot.botId);
+                const hasSession = Boolean(runtime?.engine && runtime?.sessionId);
+                const targetEngine = hasSession ? runtime.engine : String(bot.defaultEngine || args.engine || "").trim().toLowerCase();
+                if (!targetEngine) throw new Error("Bot has no default engine configured.");
+                const needsContext = !hasSession || runtime.contextRevision !== runtime.pointerRevision || runtime.injectedGeneration !== runtime.contextGeneration;
+                const botContext = needsContext
+                  ? [["SOUL.md", "SOUL"], ["MEMORY.md", "MEMORY"], ["AGENTS.md", "AGENTS"]]
+                      .map(([file, label]) => {
+                        const doc = store.readDocument(bot.botId, file);
+                        return doc ? `[Bot ${label}]\n${doc}` : "";
+                      })
+                      .filter(Boolean)
+                      .join("\n\n")
+                  : "";
+                const deliveryId = `mcp_${randomUUID().replace(/-/g, "").slice(0, 24)}`;
+                const contentHash = createHash("sha256").update(String(args.prompt || ""), "utf8").digest("hex");
+                const reservation = store.beginDelivery(bot.botId, {
+                  deliveryId,
+                  contentHash,
+                  binding: {
+                    intent: hasSession ? "message" : "create",
+                    engine: targetEngine,
+                    contextGeneration: runtime.contextGeneration,
+                  },
+                });
+                const promptText = botContext ? `${botContext}\n\n${args.prompt}` : args.prompt;
+                const mode = bot.permissions?.engineModes?.[targetEngine] || "";
+                const raw = await hub.dispatchTask(
+                  {
+                    ...args,
+                    target: hasSession ? `${runtime.engine}:${runtime.sessionId}` : targetEngine,
+                    engine: targetEngine,
+                    cwd: args.cwd || bot.defaultCwd || "",
+                    model: args.model || bot.defaultModel || "",
+                    effort: args.effort || bot.defaultEffort || "",
+                    ...(mode ? { mode } : {}),
+                    new_session: !hasSession,
+                    prompt: promptText,
+                  },
+                  { caller: authContext?.caller }
+                );
+                const task = raw?.task || {};
+                if (task.taskId) {
+                  try { store.attachDeliveryTask(bot.botId, deliveryId, String(task.taskId)); } catch {}
+                  try { store.recordInteraction(bot.botId); } catch {}
+                  if (!hasSession && task.sessionId) {
+                    try { store.bindCreatedTask(task); } catch {}
+                  } else if (hasSession) {
+                    try { store.markContextInjected(bot.botId, runtime.pointerRevision, runtime.contextGeneration); } catch {}
+                  }
+                  if (["completed", "failed", "cancelled"].includes(task.status)) {
+                    try { store.completeDeliveryByTask(String(task.taskId), task.status); } catch {}
+                  }
+                } else if (reservation.inserted) {
+                  try { store.failUnsentDelivery(bot.botId, deliveryId); } catch {}
+                }
+                try { onBotsChanged?.(); } catch {}
+                const result = withTaskRemoteLinks(
+                  { ...raw, botId: bot.botId, deliveryId, runtime: store.runtime(bot.botId) },
+                  { config, authContext, fallbackEngine: targetEngine }
+                );
+                return okResult(JSON.stringify(result), result);
+              }
+            } finally {
+              ownStore?.close?.();
+            }
           }
         }
         const raw = await hub.dispatchTask(args, { caller: authContext?.caller });

@@ -1209,10 +1209,13 @@ export function createRoomService({
         if (typeof getExternalBotAdapter !== "function" || !isExternalBotMember({ botId: member.botId, roomId: room.id, memberId: member.id })) throw new Error("External Bot is unavailable.");
         const adapter = await resolveExternalBotAdapter();
         const store = await getBotStore();
-        const context = [["SOUL.md", "SOUL"], ["MEMORY.md", "MEMORY"], ["AGENTS.md", "AGENTS"]].map(([file, label]) => {
+        const extBot = store.get(member.botId);
+        const contextParts = [["SOUL.md", "SOUL"], ["MEMORY.md", "MEMORY"], ["AGENTS.md", "AGENTS"]].map(([file, label]) => {
           const content = store.readDocument(member.botId, file);
           return content ? `[Bot ${label}]\n${content}` : "";
-        }).filter(Boolean).join("\n\n");
+        }).filter(Boolean);
+        if (extBot?.defaultCwd) contextParts.push(`[Bot CWD]\n${extBot.defaultCwd}`);
+        const context = contextParts.join("\n\n");
         const deliveryId = parentSeq ? `d_${createHash("sha256").update(JSON.stringify([room.id, member.id, parentSeq, chainId, chainStep])).digest("hex").slice(0, 48)}` : `d_${randomBytes(24).toString("base64url")}`;
         const content = context ? `${context}\n\n${String(prompt || "")}` : String(prompt || "");
         const result = await adapter.wakeInbox({ botId: member.botId, roomId: room.id, memberId: member.id, deliveryId, content });

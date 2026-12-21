@@ -2081,6 +2081,8 @@ export function createUiRouter({
     getTask: (taskId) => agentHub?.store?.getTask?.(taskId) || null,
     recoverPrivateMemory,
     summarizeMemory: botMemorySummarize || createCodexMemorySummarizer({ agentHub, sessionCtl, getBotStore }),
+    resolveAllowedPath: async (candidate, opts = {}) => config.resolveAllowedPath(candidate, { mustExist: opts.mustExist !== false }),
+    broadcastBotUpdate: () => broadcastLiveEvent({ type: "bots_updated" }),
     readJsonBody,
     sendJson: (res, status, payload) => sendJson(res, status, payload, SECURITY_HEADERS),
   });
@@ -2091,6 +2093,7 @@ export function createUiRouter({
       if (["completed", "failed", "cancelled"].includes(task.status)) {
         try { botStore.completeDeliveryByTask(task.taskId, task.status); } catch {}
       }
+      try { broadcastLiveEvent({ type: "bots_updated" }); } catch {}
     }
   });
 
@@ -6791,6 +6794,7 @@ export function createUiRouter({
     lanDiscovery,
     peersRouter,
     roomService,
+    getBotStore,
     getExternalBotAdapter,
     sessionCtl,
     shellMgr,

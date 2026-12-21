@@ -191,6 +191,7 @@ import {
   renderMobileMeTabMarkup,
   renderMobileQuickAddPopoverMarkup,
   resolveSelectedContactKey,
+  sortBotsByRecent,
   renderDeviceTypeIconSvg,
   resolveDeviceIconKind,
 } from "/assets/mobile-tabs-module.js";
@@ -14127,6 +14128,10 @@ async function handleLiveServerMessage(msg) {
     }
     return;
   }
+  if (msg.type === "bots_updated") {
+    void refreshBotList();
+    return;
+  }
   if (
     typeof msg.type === "string" &&
     (msg.type.startsWith("room_") || msg.type === "bot_templates_updated")
@@ -16484,6 +16489,80 @@ function renderSessionListSkeletonMarkup(count = 6) {
   `;
 }
 
+function renderPinnedBotsSectionMarkup() {
+  if (state.listScope === "groups" || state.showArchived || isRemoteDeviceSelected()) return "";
+  const rawBots = sortBotsByRecent(state.botList || []);
+  if (rawBots.length === 0) return "";
+  const qRaw = state.searchQuery.trim().toLowerCase();
+  const qTokens = qRaw ? qRaw.split(/\s+/).filter(Boolean) : [];
+  const engSet = isAllEnginesSelected() ? null : new Set(state.engineFilters);
+  const bots = rawBots.filter((bot) => {
+    if (!bot?.botId) return false;
+    const botEng = bot.runtimeKind === "external" ? "external" : String(bot.defaultEngine || "");
+    if (engSet && !engSet.has(botEng)) return false;
+    if (qTokens.length === 0) return true;
+    const hay = `${bot.name || ""}\n${bot.botId || ""}\n${botEng}\n${bot.defaultCwd || ""}\n${bot.description || ""}`.toLowerCase();
+    return qTokens.every((t) => hay.includes(t));
+  });
+  if (bots.length === 0) return "";
+  const c = roomCopy();
+  return `
+    <section class="pinned-bots-section" data-pinned-bots="1">
+      <div class="room-list-sec-head">
+        <span class="room-section-tag">[ ${esc(c.pinnedBotsTag || "Pinned Bots")} · ${bots.length} ]</span>
+        <button type="button" class="btn btn-ghost btn-compact" data-action="create-bot" title="${esc(c.botCreate || "Create Bot")}" aria-label="${esc(c.botCreate || "Create Bot")}">${ICONS.plus}</button>
+      </div>
+      <div class="pinned-bots-list">
+        ${bots.map((bot) => {
+          const isExternal = bot.runtimeKind === "external";
+          const botState = resolveAvatarStateFromRuntime({ bot, runtime: bot.runtime });
+          const stateLabel = resolveBotStateLabel(botState, c);
+          const avatarHtml = renderBotAvatarMarkup({
+            avatar: bot.avatar,
+            seedName: bot.name || bot.botId,
+            state: botState,
+            size: 24,
+            showStateDot: true,
+            copy: c,
+          });
+          const engineText = isExternal ? (c.externalBotExternal || "External Bot") : (bot.defaultEngine ? engineLabel(bot.defaultEngine) : "Bot");
+          const cwdShort = bot.defaultCwd ? shortPath(bot.defaultCwd) : "";
+          const timeTs = Number(bot.lastActiveAt || bot.runtime?.lastInteraction || bot.updatedAt || bot.createdAt || 0);
+          const timeText = timeTs > 0 ? formatCompactSidebarTime(new Date(timeTs).toISOString()) : "";
+          const action = isExternal ? "open-external-bot-details" : "chat-bot";
+          return `
+            <div role="button" tabindex="0" class="session-item is-bot-pinned${state.botChat?.id === bot.botId ? " is-selected" : ""}" data-bot-pin-row="1" data-action="${action}" data-bot-id="${esc(bot.botId)}">
+              <div class="list-card-shell">
+                <span class="session-avatar is-oba" aria-hidden="true">${avatarHtml}</span>
+                <div class="list-card-main">
+                  <div class="session-item-top">
+                    <span class="session-title-lead">
+                      <span class="session-pin-badge is-global" title="${esc(c.pinnedBotsTag || "Pinned Bots")}">${ICONS.pin}</span>
+                      <div class="session-title" data-full-title="${esc(bot.name || bot.botId)}">${esc(bot.name || bot.botId)}</div>
+                    </span>
+                    <span class="session-item-top-right">
+                      ${!isExternal ? `<button type="button" class="session-inline-action-btn" data-action="edit-bot" data-bot-id="${esc(bot.botId)}" title="${esc(c.botEdit || "Edit Bot")}" aria-label="${esc(c.botEdit || "Edit Bot")}">${ICONS.moreHorizontal}</button>` : ""}
+                      <span class="session-time">${esc(timeText || stateLabel)}</span>
+                    </span>
+                  </div>
+                  <div class="session-meta-row">
+                    <span class="session-engine-wrap">
+                      <span class="session-engine">${!isExternal && bot.defaultEngine ? renderEngineIconMarkup(bot.defaultEngine, { size: 14 }) : ""}<span class="session-engine-label">${esc(engineText)}</span></span>
+                    </span>
+                    <span class="session-preview-sep" aria-hidden="true">·</span>
+                    <div class="session-preview">${esc(stateLabel)}</div>
+                    ${cwdShort ? `<span class="session-meta-left"><span class="session-cwd">${esc(cwdShort)}</span></span>` : ""}
+                  </div>
+                </div>
+              </div>
+            </div>
+          `;
+        }).join("")}
+      </div>
+    </section>
+  `;
+}
+
 function renderSessionListMarkup() {
   if (state.mobileTab !== "messages") {
     if (state.mobileTab === "connect") {
@@ -16599,6 +16678,7 @@ function renderSessionListMarkup() {
       });
     }
   }
+  const pinnedBotsHtml = renderPinnedBotsSectionMarkup();
   const roomsHtml = renderRoomsListSectionMarkup({
     rooms: state.rooms,
     activeRoomId: state.activeRoomId,
@@ -16612,11 +16692,11 @@ function renderSessionListMarkup() {
     return roomsHtml;
   }
   if (state.listLoading && state.sessions.length === 0) {
-    return roomsHtml + renderSessionListSkeletonMarkup(6);
+    return pinnedBotsHtml + roomsHtml + renderSessionListSkeletonMarkup(6);
   }
   const totalCount = state.stats?.totalCount ?? state.sessions.length;
   if (totalCount === 0 && state.sessions.length === 0) {
-    if (roomsHtml) return roomsHtml;
+    if (pinnedBotsHtml || roomsHtml) return pinnedBotsHtml + roomsHtml;
     if (isRemoteDeviceSelected() && state.activeDeviceError) {
       const dev = getActiveDeviceRecord();
       const devName = dev?.alias || dev?.name || dev?.hostname || state.activeDeviceId || "";
@@ -16843,12 +16923,12 @@ function renderSessionListMarkup() {
     const finalProjHtml = sentinelNeeded
       ? `${pinnedSectionHtml}${groupHtml}<div id="session-list-sentinel" class="session-list-sentinel" aria-hidden="true"></div>${archivedToggleHtml}`
       : `${pinnedSectionHtml}${groupHtml}${archivedToggleHtml}`;
-    return roomsHtml + finalProjHtml;
+    return pinnedBotsHtml + roomsHtml + finalProjHtml;
   }
 
   const filtered = getFilteredSessions();
   if (filtered.length === 0) {
-    if (roomsHtml) return roomsHtml + archivedToggleHtml;
+    if (pinnedBotsHtml || roomsHtml) return pinnedBotsHtml + roomsHtml + archivedToggleHtml;
     return `
       <div class="empty-state">
         <div class="empty-title">${esc(UI_COPY.session.noMatchTitle)}</div>
@@ -16878,7 +16958,7 @@ function renderSessionListMarkup() {
       ? `<div id="session-list-sentinel" class="session-list-sentinel" aria-hidden="true"></div>`
       : "";
 
-  return roomsHtml + visibleSlice.map((s) => renderSessionItemMarkup(s, { inProjectGroup: false })).join("") + sentinel + moreBtn + archivedToggleHtml;
+  return pinnedBotsHtml + roomsHtml + visibleSlice.map((s) => renderSessionItemMarkup(s, { inProjectGroup: false })).join("") + sentinel + moreBtn + archivedToggleHtml;
 }
 
 function buildActiveAsyncIdSets(detail) {
@@ -24660,8 +24740,15 @@ async function refreshBotList() {
     if (isRemoteDeviceSelected() || (deviceId && (state.activeDeviceId || state.deviceId || "") !== deviceId)) return;
     state.botList = [];
   }
-  if (state.mobileTab === "contacts" || state.botList.some((b) => b?.runtime?.sessionId)) {
+  if (state.mobileTab === "contacts" || state.mobileTab === "messages" || state.botList.some((b) => b?.runtime?.sessionId)) {
     patchSessionListOnly({ force: true });
+    if (isContactsMasterDetailActive()) {
+      const detailEl = document.getElementById("detail-pane-region");
+      if (detailEl) {
+        detailEl.innerHTML = renderDesktopContactDetailMarkup(buildContactsRenderProps());
+        syncBotAvatarHosts(detailEl);
+      }
+    }
   }
   if (state.activeRoomId) {
     syncBotAvatarHosts(document.getElementById("detail-pane-region"));
@@ -24826,6 +24913,10 @@ function renderModalsMarkup() {
             avatar: external.avatar || null,
             avatarUrl: external.avatarUrl || "",
             description: external.description || "",
+            defaultCwd: external.defaultCwd ?? (state.activeDetail?.cwd || state.createCwd || getCreateProjectOptions()[0]?.path || ""),
+            projectOptions: getCreateProjectOptions(),
+            soul: external.soul || "",
+            memory: external.memory || "",
             advancedOpen: Boolean(external.advancedOpen),
           }) : chat ? (() => {
             const chatBot = state.botList.find((b) => b.botId === chat.id) || { enabled: chat.enabled, avatarState: chat.avatarState, avatar: chat.avatar };
@@ -24850,7 +24941,11 @@ function renderModalsMarkup() {
             <div class="field-group"><label class="field-label" for="bot-chat-input">${esc(c.botChatInput || "Type a message")}</label><textarea class="field-input field-textarea" id="bot-chat-input" name="content" rows="3" ${chat.pending || !chat.permissionReady ? "disabled" : ""} required>${esc(chat.draft || "")}</textarea></div>
             <div class="field-hint" id="bot-chat-status">${esc(chat.pending ? chat.pendingStatus === "running" ? c.botChatWorking || "Working" : c.botChatUncertain || "Result unconfirmed; refresh the status first" : chat.permissionReady ? "" : c.botPermissionUnverified || "Session permissions cannot be verified; sending is unavailable")}</div>
           </div><div class="modal-foot"><button type="button" class="btn" data-action="refresh-bot-chat">${esc(c.botChatRefresh || "Refresh status")}</button><button type="submit" class="btn btn-gold" ${chat.pending || state.botSaving || !chat.permissionReady ? "disabled" : ""}>${esc(c.botChatSend || "Send")}</button></div></form>`;
-          })() : d ? `<form id="bot-editor-form" class="modal-form"><div class="modal-body"><fieldset style="border:0;padding:0;margin:0;min-width:0" ${state.botSaving ? "disabled" : ""}>
+          })() : d ? (() => {
+            const projOpts = getCreateProjectOptions();
+            const curCwd = String(d.defaultCwd || "");
+            const hasCwdOption = Boolean(curCwd && projOpts.some((item) => item.path === curCwd));
+            return `<form id="bot-editor-form" class="modal-form"><div class="modal-body"><fieldset style="border:0;padding:0;margin:0;min-width:0" ${state.botSaving ? "disabled" : ""}>
             <div class="field-group"><label class="field-label" for="bot-name">${esc(c.botName || "Bot name")}</label><input class="field-input" id="bot-name" name="name" value="${esc(d.name || "")}" required /></div>
             <div class="field-group"><span class="field-label">${esc(c.externalBotAvatar || "Avatar")}</span>${renderBotAvatarPickerMarkup({
               avatar: d.avatar || seedBotAvatar(d.name || ""),
@@ -24864,15 +24959,22 @@ function renderModalsMarkup() {
               showUrlInput: true,
               disabled: state.botSaving,
             })}</div>
-            <div class="field-group"><label class="field-label" for="bot-engine">${esc(c.templateEngineLabel || "Engine")}</label><select class="field-input" id="bot-engine" name="engine" required ${engineLocked ? "disabled" : ""}>${engine ? "" : `<option value="" selected disabled>${esc(c.noInstalledEnginesHint || "No installed AI engines available")}</option>`}${engine && !engineAvailable ? `<option value="${esc(engine)}" selected>${esc(engineLabel(engine))}</option>` : ""}${engines.map((item) => `<option value="${esc(item.engine)}"${item.engine === engine ? " selected" : ""}>${esc(engineLabel(item.engine))}</option>`).join("")}</select>${engineLocked ? `<input type="hidden" name="engine" value="${esc(engine)}" /><span class="field-hint">${esc(d.runtime?.sessionId ? c.botEngineLocked || "Switching engines requires session handoff" : c.botUnavailable || "Bot is not ready")}</span>` : ""}</div>
-            <div class="field-group"><label class="field-label" for="bot-model">${esc(c.templateModelLabel || "Model")}</label><select class="field-input" id="bot-model" name="model"><option value="">${esc(UI_COPY.session.modelDefault || "Default")}</option>${d.defaultModel && engine === d.defaultEngine && !models.some((item) => item.id === d.defaultModel) ? `<option value="${esc(d.defaultModel)}" selected>${esc(modelDisplayLabel(engine, d.defaultModel))}</option>` : ""}${models.map((item) => `<option value="${esc(item.id)}"${item.id === d.defaultModel ? " selected" : ""}>${esc(modelDisplayLabel(engine, item.id))}</option>`).join("")}</select></div>
-            <div class="field-group" id="bot-effort-group" ${efforts.length ? "" : 'style="display:none"'}><label class="field-label" for="bot-effort">${esc(UI_COPY.session.effortLabel || "Reasoning")}</label><select class="field-input" id="bot-effort" name="effort"><option value="">${esc(UI_COPY.session.effortDefault || "Default")}</option>${d.defaultEffort && engine === d.defaultEngine && !efforts.includes(d.defaultEffort) ? `<option value="${esc(d.defaultEffort)}" selected>${esc(d.defaultEffort)}</option>` : ""}${efforts.map((value) => `<option value="${esc(value)}"${value === d.defaultEffort ? " selected" : ""}>${esc(effortDisplayLabel(value))}</option>`).join("")}</select></div>
-            <div class="field-group"><label class="field-label" for="bot-permission">${esc(c.botPermissions || "Permissions")}</label><select class="field-input" id="bot-permission" name="permission" ${canPreservePermission ? "" : "required"} ${perm?.options?.length ? "" : "disabled"}><option value="">${esc(c.botPermissionsUnavailable || "Permissions unavailable")}</option>${(perm?.options || []).map((item) => `<option value="${esc(item.id)}"${item.id === perm.selected ? " selected" : ""}>${esc(UI_COPY.session[item.labelKey] || item.label || item.id)}</option>`).join("")}</select><button type="button" class="btn btn-compact" id="bot-permission-retry" data-action="refresh-bot-permission" ${perm?.options?.length ? 'style="display:none"' : ""}>${esc(UI_COPY.session.retryDetail || "Retry")}</button></div>
+            <div class="field-group"><label class="field-label" for="bot-engine">${esc(c.templateEngineLabel || "Engine")}</label><div class="bot-engine-row"><select class="field-input" id="bot-engine" name="engine" required ${engineLocked ? "disabled" : ""}>${engine ? "" : `<option value="" selected disabled>${esc(c.noInstalledEnginesHint || "No installed AI engines available")}</option>`}${engine && !engineAvailable ? `<option value="${esc(engine)}" selected>${esc(engineLabel(engine))}</option>` : ""}${engines.map((item) => `<option value="${esc(item.engine)}"${item.engine === engine ? " selected" : ""}>${esc(engineLabel(item.engine))}</option>`).join("")}</select><button type="button" class="btn btn-compact bot-copy-cfg-btn" data-action="bot-copy-engine-config" ${!engine || state.botSaving ? "disabled" : ""}>${esc(c.botCopyEngineConfig || "Copy Engine Config")}</button></div>${engineLocked ? `<input type="hidden" name="engine" value="${esc(engine)}" /><span class="field-hint">${esc(d.runtime?.sessionId ? c.botEngineLocked || "Switching engines requires session handoff" : c.botUnavailable || "Bot is not ready")}</span>` : ""}</div>
+            <div class="field-group"><label class="field-label" for="bot-cwd">${esc(c.botCwd || "Working Directory")}</label><select class="field-input" id="bot-cwd" name="cwd"><option value="">${esc(c.botCwdAuto || "Default directory")}</option>${curCwd && !hasCwdOption ? `<option value="${esc(curCwd)}" selected>${esc(curCwd)}</option>` : ""}${projOpts.map((item) => `<option value="${esc(item.path)}"${item.path === curCwd ? " selected" : ""}>${esc(item.name || item.path)}${item.sub && item.sub !== item.name ? ` (${esc(item.sub)})` : ""}</option>`).join("")}</select></div>
             <div class="field-group"><label class="field-label" for="bot-soul">${esc(c.botSoul || "Soul")}</label><textarea class="field-input field-textarea" id="bot-soul" name="soul" rows="3">${esc(d.soul || "")}</textarea></div>
-            <div class="field-group"><label class="field-label" for="bot-memory">${esc(c.botMemory || "Memory")}</label><textarea class="field-input field-textarea" id="bot-memory" name="memory" maxlength="8000" rows="3">${esc(d.memory || "")}</textarea><span class="field-hint">${esc(c.botMemoryManual || "Automatic memory is unavailable; edit it manually")}</span></div>
-            ${d.agentsSupported ? `<div class="field-group"><label class="field-label" for="bot-agents">${esc(c.botAgents || "Behavior rules (optional)")}</label><textarea class="field-input field-textarea" id="bot-agents" name="agents" rows="3">${esc(d.agents || "")}</textarea></div>` : ""}
-          </fieldset></div><div class="modal-foot"><button type="button" class="btn" data-action="close-modals" ${state.botSaving ? "disabled" : ""}>${esc(c.cancelBtn || "Cancel")}</button><button class="btn btn-gold" type="submit" ${state.botSaving || (!perm?.selected && !canPreservePermission) ? "disabled" : ""}>${esc(state.botSaving ? wbCopy().filesSaving || "Saving..." : c.saveBtn || "Save")}</button></div></form>` : `
-          <div class="modal-body"><div class="room-tpl-list">${state.botList.map((bot) => {
+            <div class="field-group"><label class="field-label" for="bot-memory">${esc(c.botMemory || "Memory")}</label><textarea class="field-input field-textarea" id="bot-memory" name="memory" maxlength="8000" rows="3">${esc(d.memory || "")}</textarea></div>
+            <details id="bot-advanced" class="external-bot-advanced"${d.advancedOpen ? " open" : ""}>
+              <summary class="external-bot-advanced-summary">${esc(c.externalBotAdvanced || "Advanced settings")}</summary>
+              <div class="external-bot-advanced-body">
+                <div class="field-group"><label class="field-label" for="bot-model">${esc(c.templateModelLabel || "Model")}</label><select class="field-input" id="bot-model" name="model"><option value="">${esc(UI_COPY.session.modelDefault || "Default")}</option>${d.defaultModel && engine === d.defaultEngine && !models.some((item) => item.id === d.defaultModel) ? `<option value="${esc(d.defaultModel)}" selected>${esc(modelDisplayLabel(engine, d.defaultModel))}</option>` : ""}${models.map((item) => `<option value="${esc(item.id)}"${item.id === d.defaultModel ? " selected" : ""}>${esc(modelDisplayLabel(engine, item.id))}</option>`).join("")}</select></div>
+                <div class="field-group" id="bot-effort-group" ${efforts.length ? "" : 'style="display:none"'}><label class="field-label" for="bot-effort">${esc(UI_COPY.session.effortLabel || "Reasoning")}</label><select class="field-input" id="bot-effort" name="effort"><option value="">${esc(UI_COPY.session.effortDefault || "Default")}</option>${d.defaultEffort && engine === d.defaultEngine && !efforts.includes(d.defaultEffort) ? `<option value="${esc(d.defaultEffort)}" selected>${esc(d.defaultEffort)}</option>` : ""}${efforts.map((value) => `<option value="${esc(value)}"${value === d.defaultEffort ? " selected" : ""}>${esc(effortDisplayLabel(value))}</option>`).join("")}</select></div>
+                <div class="field-group"><label class="field-label" for="bot-permission">${esc(c.botPermissions || "Permissions")}</label><select class="field-input" id="bot-permission" name="permission" ${canPreservePermission ? "" : "required"} ${perm?.options?.length ? "" : "disabled"}><option value="">${esc(c.botPermissionsUnavailable || "Permissions unavailable")}</option>${(perm?.options || []).map((item) => `<option value="${esc(item.id)}"${item.id === perm.selected ? " selected" : ""}>${esc(UI_COPY.session[item.labelKey] || item.label || item.id)}</option>`).join("")}</select><button type="button" class="btn btn-compact" id="bot-permission-retry" data-action="refresh-bot-permission" ${perm?.options?.length ? 'style="display:none"' : ""}>${esc(UI_COPY.session.retryDetail || "Retry")}</button></div>
+                ${d.agentsSupported ? `<div class="field-group"><label class="field-label" for="bot-agents">${esc(c.botAgents || "Behavior rules (optional)")}</label><textarea class="field-input field-textarea" id="bot-agents" name="agents" rows="3">${esc(d.agents || "")}</textarea></div>` : ""}
+              </div>
+            </details>
+          </fieldset></div><div class="modal-foot"><button type="button" class="btn" data-action="close-modals" ${state.botSaving ? "disabled" : ""}>${esc(c.cancelBtn || "Cancel")}</button><button class="btn btn-gold" type="submit" ${state.botSaving || (!perm?.selected && !canPreservePermission) ? "disabled" : ""}>${esc(state.botSaving ? wbCopy().filesSaving || "Saving..." : c.saveBtn || "Save")}</button></div></form>`;
+          })() : `
+          <div class="modal-body"><div class="room-tpl-list">${sortBotsByRecent(state.botList).map((bot) => {
             const botState = resolveAvatarStateFromRuntime({ bot, runtime: bot.runtime });
             const stateLabel = resolveBotStateLabel(botState, c);
             const avatarHtml = `<span class="mobile-contact-avatar is-oba">${renderBotAvatarMarkup({
@@ -25801,10 +25903,21 @@ function render({ skipHistorySync = false } = {}) {
   const externalForm = state.externalBotCreate && !state.externalBotCreate.guide && !state.externalBotCreate.uncertain
     ? document.getElementById("external-bot-create-form") : null;
   const externalDraft = externalForm ? {
-    values: [...externalForm.querySelectorAll("input, textarea")].filter((item) => item.type !== "file").map((item) => ({ value: item.value, checked: item.checked })),
+    values: [...externalForm.querySelectorAll("input, textarea, select")].filter((item) => item.type !== "file").map((item) => ({ value: item.value, checked: item.checked })),
     advancedOpen: Boolean(externalForm.querySelector("#external-bot-advanced")?.open),
     focusId: externalForm.contains(document.activeElement) ? document.activeElement.id : "",
     scrollTop: externalForm.querySelector(".modal-body")?.scrollTop || 0,
+  } : null;
+  const botEditorForm = state.botManagerOpen && state.botEditor ? document.getElementById("bot-editor-form") : null;
+  const botEditorDraft = botEditorForm ? {
+    name: botEditorForm.querySelector("#bot-name")?.value ?? "",
+    cwd: botEditorForm.querySelector("#bot-cwd")?.value ?? "",
+    soul: botEditorForm.querySelector("#bot-soul")?.value ?? "",
+    memory: botEditorForm.querySelector("#bot-memory")?.value ?? "",
+    agents: botEditorForm.querySelector("#bot-agents")?.value ?? null,
+    advancedOpen: Boolean(botEditorForm.querySelector("#bot-advanced")?.open),
+    focusId: botEditorForm.contains(document.activeElement) ? document.activeElement.id : "",
+    scrollTop: botEditorForm.querySelector(".modal-body")?.scrollTop || 0,
   } : null;
 
   const templateForm = document.getElementById("room-template-form");
@@ -26128,7 +26241,7 @@ function render({ skipHistorySync = false } = {}) {
   if (externalDraft) {
     const restored = document.getElementById("external-bot-create-form");
     if (restored) {
-      restored.querySelectorAll("input, textarea").filter((item) => item.type !== "file").forEach((item, index) => {
+      restored.querySelectorAll("input, textarea, select").filter((item) => item.type !== "file").forEach((item, index) => {
         const old = externalDraft.values[index];
         if (old) { item.value = old.value; item.checked = old.checked; }
       });
@@ -26137,6 +26250,26 @@ function render({ skipHistorySync = false } = {}) {
       const body = restored.querySelector(".modal-body");
       if (body) body.scrollTop = externalDraft.scrollTop;
       if (externalDraft.focusId) document.getElementById(externalDraft.focusId)?.focus({ preventScroll: true });
+    }
+  }
+  if (botEditorDraft) {
+    const restored = document.getElementById("bot-editor-form");
+    if (restored) {
+      const nameEl = restored.querySelector("#bot-name");
+      const cwdEl = restored.querySelector("#bot-cwd");
+      const soulEl = restored.querySelector("#bot-soul");
+      const memEl = restored.querySelector("#bot-memory");
+      const agentsEl = restored.querySelector("#bot-agents");
+      if (nameEl) nameEl.value = botEditorDraft.name;
+      if (cwdEl) cwdEl.value = botEditorDraft.cwd;
+      if (soulEl) soulEl.value = botEditorDraft.soul;
+      if (memEl) memEl.value = botEditorDraft.memory;
+      if (agentsEl && botEditorDraft.agents !== null) agentsEl.value = botEditorDraft.agents;
+      const adv = restored.querySelector("#bot-advanced");
+      if (adv) adv.open = botEditorDraft.advancedOpen;
+      const body = restored.querySelector(".modal-body");
+      if (body) body.scrollTop = botEditorDraft.scrollTop;
+      if (botEditorDraft.focusId) document.getElementById(botEditorDraft.focusId)?.focus({ preventScroll: true });
     }
   }
   syncNavigationMotion();
@@ -28235,6 +28368,9 @@ document.addEventListener("click", async (e) => {
       avatar: seedBotAvatar(defaultName),
       avatarUrl: "",
       avatarDirty: false,
+      defaultCwd: state.activeDetail?.cwd || state.createCwd || getCreateProjectOptions()[0]?.path || "",
+      soul: "",
+      memory: "",
     };
     render({ skipHistorySync: true });
     document.getElementById("external-bot-name")?.focus();
@@ -28368,10 +28504,65 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
+  if (action === "bot-copy-engine-config") {
+    if (!state.botEditor || state.botSaving) return;
+    const engine = document.getElementById("bot-engine")?.value || state.botEditor.defaultEngine || "";
+    if (!engine) return;
+    if (!state.modelsFetchedAt && !state.modelsLoading) await refreshModelsCatalog();
+    const cat = resolveEngineCatalog(engine);
+    const recentSession = (state.sessions || []).find((s) => s?.engine === engine && (s?.model || s?.effort || s?.cwd)) || null;
+    const copiedModel = getSavedModelPref(engine) || cat?.defaultModel || recentSession?.model || "";
+    const copiedEffort = getSavedEffortPref(engine) || cat?.defaultEffort || recentSession?.effort || "";
+    state.botEditor.defaultEngine = engine;
+    state.botEditor.defaultModel = copiedModel;
+    state.botEditor.defaultEffort = copiedEffort;
+    const cwdSelect = document.getElementById("bot-cwd");
+    if (cwdSelect && !cwdSelect.value) {
+      const candidateCwd = recentSession?.cwd || state.activeDetail?.cwd || state.createCwd || "";
+      if (candidateCwd) {
+        if (![...cwdSelect.options].some((o) => o.value === candidateCwd)) {
+          cwdSelect.add(new Option(candidateCwd, candidateCwd));
+        }
+        cwdSelect.value = candidateCwd;
+        state.botEditor.defaultCwd = candidateCwd;
+      }
+    }
+    const modelSel = document.getElementById("bot-model");
+    if (modelSel) {
+      modelSel.replaceChildren(new Option(UI_COPY.session.modelDefault || "Default", ""));
+      for (const item of resolveModelOptionsForEngine(engine)) modelSel.add(new Option(modelDisplayLabel(engine, item.id), item.id));
+      if (copiedModel && ![...modelSel.options].some((o) => o.value === copiedModel)) {
+        modelSel.add(new Option(modelDisplayLabel(engine, copiedModel), copiedModel));
+      }
+      modelSel.value = copiedModel;
+    }
+    const efforts = resolveEngineCatalog(engine)?.supportsEffort ? resolveEffortOptionsForEngine(engine, copiedModel) : [];
+    const effortSel = document.getElementById("bot-effort");
+    if (effortSel) {
+      effortSel.replaceChildren(new Option(UI_COPY.session.effortDefault || "Default", ""));
+      for (const value of efforts) effortSel.add(new Option(effortDisplayLabel(value), value));
+      if (copiedEffort && efforts.includes(copiedEffort)) effortSel.value = copiedEffort;
+      const effortGroup = document.getElementById("bot-effort-group");
+      if (effortGroup) effortGroup.style.display = efforts.length ? "" : "none";
+    }
+    await loadBotPermissionOptions(engine, state.botEditor?.permissions?.engineModes?.[engine] || "");
+    if (state.botPermissionState?.engine === engine && state.botPermissionState?.selected) {
+      state.botEditor.permissions = {
+        ...(state.botEditor.permissions || {}),
+        engineModes: { ...(state.botEditor.permissions?.engineModes || {}), [engine]: state.botPermissionState.selected },
+      };
+    }
+    const msg = (roomCopy().botCopiedEngineConfigToast || "Copied {engine} model & config").replace("{engine}", engineLabel(engine));
+    pushToast(msg);
+    return;
+  }
+
   if (action === "create-bot" || action === "edit-bot") {
     if (isRemoteDeviceSelected()) return;
     state.botPermissionState = null;
     state.botChat = null;
+    state.externalBotCreate = null;
+    state.externalBotDetail = null;
     if (action === "edit-bot") {
       const id = String(actionEl.dataset.botId || "");
       if (state.botList.some((bot) => bot.botId === id && bot.runtimeKind === "external")) return;
@@ -28388,6 +28579,7 @@ document.addEventListener("click", async (e) => {
       state.botEditor = {
         ...result.data.bot,
         originalEngine: result.data.bot.defaultEngine || "",
+        defaultCwd: result.data.bot.defaultCwd || "",
         runtime: result.data.runtime,
         soul: result.data.soul || "",
         memory: result.data.memory || "",
@@ -28396,18 +28588,22 @@ document.addEventListener("click", async (e) => {
         avatar: result.data.bot.avatar || seedBotAvatar(result.data.bot.name || id),
         avatarUrl: safeAvatarImageUrl(result.data.bot.avatar),
         avatarDirty: Boolean(result.data.bot.avatar),
+        advancedOpen: false,
       };
       state.botManagerOpen = true;
     } else {
       state.botEditor = {
         name: "",
+        defaultCwd: state.activeDetail?.cwd || state.createCwd || getCreateProjectOptions()[0]?.path || "",
         soul: "",
         memory: "",
         permissions: { engineModes: {} },
         avatar: seedBotAvatar(""),
         avatarUrl: "",
         avatarDirty: false,
+        advancedOpen: false,
       };
+      state.botManagerOpen = true;
     }
     render({ skipHistorySync: true });
     const engine = document.getElementById("bot-engine")?.value || "";
@@ -33525,6 +33721,7 @@ document.addEventListener("submit", async (e) => {
       if (isRemoteDeviceSelected() || (deviceId && (state.activeDeviceId || state.deviceId || "") !== deviceId)) throw new Error(roomCopy().botUnavailable || "Bot is not ready");
     };
     const model = String(fd.get("model") || "");
+    const defaultCwd = String(fd.get("cwd") || "").trim();
     const effortGroup = document.getElementById("bot-effort-group");
     const effort = effortGroup?.style.display === "none" && d.defaultEngine === engine && d.defaultModel === model ? d.defaultEffort || "" : String(fd.get("effort") || "");
     const engineModes = { ...(d.permissions?.engineModes || {}) };
@@ -33545,8 +33742,8 @@ document.addEventListener("submit", async (e) => {
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) avatarValue = parsed;
       } catch {}
     }
-    const body = { name, avatar: avatarValue, defaultEngine: engine, defaultModel: model, defaultEffort: effort, permissions: { engineModes } };
-    Object.assign(d, { name, avatar: avatarValue, avatarUrl: rawAvatarUrl, defaultEngine: engine, defaultModel: model, defaultEffort: effort, soul: String(fd.get("soul") || ""), memory: String(fd.get("memory") || ""), ...(d.agentsSupported ? { agents: String(fd.get("agents") || "") } : {}) });
+    const body = { name, avatar: avatarValue, defaultEngine: engine, defaultModel: model, defaultEffort: effort, defaultCwd, permissions: { engineModes } };
+    Object.assign(d, { name, avatar: avatarValue, avatarUrl: rawAvatarUrl, defaultEngine: engine, defaultModel: model, defaultEffort: effort, defaultCwd, soul: String(fd.get("soul") || ""), memory: String(fd.get("memory") || ""), ...(d.agentsSupported ? { agents: String(fd.get("agents") || "") } : {}) });
     state.botSaving = true;
     render({ skipHistorySync: true });
     try {

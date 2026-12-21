@@ -243,6 +243,7 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
       await page.locator('[data-tab-panel="contacts"] [data-action="edit-bot"][data-bot-id="saved-bot"]').click();
       assert.equal(await page.locator("#bot-soul").inputValue(), "Saved soul");
       assert.equal(await page.locator("#bot-memory").inputValue(), "Saved memory");
+      await page.locator("#bot-advanced > summary").click();
       assert.equal(await page.locator("#bot-agents").inputValue(), "Saved rules");
       await page.locator("#bot-agents").fill("Updated rules");
       await page.locator('#bot-editor-form button[type="submit"]').click();
@@ -330,7 +331,7 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
       await page.locator('[data-action="close-modals"]:visible').last().click();
     }
     await page.locator('[data-action="open-bot-manager"]').click();
-    await page.locator('[data-action="create-bot"]').click();
+    await page.locator('#bot-manager-modal [data-action="create-bot"]').click();
     const botForm = page.locator("#bot-editor-form");
     const botModal = botForm.locator("..");
     await page.waitForTimeout(300);
@@ -339,6 +340,7 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
     if (width === 375) {
       await botForm.locator("#bot-name").fill("Test Bot");
+      await botForm.locator("#bot-advanced > summary").click();
       permissionFail = true;
       const failedPermission = page.waitForResponse((response) => response.url().includes("/permission-options?engine=claude") && response.status() === 503);
       await botForm.locator("#bot-engine").selectOption("claude");
@@ -368,9 +370,10 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
       assert.equal(botBody.permissions.engineModes.codex, "on-request");
       assert.deepEqual(botDocuments, [{ name: "SOUL.md", content: "Helpful assistant" }, { name: "MEMORY.md", content: "Remember this" }]);
       uncertainCreate = true;
-      await page.locator('[data-action="create-bot"]').click();
+      await page.locator('#bot-manager-modal [data-action="create-bot"]').click();
       const retryForm = page.locator("#bot-editor-form");
       await retryForm.locator("#bot-name").fill("Retry safely");
+      await retryForm.locator("#bot-advanced > summary").click();
       await retryForm.locator("#bot-permission").selectOption("on-request");
       const failedCreate = page.waitForEvent("requestfailed", (request) => request.url().endsWith("/api/ui/bots") && request.method() === "POST");
       await retryForm.locator('button[type="submit"]').click();
@@ -382,7 +385,7 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
       const recoveredCreate = page.waitForResponse((response) => response.url().endsWith(`/api/ui/bots/${encodeURIComponent(uncertainBot.botId)}`) && response.request().method() === "GET");
       await retryForm.locator('button[type="submit"]').click();
       await recoveredCreate;
-      await page.locator('[data-action="create-bot"]').waitFor({ state: "visible" });
+      await page.locator('#bot-manager-modal [data-action="create-bot"]').waitFor({ state: "visible" });
       assert.equal(botPosts, 2, "uncertain creation must not submit a second create");
     } else {
       await page.locator('[data-action="close-modals"]:visible').last().click();

@@ -60,8 +60,8 @@ function assertPermissions(permissions) {
   }
 }
 
-function assertEngineSettings({ defaultEngine, defaultModel, defaultEffort }) {
-  for (const [name, value, limit] of [["defaultEngine", defaultEngine, 64], ["defaultModel", defaultModel, 200], ["defaultEffort", defaultEffort, 64]]) {
+function assertEngineSettings({ defaultEngine, defaultModel, defaultEffort, defaultCwd = "" }) {
+  for (const [name, value, limit] of [["defaultEngine", defaultEngine, 64], ["defaultModel", defaultModel, 200], ["defaultEffort", defaultEffort, 64], ["defaultCwd", defaultCwd, 1024]]) {
     if (typeof value !== "string" || value.length > limit) throw new Error(`Invalid ${name}`);
   }
 }
@@ -104,6 +104,9 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
   CREATE TABLE IF NOT EXISTS bot_private_pending (
     id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, created_at INTEGER NOT NULL, task_id TEXT NOT NULL DEFAULT ''
   );
+  CREATE TABLE IF NOT EXISTS bot_create_requests (
+    request_id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, config_hash TEXT NOT NULL, created_at INTEGER NOT NULL
+  );
   CREATE UNIQUE INDEX IF NOT EXISTS idx_bot_deliveries_task ON bot_deliveries(task_id) WHERE task_id != '';
   CREATE UNIQUE INDEX IF NOT EXISTS idx_bot_one_running ON bot_deliveries(bot_id) WHERE status = 'running';`);
   if (!db.prepare("PRAGMA table_info(bot_deliveries)").all().some((column) => column.name === "binding_json")) {
@@ -133,21 +136,43 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
     try { const result = callback(); db.exec("COMMIT"); return result; }
     catch (error) { db.exec("ROLLBACK"); throw error; }
   }
-  function create({ botId, id = botId || randomUUID(), ownerId = "", name, avatar = "", description = "", homeDeviceId = deviceId, defaultEngine = "", defaultModel = "", defaultEffort = "", defaultDistillEngine = "", permissions = { engineModes: {} }, skills = [], enabled = true, guardrails = {}, runtimeKind = "local" }) {
+  function create({ botId, id = botId || randomUUID(), ownerId = "", name, avatar = "", description = "", homeDeviceId = deviceId, defaultEngine = "", defaultModel = "", defaultEffort = "", defaultCwd = "", defaultDistillEngine = "", permissions = { engineModes: {} }, skills = [], enabled = true, guardrails = {}, runtimeKind = "local", requestId = "", configHash = "" }) {
     validId(id);
     if (homeDeviceId !== deviceId) throw new Error("Only the home device can create a bot");
     if (get(id)) throw new Error("Bot already exists");
     assertPermissions(permissions);
-    assertEngineSettings({ defaultEngine, defaultModel, defaultEffort });
+    assertEngineSettings({ defaultEngine, defaultModel, defaultEffort, defaultCwd });
     if (!["local", "external"].includes(runtimeKind)) throw new Error("Invalid bot runtime");
+    if (requestId) {
+      if (typeof requestId !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(requestId) || !/^[a-f0-9]{64}$/.test(String(configHash || ""))) {
+        throw new Error("Invalid bot request identity");
+      }
+      const existingReq = db.prepare("SELECT bot_id, config_hash FROM bot_create_requests WHERE request_id = ?").get(requestId);
+      if (existingReq) {
+        if (existingReq.config_hash !== configHash) throw new Error("Bot request id conflict");
+        const existingBot = get(existingReq.bot_id);
+        if (existingBot) return existingBot;
+      }
+    }
     const safeAvatar = normalizeBotAvatar(avatar);
-    const bot = { botId: id, ownerId, homeDeviceId, name: String(name || ""), avatar: safeAvatar, description, defaultEngine, defaultModel, defaultEffort, defaultDistillEngine, permissions, skills, enabled: Boolean(enabled), guardrails, ...(runtimeKind === "external" ? { runtimeKind } : {}) };
+    const createdAt = now();
+    const bot = { botId: id, ownerId, homeDeviceId, name: String(name || ""), avatar: safeAvatar, description, defaultEngine, defaultModel, defaultEffort, defaultCwd, defaultDistillEngine, permissions, skills, enabled: Boolean(enabled), guardrails, createdAt, updatedAt: createdAt, ...(runtimeKind === "external" ? { runtimeKind } : {}) };
     mkdirSync(dir(id));
     atomicWrite(file(id, "bot.json"), `${JSON.stringify(bot, null, 2)}\n`);
     atomicWrite(file(id, "SOUL.md"), "");
     atomicWrite(file(id, "MEMORY.md"), "");
     db.prepare("INSERT INTO bot_runtime (bot_id) VALUES (?)").run(id);
+    if (requestId) {
+      db.prepare("INSERT OR IGNORE INTO bot_create_requests (request_id, bot_id, config_hash, created_at) VALUES (?, ?, ?, ?)").run(requestId, id, configHash, createdAt);
+    }
     return bot;
+  }
+  function findByRequestId(requestId, configHash = "") {
+    if (typeof requestId !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(requestId)) return null;
+    const row = db.prepare("SELECT bot_id, config_hash FROM bot_create_requests WHERE request_id = ?").get(requestId);
+    if (!row) return null;
+    if (configHash && row.config_hash !== configHash) throw new Error("Bot request id conflict");
+    return get(row.bot_id);
   }
   function writeDocument(id, name, content) {
     return withWriteLock(() => {
@@ -175,12 +200,12 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
     return withWriteLock(() => {
       const bot = get(id);
       requireHome(bot);
-      const allowed = ["name", "avatar", "description", "defaultEngine", "defaultModel", "defaultEffort", "defaultDistillEngine", "permissions", "skills", "enabled", "guardrails"];
+      const allowed = ["name", "avatar", "description", "defaultEngine", "defaultModel", "defaultEffort", "defaultCwd", "defaultDistillEngine", "permissions", "skills", "enabled", "guardrails"];
       for (const key of Object.keys(changes)) if (!allowed.includes(key)) throw new Error("Unsupported bot field");
       if (Object.hasOwn(changes, "permissions")) assertPermissions(changes.permissions);
       const nextChanges = Object.hasOwn(changes, "avatar") ? { ...changes, avatar: normalizeBotAvatar(changes.avatar) } : changes;
-      const next = { ...bot, ...nextChanges };
-      assertEngineSettings({ defaultEngine: next.defaultEngine === undefined ? "" : next.defaultEngine, defaultModel: next.defaultModel === undefined ? "" : next.defaultModel, defaultEffort: next.defaultEffort === undefined ? "" : next.defaultEffort });
+      const next = { ...bot, ...nextChanges, updatedAt: now() };
+      assertEngineSettings({ defaultEngine: next.defaultEngine === undefined ? "" : next.defaultEngine, defaultModel: next.defaultModel === undefined ? "" : next.defaultModel, defaultEffort: next.defaultEffort === undefined ? "" : next.defaultEffort, defaultCwd: next.defaultCwd === undefined ? "" : next.defaultCwd });
       atomicWrite(file(id, "bot.json"), `${JSON.stringify(next, null, 2)}\n`);
       return next;
     });
@@ -425,7 +450,7 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
     const current = get(id);
     if (current && current.homeDeviceId === deviceId) throw new Error("Cannot replace the home copy with a snapshot");
     if (current && current.homeDeviceId !== bot.homeDeviceId) throw new Error("Home migration requires explicit verification");
-    const allowed = ["botId", "ownerId", "homeDeviceId", "name", "avatar", "description", "defaultEngine", "defaultModel", "defaultEffort", "defaultDistillEngine", "permissions", "skills", "enabled", "guardrails", "runtimeKind"];
+    const allowed = ["botId", "ownerId", "homeDeviceId", "name", "avatar", "description", "defaultEngine", "defaultModel", "defaultEffort", "defaultCwd", "defaultDistillEngine", "permissions", "skills", "enabled", "guardrails", "runtimeKind", "createdAt", "updatedAt"];
     const sanitized = Object.fromEntries(allowed.filter((key) => Object.hasOwn(bot, key)).map((key) => [key, bot[key]]));
     if (Object.hasOwn(sanitized, "avatar")) {
       try { sanitized.avatar = normalizeBotAvatar(sanitized.avatar); } catch { sanitized.avatar = ""; }
@@ -478,7 +503,7 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
     } catch (error) { db.exec("ROLLBACK"); throw error; }
   }
   return {
-    create, get, update, writeDocument, compareAndSetMemory, migrateHomeDevice, createShare, verifyShare, listShares, revokeShare, cacheSnapshot, queueMemoryProposal, listMemoryProposals, mergeMemoryProposal, runtime, switchPointer, markContextInjected, recordInteraction, recordMemoryStatus, beginPrivateMemory, recordPrivateSession, attachPrivateTask, resolvePrivateTask, beginDelivery, bindCreatedTask, completeDeliveryByTask, enqueueDelivery, getDelivery, claimDelivery, reserveNextDelivery, attachDeliveryTask, completeDelivery, failUnsentDelivery,
+    create, findByRequestId, get, update, writeDocument, compareAndSetMemory, migrateHomeDevice, createShare, verifyShare, listShares, revokeShare, cacheSnapshot, queueMemoryProposal, listMemoryProposals, mergeMemoryProposal, runtime, switchPointer, markContextInjected, recordInteraction, recordMemoryStatus, beginPrivateMemory, recordPrivateSession, attachPrivateTask, resolvePrivateTask, beginDelivery, bindCreatedTask, completeDeliveryByTask, enqueueDelivery, getDelivery, claimDelivery, reserveNextDelivery, attachDeliveryTask, completeDelivery, failUnsentDelivery,
     listPendingPrivateTasks() { return db.prepare("SELECT id, bot_id, task_id, created_at FROM bot_private_pending ORDER BY created_at, id").all(); },
     hasPendingMemoryPrivacy() { return Boolean(db.prepare("SELECT 1 FROM bot_private_pending LIMIT 1").get()); },
     isPrivateSession(key) {
