@@ -15339,6 +15339,28 @@ html.dark [data-member-tone="5"] {
   font-weight: 500;
 }
 
+.tg-settings-row-text {
+  flex: 1 1 0%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tg-settings-row-text .tg-settings-row-label {
+  flex: 0 0 auto;
+  min-width: 0;
+}
+
+.tg-settings-row-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  line-height: 1.3;
+  color: var(--muted);
+}
+
 .tg-settings-row-val {
   flex: 0 2 auto;
   min-width: 0;

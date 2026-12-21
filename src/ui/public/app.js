@@ -178,6 +178,7 @@ import {
   renderDeviceTypeIconSvg,
   resolveDeviceIconKind,
 } from "/assets/mobile-tabs-module.js";
+import { buildReportIssueUrl, buildSanitizedDiagnostics } from "/assets/about-feedback.js";
 
 let workspaceKitMod = null;
 let workspaceKitPromise = null;
@@ -16507,6 +16508,11 @@ function renderSessionListMarkup() {
         devicesCount: Math.max(1, (state.peersDevices || []).length),
         pendingQuestionCount: state.pendingQuestionCount || 0,
         updateStatus: state.updateStatus || null,
+        diagnosticChannel: isAndroid
+          ? (bridge && typeof bridge.getUpdateChannel === "function" ? String(bridge.getUpdateChannel() || "") : "")
+          : state.updateStatus?.channel || "",
+        diagnosticTransport: netView.linkRoute,
+        diagnosticLatencyMs: state.netStats.lastRttMs,
         hasNativeUpdate: isAndroid ? hasNativeAppUpdateAvailable() : false,
         nativeLatestVersion:
           isAndroid && hasNativeAppUpdateAvailable() ? String(nativeAppUpdateState?.latestVersionName || "") : "",
@@ -16523,6 +16529,8 @@ function renderSessionListMarkup() {
           downgradeText: formatDowngradeSummary(),
           probing: Boolean(state.netStats.probing),
         },
+        recentErrors: [state.lastError, state.connectError].filter(Boolean).slice(0, 2),
+        communityUrl: String(state.communityUrl || ""),
         automationHtml,
         tempFilesState: state.tempFiles,
         formatBytes,
@@ -26123,6 +26131,24 @@ document.addEventListener("focusin", (e) => {
 });
 
 // Event delegation
+function currentFeedbackDiagnostics() {
+  const isAndroid = isEmbeddedAndroidShell();
+  const bridge = isAndroid ? getMobileBridge() : null;
+  const appVer = bridge && typeof bridge.getAppVersion === "function" ? String(bridge.getAppVersion() || "").trim() : "";
+  const netView = resolveNetworkTelemetryView();
+  return buildSanitizedDiagnostics({
+    version: isAndroid ? appVer : state.serverVersion || state.version || "",
+    platform: isAndroid ? "android" : "web",
+    channel: isAndroid
+      ? (bridge && typeof bridge.getUpdateChannel === "function" ? String(bridge.getUpdateChannel() || "") : "")
+      : state.updateStatus?.channel || "",
+    transport: netView.linkRoute,
+    latencyMs: state.netStats.lastRttMs,
+    lang: resolveUiLocale(activeLangPref()),
+    errors: [state.lastError, state.connectError].filter(Boolean).slice(0, 2),
+  });
+}
+
 document.addEventListener("click", async (e) => {
   const clickTarget = e.target instanceof Element ? e.target : null;
   const brandHomeEl = clickTarget?.closest?.("a.brand-home-link");
@@ -26583,6 +26609,22 @@ document.addEventListener("click", async (e) => {
     state.meSubView = "network";
     syncConnectLanDiscoveryLifecycle();
     render();
+    return;
+  }
+
+  if (action === "me-copy-diagnostics") {
+    const diagText = currentFeedbackDiagnostics();
+    const rCopy = roomCopy();
+    if (await copyPlainText(diagText)) {
+      pushToast(rCopy.meCopiedDiagnosticsToast || "Sanitized diagnostics copied");
+    } else {
+      pushToast(rCopy.meCopyDiagnosticsFailedToast || "Copy failed", true);
+    }
+    return;
+  }
+
+  if (action === "me-report-issue") {
+    actionEl.href = buildReportIssueUrl(currentFeedbackDiagnostics());
     return;
   }
 
