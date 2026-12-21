@@ -682,7 +682,10 @@ with sync_playwright() as p:
                 assert pop.locator(".composer-popover-list").bounding_box()["height"] >= 32
             pop.locator(".composer-popover-close").click()
     page.set_viewport_size({"width": 390, "height": 844})
+    page.wait_for_function("() => window.innerWidth === 390 && window.innerHeight === 844", timeout=3000)
+    page.evaluate("() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))")
     page.fill("#composer-input", "From vivo drag tray")
+    assert page.input_value("#composer-input") == "From vivo drag tray", "Composer input must retain filled prompt"
 
     # Switch model right in bottom bar of Draft Session
     page.click('#composer-form [data-combo="composer-model"]')

@@ -244,14 +244,16 @@ function createWindowsBridge() {
       Atomics.store(ctrl, 1, 0);
       Atomics.store(ctrl, 0, 0);
       worker.postMessage(line);
-      const waitMs = warmed ? 15000 : 45000;
+      const waitMs = 15000;
       const waitResult = Atomics.wait(ctrl, 0, 0, waitMs);
       const statusVal = Atomics.load(ctrl, 0);
       if (waitResult === "timed-out" || statusVal !== 2) {
         if (diag) {
           console.error(`[win-ps-bridge] op=${input?.operation || "?"} wait=${waitResult} status=${statusVal} stage=${Atomics.load(ctrl, 2)} exit=${Atomics.load(ctrl, 3)}`);
         }
-        throw unavailable();
+        const err = unavailable();
+        if (waitResult === "timed-out") err.bridgeTimedOut = true;
+        throw err;
       }
       warmed = true;
       const len = Atomics.load(ctrl, 1);
@@ -387,8 +389,18 @@ function openAuthority({ homeDir = os.userInfo().homedir, testNamespace = "", te
   let fileKey;
   let winBridge = null;
   const runWindows = (input) => {
-    if (!winBridge) winBridge = createWindowsBridge();
-    return winBridge.call(input);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (!winBridge) winBridge = createWindowsBridge();
+      try {
+        return winBridge.call(input);
+      } catch (err) {
+        // Security rejections (ERR) fail closed immediately; retry once only if PowerShell stalled.
+        if (!err?.bridgeTimedOut || attempt === 1) throw err;
+        try { winBridge.close(); } catch {}
+        winBridge = null;
+      }
+    }
+    throw unavailable();
   };
   try {
     const realHome = realpathSync(os.userInfo().homedir);

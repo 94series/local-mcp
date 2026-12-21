@@ -52,7 +52,24 @@ test("isolated production server authenticates an external bot over MCP", { time
   }
   assert.ok(port, "No isolated test port is available");
   const env = {};
-  for (const key of ["SystemRoot", "SYSTEMROOT", "WINDIR", "ComSpec", "PATHEXT"]) if (process.env[key]) env[key] = process.env[key];
+  for (const key of [
+    "SystemRoot",
+    "SYSTEMROOT",
+    "WINDIR",
+    "ComSpec",
+    "PATHEXT",
+    "LANG",
+    "LC_ALL",
+    "SYSTEMDRIVE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "USERDOMAIN",
+    "USERDOMAIN_ROAMINGPROFILE",
+    "USERNAME",
+    "LOGONSERVER",
+  ]) {
+    if (process.env[key]) env[key] = process.env[key];
+  }
   const systemRoot = env.SystemRoot || env.SYSTEMROOT || "C:\\Windows";
   Object.assign(env, { PATH: process.platform === "win32" ? path.join(systemRoot, "System32") : "/usr/bin:/bin",
     HOME: temporary, USERPROFILE: temporary, APPDATA: temporary, LOCALAPPDATA: temporary, CODEX_HOME: temporary,
