@@ -236,7 +236,7 @@ test("Antigravity adapter injects resolved pbtxt/env model across Tier 1-4 and n
   await adapter.dispatch({ prompt: "Tier 2 combo test", cwd: projDir, model: "gemini-4-neon", effort: "xhigh" });
   const startCall = rpcCalls.find((c) => c.url.endsWith("/StartCascade"));
   const sendCall = rpcCalls.find((c) => c.url.endsWith("/SendUserCascadeMessage"));
-  assert.equal(startCall?.body?.requestedModel?.model, "MODEL_PLACEHOLDER_M535");
+  assert.equal(startCall?.body?.requestedModel, "MODEL_PLACEHOLDER_M535");
   assert.equal(sendCall?.body?.cascadeConfig?.plannerConfig?.planModel, "MODEL_PLACEHOLDER_M535");
 
   // 4. Tier 2 fallback agentapi send-message uses resolved slug instead of hardcoded --model=pro

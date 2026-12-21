@@ -429,7 +429,7 @@ test("all 10 engines bind project directory for new sessions and CUA isolates ID
   assert.ok(startCall);
   assert.equal(startCall.body.source, "CORTEX_TRAJECTORY_SOURCE_INTERACTIVE_CASCADE");
   assert.equal(startCall.body.metadata?.ideName, "antigravity");
-  assert.equal(startCall.body.requestedModel?.model, "MODEL_PLACEHOLDER_M535");
+  assert.equal(startCall.body.requestedModel, "MODEL_PLACEHOLDER_M535");
   assert.deepEqual(startCall.body.workspaceUris, [toAntigravityWorkspaceUri(projA)]);
   const sendCall = agyRpcCalls.find((c) => c.url.endsWith("/SendUserCascadeMessage"));
   assert.equal(sendCall?.body?.cascadeId, agyCascadeId);
@@ -1289,16 +1289,23 @@ test("Antigravity CreateConversation binds v2 projectId, populates planModel fal
     prompt: [{ text: "Run v2 task" }],
   });
 
-  // 3. No projectId and no antigravity_state.pbtxt -> MUST NOT call StartCascade or bare SendUserCascadeMessage; falls back to agentapi new-conversation.
+  // 3. Unregistered project with no antigravity_state.pbtxt still binds workspaceUris via StartCascade (without requestedModel) + agentapi send-message, never bare SendUserCascadeMessage or workspace-less new-conversation.
   rpcCalls.length = 0;
   cliCalls.length = 0;
   assert.equal(readAntigravityDefaultPlanModel(home), "");
   const fallbackCliRes = await adapter.dispatch({ prompt: "No model fallback", cwd: projUnregistered, title: "Fallback CLI" });
-  assert.equal(fallbackCliRes.sessionId, cliConvId);
-  assert.equal(fallbackCliRes.transport, "agentapi");
-  assert.equal(rpcCalls.some((c) => c.url.endsWith("/StartCascade") || c.url.endsWith("/SendUserCascadeMessage")), false);
+  assert.equal(fallbackCliRes.sessionId, legacyCascadeId);
+  assert.equal(fallbackCliRes.cwd, projUnregistered);
+  assert.equal(fallbackCliRes.workspaceUri, toAntigravityWorkspaceUri(projUnregistered));
+  assert.equal(fallbackCliRes.transport, "agentapi_connectrpc");
+  const noModelStart = rpcCalls.find((c) => c.url.endsWith("/StartCascade"));
+  assert.ok(noModelStart, "StartCascade must bind workspaceUris even without pbtxt");
+  assert.deepEqual(noModelStart.body.workspaceUris, [toAntigravityWorkspaceUri(projUnregistered)]);
+  assert.equal(noModelStart.body.requestedModel, undefined);
+  assert.equal(rpcCalls.some((c) => c.url.endsWith("/SendUserCascadeMessage")), false);
   assert.equal(cliCalls.length, 1);
-  assert.equal(cliCalls[0][1], "new-conversation");
+  assert.equal(cliCalls[0][1], "send-message");
+  assert.equal(cliCalls[0].at(-2), legacyCascadeId);
 
   // 4. CreateConversation 404 + antigravity_state.pbtxt present -> falls back to StartCascade + SendUserCascadeMessage WITH cascadeConfig.plannerConfig.planModel.
   await mkdir(path.join(home, ".gemini", "antigravity"), { recursive: true });
@@ -1316,18 +1323,23 @@ test("Antigravity CreateConversation binds v2 projectId, populates planModel fal
   assert.equal(legacyRes.transport, "agentapi_connectrpc");
   const startLegacy = rpcCalls.find((c) => c.url.endsWith("/StartCascade"));
   const sendLegacy = rpcCalls.find((c) => c.url.endsWith("/SendUserCascadeMessage"));
-  assert.equal(startLegacy?.body?.requestedModel?.model, "MODEL_PLACEHOLDER_M535");
+  assert.equal(startLegacy?.body?.requestedModel, "MODEL_PLACEHOLDER_M535");
   assert.equal(sendLegacy?.body?.cascadeConfig?.plannerConfig?.planModel, "MODEL_PLACEHOLDER_M535");
   assert.equal(cliCalls.length, 0);
 
-  // 5. Unregistered project with explicit non-enum model alias ("flash") skips StartCascade and routes to agentapi new-conversation --model=flash.
+  // 5. Unregistered project with explicit non-enum model alias ("flash") preserves workspace via StartCascade + agentapi send-message instead of dropping cwd via new-conversation.
   rpcCalls.length = 0;
   cliCalls.length = 0;
   const aliasCliRes = await adapter.dispatch({ prompt: "Flash task", cwd: projUnregistered, model: "flash", title: "Flash Alias" });
-  assert.equal(aliasCliRes.sessionId, cliConvId);
-  assert.equal(aliasCliRes.transport, "agentapi");
-  assert.equal(rpcCalls.length, 0);
-  assert.ok(cliCalls[0].includes("--model=flash"));
+  assert.equal(aliasCliRes.sessionId, legacyCascadeId);
+  assert.equal(aliasCliRes.cwd, projUnregistered);
+  assert.equal(aliasCliRes.workspaceUri, toAntigravityWorkspaceUri(projUnregistered));
+  assert.equal(aliasCliRes.transport, "agentapi_connectrpc");
+  assert.equal(rpcCalls.some((c) => c.url.endsWith("/StartCascade")), true);
+  assert.equal(rpcCalls.some((c) => c.url.endsWith("/SendUserCascadeMessage")), false);
+  assert.equal(cliCalls.length, 1);
+  assert.equal(cliCalls[0][1], "send-message");
+  assert.equal(cliCalls[0].at(-2), legacyCascadeId);
 });
 
 test("Short session IDs resolve across immediate new_session index, task store, and disk scans while failing fast on 0-hit and ambiguous matches", async (t) => {
@@ -1656,7 +1668,6 @@ test("Antigravity extracts RPC conversationId ignoring prompt UUIDs, avoids RPC 
   const started = await hub.dispatchTask({
     engine: "antigravity",
     prompt: `Continue session ${promptUuid}`,
-    cwd: projDir,
     title: "Canvas Weights",
   });
   assert.equal(started.task.sessionId, realConvId);
@@ -2265,4 +2276,194 @@ test("mesh.mjs auto-detects ANTIGRAVITY_CONVERSATION_ID and populates from_agent
   assert.equal(call1.arguments.from_agent, `antigravity:${agSid}`);
   assert.equal(call1.arguments.from_session, agSid);
   assert.equal(call1.arguments.reply_to, `antigravity:${agSid}`);
+});
+
+test("agent_dispatch with project/cwd binds Antigravity workspace across helium-4 alias, unknown-model retry, worktree StartCascade, and keeps omitted-project status quo", async (t) => {
+  const { toAntigravityWorkspaceUri } = await import("../../src/agents/projects.js");
+  const dir = await realpath(await temporary(t));
+  const home = path.join(dir, "home");
+  const rootDir = path.join(dir, "workspace-root");
+  const registeredProj = path.join(rootDir, "local-mcp");
+  const unregisteredWt = path.join(rootDir, "local-mcp-wt-demo");
+  await mkdir(path.join(registeredProj, ".git"), { recursive: true });
+  await mkdir(path.join(unregisteredWt, ".git"), { recursive: true });
+
+  const projectId = "fa11b534-19c0-4ae1-8111-1a9fbd206381";
+  const projectsDir = path.join(home, ".gemini", "config", "projects");
+  await mkdir(projectsDir, { recursive: true });
+  await writeFile(
+    path.join(projectsDir, `${projectId}.json`),
+    JSON.stringify({
+      id: projectId,
+      name: "local-mcp",
+      projectResources: { resources: [{ gitFolder: { folderUri: toAntigravityWorkspaceUri(registeredProj) } }] },
+    }),
+    "utf8"
+  );
+
+  const rpcCalls = [];
+  const cliCalls = [];
+  let rejectUnknownModel = true;
+  let forceWorkspaceRpcFailure = false;
+  const convId1 = "11111111-2222-3333-4444-555555555551";
+  const cascadeId1 = "11111111-2222-3333-4444-555555555552";
+  const cliNewConvId = "11111111-2222-3333-4444-555555555553";
+
+  const srv = createHttpServer(async (req, res) => {
+    let raw = "";
+    for await (const ch of req) raw += ch.toString("utf8");
+    const body = JSON.parse(raw || "{}");
+    rpcCalls.push({ url: req.url, body });
+
+    if (req.url.endsWith("/GetCascadeModelConfigData")) {
+      res.writeHead(200, { "content-type": "application/json" }).end(
+        JSON.stringify({
+          clientModelConfigs: [
+            { label: "Gemini Helium (High)", modelOrAlias: { model: "MODEL_PLACEHOLDER_M556" }, modelId: "gemini-helium-high" },
+          ],
+          defaultOverrideModelConfig: { modelOrAlias: { model: "MODEL_PLACEHOLDER_M556" } },
+        })
+      );
+      return;
+    }
+
+    if (forceWorkspaceRpcFailure) {
+      res.writeHead(500, { "content-type": "application/json" }).end(JSON.stringify({ code: "internal", message: "hub failed" }));
+      return;
+    }
+
+    if (req.url.endsWith("/CreateConversation")) {
+      if (rejectUnknownModel && body.model && body.model !== "gemini-helium-high") {
+        res.writeHead(400, { "content-type": "application/json" }).end(
+          JSON.stringify({ code: "invalid_argument", message: `invalid_argument: unknown model "${body.model}"` })
+        );
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" }).end(
+        JSON.stringify({ conversation: { id: convId1, metadata: { projectId: body.projectId } } })
+      );
+      return;
+    }
+
+    if (req.url.endsWith("/StartCascade")) {
+      res.writeHead(200, { "content-type": "application/json" }).end(
+        JSON.stringify({ cascadeId: cascadeId1, workspaceUris: body.workspaceUris })
+      );
+      return;
+    }
+
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({}));
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  t.after(() => new Promise((r) => srv.close(r)));
+
+  const adapter = createAntigravityAdapter({
+    findLsExe: () => process.execPath,
+    findAgyCli: () => "",
+    findActiveHub: () => ({ pid: process.pid, httpPort: srv.address().port, csrfToken: "csrf-dispatch-cwd" }),
+    homeDir: home,
+    execAgentApi: async (_file, args) => {
+      cliCalls.push(args);
+      if (args[1] === "new-conversation") {
+        return { stdout: JSON.stringify({ response: { newConversation: { conversationId: cliNewConvId } } }), stderr: "" };
+      }
+      return { stdout: JSON.stringify({ response: { sendMessage: { recipientId: args.at(-2) } } }), stderr: "" };
+    },
+  });
+
+  const hub = createAgentHub({
+    baseDir: path.join(dir, "hub"),
+    defaultCwd: rootDir,
+    getAllowedRoots: () => [rootDir],
+    resolveAllowedCwd: async (candidate) => path.resolve(candidate || rootDir),
+    homeDir: home,
+    providers: new Map([["antigravity", adapter]]),
+  });
+  t.after(() => hub.close());
+
+  // 1. project="local-mcp" + model="gemini-4-helium-high" normalizes to "gemini-helium-high" and binds projectId via CreateConversation.
+  const rHelium = await hub.dispatchTask({
+    engine: "antigravity",
+    project: "local-mcp",
+    model: "gemini-4-helium-high",
+    prompt: "Check repo",
+    title: "Helium Alias",
+  });
+  assert.equal(rHelium.transport, "agentapi_connectrpc");
+  assert.equal(rHelium.task.sessionId, convId1);
+  assert.equal(hub.store.getTask(rHelium.task.taskId).cwd, registeredProj);
+  assert.equal(hub._sessionIndex.get(`antigravity:${convId1}`)?.cwd, registeredProj);
+  const createHelium = rpcCalls.find((c) => c.url.endsWith("/CreateConversation"));
+  assert.equal(createHelium?.body?.projectId, projectId);
+  assert.equal(createHelium?.body?.model, "gemini-helium-high");
+  assert.equal(cliCalls.length, 0);
+
+  // 2. Unknown model rejected by CreateConversation retries without model and STILL binds projectId instead of dropping to new-conversation.
+  rpcCalls.length = 0;
+  cliCalls.length = 0;
+  const rRetry = await hub.dispatchTask({
+    engine: "antigravity",
+    project: "local-mcp",
+    model: "some-future-unlisted-model",
+    prompt: "Retry without model",
+  });
+  assert.equal(rRetry.transport, "agentapi_connectrpc");
+  assert.equal(rRetry.task.sessionId, convId1);
+  assert.equal(hub.store.getTask(rRetry.task.taskId).cwd, registeredProj);
+  const createCalls = rpcCalls.filter((c) => c.url.endsWith("/CreateConversation"));
+  assert.equal(createCalls.length, 2);
+  assert.equal(createCalls[0].body.model, "some-future-unlisted-model");
+  assert.equal(createCalls[1].body.model, undefined);
+  assert.equal(createCalls[1].body.projectId, projectId);
+  assert.equal(cliCalls.length, 0);
+
+  // 3. Unregistered worktree cwd binds workspaceUris via StartCascade with string enum requestedModel (not { model }).
+  rpcCalls.length = 0;
+  cliCalls.length = 0;
+  const rWorktree = await hub.dispatchTask({
+    engine: "antigravity",
+    cwd: unregisteredWt,
+    model: "gemini-4-helium-high",
+    prompt: "Work inside worktree",
+  });
+  assert.equal(rWorktree.transport, "agentapi_connectrpc");
+  assert.equal(rWorktree.task.sessionId, cascadeId1);
+  assert.equal(hub.store.getTask(rWorktree.task.taskId).cwd, unregisteredWt);
+  assert.equal(hub._sessionIndex.get(`antigravity:${cascadeId1}`)?.cwd, unregisteredWt);
+  const wtStart = rpcCalls.find((c) => c.url.endsWith("/StartCascade"));
+  assert.ok(wtStart);
+  assert.deepEqual(wtStart.body.workspaceUris, [toAntigravityWorkspaceUri(unregisteredWt)]);
+  assert.equal(wtStart.body.requestedModel, "MODEL_PLACEHOLDER_M556");
+  const wtSend = rpcCalls.find((c) => c.url.endsWith("/SendUserCascadeMessage"));
+  assert.equal(wtSend?.body?.cascadeConfig?.plannerConfig?.planModel, "MODEL_PLACEHOLDER_M556");
+  assert.equal(cliCalls.length, 0);
+
+  // 4. Explicit project/cwd NEVER silently falls back to workspace-less agentapi new-conversation when RPC fails.
+  rpcCalls.length = 0;
+  cliCalls.length = 0;
+  forceWorkspaceRpcFailure = true;
+  await assert.rejects(
+    () =>
+      hub.dispatchTask({
+        engine: "antigravity",
+        cwd: unregisteredWt,
+        prompt: "Must not drop cwd",
+      }),
+    /failed to bind requested workspace/
+  );
+  assert.equal(cliCalls.some((args) => args[1] === "new-conversation"), false);
+
+  // 5. Without project or cwd, status quo is preserved (unregistered defaultCwd stays on agentapi new-conversation).
+  forceWorkspaceRpcFailure = false;
+  rpcCalls.length = 0;
+  cliCalls.length = 0;
+  const rNoProject = await hub.dispatchTask({
+    engine: "antigravity",
+    prompt: "General chat without project",
+  });
+  assert.equal(rNoProject.transport, "agentapi");
+  assert.equal(rNoProject.task.sessionId, cliNewConvId);
+  assert.equal(rpcCalls.some((c) => c.url.endsWith("/StartCascade")), false);
+  assert.equal(cliCalls.length, 1);
+  assert.equal(cliCalls[0][1], "new-conversation");
 });
