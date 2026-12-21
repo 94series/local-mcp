@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { createReadStream, readFileSync } from "node:fs";
-import { chmod, lstat, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Writable } from "node:stream";
@@ -4986,10 +4986,86 @@ export function createUiRouter({
       return true;
     }
 
+    if (req.method === "POST" && pathname === "/api/ui/shares/settings") {
+      if (!isOwner) {
+        sendJson(res, 403, { ok: false, error: "Owner authorization required." }, SECURITY_HEADERS);
+        return true;
+      }
+      try {
+        const body = await readJsonBody(req);
+        if (typeof body?.allowPublicShare !== "boolean") {
+          sendJson(res, 400, { ok: false, error: "allowPublicShare must be a boolean." }, SECURITY_HEADERS);
+          return true;
+        }
+        const enabled = body.allowPublicShare;
+        config.state.allowPublicShare = enabled;
+
+        // Persist ALLOW_PUBLIC_SHARE=1|0 to env file when present
+        const envFile = String(config.state.envFilePath || "").trim();
+        if (envFile) {
+          try {
+            const existingEnv = await readFile(envFile, "utf8");
+            const eol = existingEnv.includes("\r\n") ? "\r\n" : "\n";
+            const lines = existingEnv.split(/\r?\n/);
+            let replaced = false;
+            const nextLines = lines.map((line) => {
+              if (/^\s*ALLOW_PUBLIC_SHARE\s*=/.test(line)) {
+                replaced = true;
+                return `ALLOW_PUBLIC_SHARE=${enabled ? "1" : "0"}`;
+              }
+              return line;
+            });
+            if (!replaced) {
+              if (nextLines.length > 0 && nextLines[nextLines.length - 1] === "") {
+                nextLines.splice(nextLines.length - 1, 0, `ALLOW_PUBLIC_SHARE=${enabled ? "1" : "0"}`);
+              } else {
+                nextLines.push(`ALLOW_PUBLIC_SHARE=${enabled ? "1" : "0"}`);
+              }
+            }
+            const tmpEnv = `${envFile}.${process.pid}.${randomUUID()}.tmp`;
+            await writeFile(tmpEnv, nextLines.join(eol), { encoding: "utf8", mode: 0o600 });
+            await rename(tmpEnv, envFile);
+            await chmod(envFile, 0o600).catch(() => {});
+          } catch (err) {
+            if (err?.code !== "ENOENT") throw err;
+          }
+        }
+
+        // Sync existing desktop-settings.json so Desktop picks up changes immediately via mtime
+        const artifactDir = String(config.state.artifactDir || "").trim();
+        if (artifactDir) {
+          const settingsFile = path.join(artifactDir, "desktop-settings.json");
+          try {
+            const rawSettings = await readFile(settingsFile, "utf8");
+            const parsed = JSON.parse(rawSettings);
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+              parsed.allowPublicShare = enabled;
+              const tmpSettings = `${settingsFile}.${process.pid}.${randomUUID()}.tmp`;
+              await writeFile(tmpSettings, `${JSON.stringify(parsed, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+              await rename(tmpSettings, settingsFile);
+            }
+          } catch (err) {
+            if (err?.code !== "ENOENT") throw err;
+          }
+        }
+
+        const stats = shareStore.getStats();
+        await audit.record({ tool: "ui_share_settings", enabled, ok: true, authKind: "ui-session" });
+        sendJson(res, 200, { ok: true, enabled, activeCount: stats.activeCount }, SECURITY_HEADERS);
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || "Failed to update share settings" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
     if (req.method === "POST" && pathname === "/api/ui/shares/revoke") {
       try {
         const body = await readJsonBody(req);
         if (body.all === true) {
+          if (!isOwner) {
+            sendJson(res, 403, { ok: false, error: "Owner authorization required." }, SECURITY_HEADERS);
+            return true;
+          }
           const result = shareStore.revokeAllShares();
           await audit.record({ tool: "ui_share_revoke_all", ...result, ok: true, authKind: "ui-session" });
           sendJson(res, 200, { ok: true, ...result }, SECURITY_HEADERS);
