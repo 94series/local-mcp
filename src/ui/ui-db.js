@@ -3,9 +3,16 @@ import path from "node:path";
 import { normalizeCanonicalKey } from "../agents/project-grouping.js";
 import { createGroupMeshRepository, initGroupMeshTables } from "../rooms/db.js";
 import { createSessionChainsRepository, initSessionChainsTable } from "./handoff.js";
+import { sqliteSafeWrites } from "./sqlite-safe-writes.js";
 import { isPlaceholderModelName } from "./copy.js";
 
 const DAY_MS = 86_400_000;
+
+function prepareFtsRowidRead(db, sql) {
+  const statement = db.prepare(sql);
+  statement.setReadBigInts(true);
+  return statement;
+}
 const SCHEMA_VERSION = 4;
 const MAX_INDEXED_TURN_CHARS = 4000;
 const DEFAULT_WAL_SIZE_LIMIT_BYTES = 8 * 1024 * 1024;
@@ -248,7 +255,7 @@ export function openUiDb(dbPath) {
     mkdirSync(path.dirname(dbPath), { recursive: true });
   }
 
-  const db = new sqlite.DatabaseSync(dbPath);
+  const db = sqliteSafeWrites(new sqlite.DatabaseSync(dbPath));
   if (dbPath !== ":memory:") {
     try {
       const pgCnt = Number(db.prepare("PRAGMA page_count").get()?.page_count || 0);
@@ -665,8 +672,7 @@ export function openUiDb(dbPath) {
           if (hasSessFts > 0) {
             db.exec("INSERT INTO sessions_cjk2_fts(sessions_cjk2_fts) VALUES('delete-all');");
             const insSessCjk2 = db.prepare("INSERT INTO sessions_cjk2_fts (rowid, cjk2) VALUES (?, ?)");
-            for (const r of db
-              .prepare("SELECT rowid, title, preview, cwd, project_name, worktree_name, engine FROM sessions_fts")
+            for (const r of prepareFtsRowidRead(db, "SELECT rowid, title, preview, cwd, project_name, worktree_name, engine FROM sessions_fts")
               .all()) {
               const bg = extractCjkBigrams(
                 [r.title, r.preview, r.cwd, r.project_name, r.worktree_name, r.engine].join(" ")
@@ -677,7 +683,7 @@ export function openUiDb(dbPath) {
           if (hasTurnFts > 0) {
             db.exec("INSERT INTO session_turns_cjk2_fts(session_turns_cjk2_fts) VALUES('delete-all');");
             const insTurnCjk2 = db.prepare("INSERT INTO session_turns_cjk2_fts (rowid, cjk2) VALUES (?, ?)");
-            for (const r of db.prepare("SELECT rowid, body FROM session_turns_fts").all()) {
+            for (const r of prepareFtsRowidRead(db, "SELECT rowid, body FROM session_turns_fts").all()) {
               const bg = extractCjkBigrams(r.body);
               if (bg) insTurnCjk2.run(r.rowid, bg);
             }
@@ -755,7 +761,7 @@ export function openUiDb(dbPath) {
 
   const stmtDeleteFtsById = ftsMode !== "none" ? db.prepare("DELETE FROM sessions_fts WHERE id = ?") : null;
   const stmtDeleteFtsByRowid = ftsMode !== "none" ? db.prepare("DELETE FROM sessions_fts WHERE rowid = ?") : null;
-  const stmtGetSessionFtsRowid = ftsMode !== "none" ? db.prepare("SELECT fts_rowid FROM sessions_fts_map WHERE id = ?") : null;
+  const stmtGetSessionFtsRowid = ftsMode !== "none" ? prepareFtsRowidRead(db, "SELECT fts_rowid FROM sessions_fts_map WHERE id = ?") : null;
   const stmtUpsertSessionFtsMap =
     ftsMode !== "none" ? db.prepare("INSERT OR REPLACE INTO sessions_fts_map (id, fts_rowid) VALUES (?, ?)") : null;
   const stmtDeleteSessionFtsMap =
@@ -773,7 +779,7 @@ export function openUiDb(dbPath) {
     ftsMode !== "none" ? db.prepare("DELETE FROM session_turns_fts WHERE rowid = ?") : null;
   const stmtGetTurnFtsMapFromSeq =
     ftsMode !== "none"
-      ? db.prepare("SELECT seq, fts_rowid FROM session_turns_fts_map WHERE session_id = ? AND seq >= ?")
+      ? prepareFtsRowidRead(db, "SELECT seq, fts_rowid FROM session_turns_fts_map WHERE session_id = ? AND seq >= ?")
       : null;
   const stmtDeleteTurnFtsMapFromSeq =
     ftsMode !== "none"
@@ -789,13 +795,13 @@ export function openUiDb(dbPath) {
       : null;
 
   const stmtSelectSessionFtsRowidsById =
-    cjk2Enabled ? db.prepare("SELECT rowid FROM sessions_fts WHERE id = ?") : null;
+    cjk2Enabled ? prepareFtsRowidRead(db, "SELECT rowid FROM sessions_fts WHERE id = ?") : null;
   const stmtDeleteSessionCjk2ByRowid =
     cjk2Enabled ? db.prepare("DELETE FROM sessions_cjk2_fts WHERE rowid = ?") : null;
   const stmtInsertSessionCjk2 =
     cjk2Enabled ? db.prepare("INSERT INTO sessions_cjk2_fts (rowid, cjk2) VALUES (?, ?)") : null;
   const stmtSelectTurnFtsRowidsBySessionId =
-    cjk2Enabled ? db.prepare("SELECT rowid FROM session_turns_fts WHERE session_id = ?") : null;
+    cjk2Enabled ? prepareFtsRowidRead(db, "SELECT rowid FROM session_turns_fts WHERE session_id = ?") : null;
   const stmtDeleteTurnCjk2ByRowid =
     cjk2Enabled ? db.prepare("DELETE FROM session_turns_cjk2_fts WHERE rowid = ?") : null;
   const stmtInsertTurnCjk2 =
@@ -823,7 +829,7 @@ export function openUiDb(dbPath) {
     deleteSessionFtsFast(id);
     const info = stmtInsertFts.run(id, title, preview, cwd, projectName, worktreeName, engine);
     if (info && info.lastInsertRowid !== undefined && info.lastInsertRowid !== null) {
-      const rowid = Number(info.lastInsertRowid);
+      const rowid = info.lastInsertRowid;
       stmtUpsertSessionFtsMap?.run(id, rowid);
       if (stmtInsertSessionCjk2) {
         const bg = extractCjkBigrams([title, preview, cwd, projectName, worktreeName, engine].join(" "));
@@ -859,7 +865,7 @@ export function openUiDb(dbPath) {
     if (!stmtInsertTurnFts || !body) return;
     const info = stmtInsertTurnFts.run(sessionId, seq, kind, body);
     if (info && info.lastInsertRowid !== undefined && info.lastInsertRowid !== null) {
-      const rowid = Number(info.lastInsertRowid);
+      const rowid = info.lastInsertRowid;
       stmtUpsertTurnFtsMap?.run(sessionId, seq, rowid);
       if (stmtInsertTurnCjk2) {
         const bg = extractCjkBigrams(body);
@@ -2379,13 +2385,12 @@ export function openUiDb(dbPath) {
         prunedOrphans += Number(orphanSessMap?.changes || 0) + Number(orphanTurnMap?.changes || 0);
 
         if (stmtDeleteSessionCjk2ByRowid) {
-          for (const r of db.prepare("SELECT rowid FROM sessions_fts WHERE id NOT IN (SELECT id FROM sessions)").all()) {
+          for (const r of prepareFtsRowidRead(db, "SELECT rowid FROM sessions_fts WHERE id NOT IN (SELECT id FROM sessions)").all()) {
             stmtDeleteSessionCjk2ByRowid.run(r.rowid);
           }
         }
         if (stmtDeleteTurnCjk2ByRowid) {
-          for (const r of db
-            .prepare("SELECT rowid FROM session_turns_fts WHERE session_id NOT IN (SELECT id FROM sessions)")
+          for (const r of prepareFtsRowidRead(db, "SELECT rowid FROM session_turns_fts WHERE session_id NOT IN (SELECT id FROM sessions)")
             .all()) {
             stmtDeleteTurnCjk2ByRowid.run(r.rowid);
           }
@@ -2403,8 +2408,7 @@ export function openUiDb(dbPath) {
         );
         if (sessMapCount > 0) {
           if (stmtDeleteSessionCjk2ByRowid) {
-            for (const r of db
-              .prepare("SELECT rowid FROM sessions_fts WHERE rowid NOT IN (SELECT fts_rowid FROM sessions_fts_map)")
+            for (const r of prepareFtsRowidRead(db, "SELECT rowid FROM sessions_fts WHERE rowid NOT IN (SELECT fts_rowid FROM sessions_fts_map)")
               .all()) {
               stmtDeleteSessionCjk2ByRowid.run(r.rowid);
             }
@@ -2419,10 +2423,7 @@ export function openUiDb(dbPath) {
         );
         if (turnMapCount > 0) {
           if (stmtDeleteTurnCjk2ByRowid) {
-            for (const r of db
-              .prepare(
-                "SELECT rowid FROM session_turns_fts WHERE rowid NOT IN (SELECT fts_rowid FROM session_turns_fts_map)"
-              )
+            for (const r of prepareFtsRowidRead(db, "SELECT rowid FROM session_turns_fts WHERE rowid NOT IN (SELECT fts_rowid FROM session_turns_fts_map)")
               .all()) {
               stmtDeleteTurnCjk2ByRowid.run(r.rowid);
             }
