@@ -644,7 +644,7 @@ export function createDesktopCuaTools({ config, auth, getClient = getCuaClient, 
       title: "Inspect desktop state",
       description: useLinuxDesktop({ config })
         ? "Inspect Linux desktop windows and session state without stealing focus."
-        : "Inspect apps, windows, and accessibility UI trees in background without stealing focus.",
+        : "Inspect apps, windows, and UI trees in background.",
       inputSchema: {
         type: "object",
         additionalProperties: false,
@@ -789,7 +789,7 @@ export function createDesktopCuaTools({ config, auth, getClient = getCuaClient, 
       title: "Act on desktop app",
       description: useLinuxDesktop({ config })
         ? "Focus a Linux desktop window or send foreground keyboard input after inspecting list_tools."
-        : "Execute background UI action on desktop app without stealing focus (inspect target first).",
+        : "Run background UI action (inspect first).",
       inputSchema: {
         type: "object",
         additionalProperties: false,
