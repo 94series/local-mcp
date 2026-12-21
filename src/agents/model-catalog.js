@@ -567,6 +567,53 @@ export function mapAntigravityEnumToSlug(enumId, { hubConfigs = null, agyModels 
   return "";
 }
 
+function findKnownAntigravitySlugMatch(candidateLow, { hubConfigs = null, agyModels = [] } = {}) {
+  const cleanLow = String(candidateLow || "").trim().toLowerCase().replace(/-tiered-/g, "-");
+  if (!cleanLow) return null;
+  if (hubConfigs?.slugToEnum?.has(cleanLow)) {
+    const matchedHub = Array.isArray(hubConfigs?.models)
+      ? hubConfigs.models.find(
+          (m) => String(m?.id || "").trim().toLowerCase().replace(/-tiered-/g, "-") === cleanLow
+        )
+      : null;
+    return {
+      slug: matchedHub?.id ? String(matchedHub.id).trim() : cleanLow,
+      enumId: hubConfigs.slugToEnum.get(cleanLow) || "",
+    };
+  }
+  if (ANTIGRAVITY_SLUG_TO_PLACEHOLDER_MAP[cleanLow]) {
+    const enumId = ANTIGRAVITY_SLUG_TO_PLACEHOLDER_MAP[cleanLow];
+    return {
+      slug: ANTIGRAVITY_PLACEHOLDER_MODEL_MAP[enumId]?.id || cleanLow,
+      enumId,
+    };
+  }
+  const candidateModels = [
+    ...(Array.isArray(hubConfigs?.models) ? hubConfigs.models : []),
+    ...(Array.isArray(agyModels) ? agyModels : []),
+  ];
+  const matched = candidateModels.find(
+    (m) => String(m?.id || "").trim().toLowerCase().replace(/-tiered-/g, "-") === cleanLow
+  );
+  if (matched?.id) {
+    return { slug: String(matched.id).trim(), enumId: "" };
+  }
+  return null;
+}
+
+function buildAntigravitySlugCandidates(slugInput) {
+  const low = String(slugInput || "").trim().toLowerCase();
+  if (!low) return [];
+  const normalized = low.replace(/-tiered-/g, "-");
+  const out = [normalized];
+  if (/^gemini-4-/.test(normalized)) {
+    out.push(normalized.replace(/^gemini-4-/, "gemini-"));
+  } else if (/^gemini-(?!\d)/.test(normalized)) {
+    out.push(normalized.replace(/^gemini-/, "gemini-4-"));
+  }
+  return Array.from(new Set(out));
+}
+
 export function mapAntigravitySlugToEnum(modelInput, { hubConfigs = null, agyModels = [] } = {}) {
   const clean = String(modelInput || "").trim();
   if (!clean) return "";
@@ -579,6 +626,11 @@ export function mapAntigravitySlugToEnum(modelInput, { hubConfigs = null, agyMod
   if (ANTIGRAVITY_SLUG_TO_PLACEHOLDER_MAP[normalizedSlug]) {
     return ANTIGRAVITY_SLUG_TO_PLACEHOLDER_MAP[normalizedSlug];
   }
+  for (const cand of buildAntigravitySlugCandidates(low)) {
+    if (cand === normalizedSlug) continue;
+    const hit = findKnownAntigravitySlugMatch(cand, { hubConfigs, agyModels });
+    if (hit?.enumId) return hit.enumId;
+  }
   if (ANTIGRAVITY_LABEL_TO_PLACEHOLDER_MAP[low]) {
     return ANTIGRAVITY_LABEL_TO_PLACEHOLDER_MAP[low];
   }
@@ -589,8 +641,9 @@ export function mapAntigravitySlugToEnum(modelInput, { hubConfigs = null, agyMod
       ...(Array.isArray(agyModels) ? agyModels : []),
     ];
     if (candidateModels.length > 0) {
-      const matched = candidateModels.find(
-        (m) => String(m?.id || "").trim().toLowerCase().replace(/-tiered-/g, "-") === normalizedSlug
+      const candSet = new Set(buildAntigravitySlugCandidates(low));
+      const matched = candidateModels.find((m) =>
+        candSet.has(String(m?.id || "").trim().toLowerCase().replace(/-tiered-/g, "-"))
       );
       if (matched?.label) targetLabel = String(matched.label).trim().toLowerCase();
     }
@@ -634,39 +687,30 @@ export function combineAntigravityModelAndEffort(modelInput, effort, { hubConfig
   }
   const lowSlug = slug.toLowerCase();
   if (!mappedEffort || ANTIGRAVITY_SHORT_ALIASES.has(lowSlug)) {
+    if (!ANTIGRAVITY_SHORT_ALIASES.has(lowSlug)) {
+      for (const cand of buildAntigravitySlugCandidates(lowSlug)) {
+        const hit = findKnownAntigravitySlugMatch(cand, { hubConfigs, agyModels });
+        if (hit?.slug) return hit.slug;
+      }
+    }
     return slug;
   }
   const { family, tier } = splitAntigravityModelFamily(lowSlug);
   if (!family) return slug;
   const candidate = `${family}-${mappedEffort}`;
-  if (hubConfigs?.slugToEnum?.has(candidate)) {
-    const matchedHub = Array.isArray(hubConfigs?.models)
-      ? hubConfigs.models.find(
-          (m) => String(m?.id || "").trim().toLowerCase().replace(/-tiered-/g, "-") === candidate
-        )
-      : null;
-    return matchedHub?.id ? String(matchedHub.id).trim() : candidate;
+  for (const cand of buildAntigravitySlugCandidates(candidate)) {
+    const hit = findKnownAntigravitySlugMatch(cand, { hubConfigs, agyModels });
+    if (hit?.slug) return hit.slug;
   }
-  if (ANTIGRAVITY_SLUG_TO_PLACEHOLDER_MAP[candidate]) {
-    return candidate;
-  }
-  const candidateModels = [
-    ...(Array.isArray(hubConfigs?.models) ? hubConfigs.models : []),
-    ...(Array.isArray(agyModels) ? agyModels : []),
-  ];
-  if (candidateModels.length > 0) {
-    const matched = candidateModels.find(
-      (m) => String(m?.id || "").trim().toLowerCase().replace(/-tiered-/g, "-") === candidate
-    );
-    if (matched?.id) return String(matched.id).trim();
-  }
-  const hubKnownEfforts = hubConfigs?.familyEfforts?.get(family);
-  if (Array.isArray(hubKnownEfforts)) {
-    return hubKnownEfforts.includes(mappedEffort) ? candidate : slug;
-  }
-  const knownEfforts = ANTIGRAVITY_PLACEHOLDER_FAMILY_EFFORTS.get(family);
-  if (knownEfforts) {
-    return knownEfforts.includes(mappedEffort) ? candidate : slug;
+  for (const famCand of buildAntigravitySlugCandidates(family)) {
+    const hubKnownEfforts = hubConfigs?.familyEfforts?.get(famCand);
+    if (Array.isArray(hubKnownEfforts)) {
+      return hubKnownEfforts.includes(mappedEffort) ? `${famCand}-${mappedEffort}` : slug;
+    }
+    const knownEfforts = ANTIGRAVITY_PLACEHOLDER_FAMILY_EFFORTS.get(famCand);
+    if (knownEfforts) {
+      return knownEfforts.includes(mappedEffort) ? `${famCand}-${mappedEffort}` : slug;
+    }
   }
   if (tier) {
     return candidate;

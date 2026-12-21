@@ -724,7 +724,19 @@ export function createAntigravityAdapter({
       };
     },
 
-    async dispatch({ prompt, cwd, title = "MCP Agent Task", model = "", effort = "", profile = "", mode = "", headless = false, taskId, store }) {
+    async dispatch({
+      prompt,
+      cwd,
+      strictProjectWindow,
+      title = "MCP Agent Task",
+      model = "",
+      effort = "",
+      profile = "",
+      mode = "",
+      headless = false,
+      taskId,
+      store,
+    }) {
       const lsExe = findLsExe();
       const activeHub = findActiveHub();
       const agentApiReady = Boolean(lsExe && activeHub);
@@ -735,6 +747,8 @@ export function createAntigravityAdapter({
         activeHub,
         allowDefaultFallback: true,
       });
+      const shouldScopeWorkspace = Boolean(cwd) && strictProjectWindow !== false;
+      const requireScopedWorkspace = strictProjectWindow === true && Boolean(cwd);
 
       const startProjectScopedForeground = async () => {
         if (cwd && activeHub) {
@@ -742,23 +756,31 @@ export function createAntigravityAdapter({
           const agyUri = toAntigravityWorkspaceUri(resolvedDir);
           const stdUri = toStandardFileUri(resolvedDir);
           const projectId = resolveAntigravityProjectId(resolvedDir, resolvedHomeDir);
+          let lastWorkspaceBindError = null;
 
           // Tier 1: Antigravity 2.0 official ConversationService/CreateConversation (binds projectId + model atomically).
           // When only an unmapped MODEL_PLACEHOLDER_* enum is known without a readable slug, route to Tier 2 so the exact enum is honored.
           if (projectId && (resolvedModel.slugModel || !resolvedModel.enumModel)) {
+            const baseCreatePayload = {
+              projectId,
+              title: title || "MCP Agent Task",
+              prompt: [{ text: prompt }],
+            };
+            const createPayload = resolvedModel.slugModel
+              ? { ...baseCreatePayload, model: resolvedModel.slugModel }
+              : baseCreatePayload;
             try {
-              const createPayload = {
-                projectId,
-                title: title || "MCP Agent Task",
-                ...(resolvedModel.slugModel ? { model: resolvedModel.slugModel } : {}),
-                prompt: [{ text: prompt }],
-              };
-              const convRes = await callConversationRpc(
-                activeHub,
-                "CreateConversation",
-                createPayload,
-                20_000
-              );
+              let convRes = null;
+              try {
+                convRes = await callConversationRpc(activeHub, "CreateConversation", createPayload, 20_000);
+              } catch (firstErr) {
+                const msg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+                if (createPayload.model && /\b(?:unknown model|invalid_argument)\b|HTTP 400\b/i.test(msg)) {
+                  convRes = await callConversationRpc(activeHub, "CreateConversation", baseCreatePayload, 20_000);
+                } else {
+                  throw firstErr;
+                }
+              }
               const convId = String(convRes?.conversation?.id || "").trim();
               if (convId) {
                 return {
@@ -773,19 +795,21 @@ export function createAntigravityAdapter({
                   foregroundVisible: true,
                 };
               }
-            } catch {
-              // Fall through to legacy StartCascade or agentapi CLI if ConversationService is unavailable.
+            } catch (err) {
+              lastWorkspaceBindError = err;
+              // Fall through to StartCascade or agentapi CLI if ConversationService is unavailable.
             }
           }
 
-          // Tier 2: Legacy StartCascade + SendUserCascadeMessage when a valid MODEL_* planModel is available (including bidirectional slug -> enum mapping).
+          // Tier 2: StartCascade + SendUserCascadeMessage (or agentapi send-message when no enum planModel is available).
+          // StartCascadeRequest.requestedModel is a proto enum string (e.g. "MODEL_PLACEHOLDER_M556"), not an object; omit when empty.
           // Never send bare SendUserCascadeMessage without plannerConfig.planModel because it returns async HTTP 200
           // and then fails executor construction 1ms later with "plan model not specified".
           const enumPlanModel =
             resolvedModel.enumModel ||
             (!String(model || "").trim() ? readAntigravityDefaultPlanModel(resolvedHomeDir) : "");
 
-          if (enumPlanModel) {
+          if (shouldScopeWorkspace) {
             try {
               await callConnectRpc(activeHub, "AddTrackedWorkspace", { workspace: resolvedDir }).catch(() =>
                 callConnectRpc(activeHub, "AddTrackedWorkspace", { workspace: stdUri }).catch(() => null)
@@ -795,35 +819,51 @@ export function createAntigravityAdapter({
                 workspaceUris: [agyUri],
                 overrideWorkspaceUris: [agyUri],
                 metadata: { ideName: "antigravity" },
-                requestedModel: { model: enumPlanModel },
+                ...(enumPlanModel ? { requestedModel: enumPlanModel } : {}),
               };
               const startRes = await callConnectRpc(activeHub, "StartCascade", startPayload, 15_000);
               const cascadeId = String(startRes?.cascadeId || "").trim();
               if (cascadeId) {
-                try {
-                  await callConnectRpc(
-                    activeHub,
-                    "SendUserCascadeMessage",
-                    {
-                      cascadeId,
-                      items: [{ text: prompt }],
-                      metadata: { ideName: "antigravity" },
-                      cascadeConfig: {
-                        plannerConfig: {
-                          planModel: enumPlanModel,
+                if (enumPlanModel) {
+                  try {
+                    await callConnectRpc(
+                      activeHub,
+                      "SendUserCascadeMessage",
+                      {
+                        cascadeId,
+                        items: [{ text: prompt }],
+                        metadata: { ideName: "antigravity" },
+                        cascadeConfig: {
+                          plannerConfig: {
+                            planModel: enumPlanModel,
+                          },
                         },
                       },
-                    },
+                      20_000
+                    );
+                  } catch {
+                    const fallbackSendArgs = ["send-message", `--title=${title || "MCP Agent Task"}`];
+                    if (resolvedModel.slugModel) fallbackSendArgs.push(`--model=${resolvedModel.slugModel}`);
+                    fallbackSendArgs.push(cascadeId, prompt);
+                    try {
+                      await runAgentApi(fallbackSendArgs, 20_000);
+                    } catch (sendErr) {
+                      if (!resolvedModel.slugModel) throw sendErr;
+                      await runAgentApi(
+                        ["send-message", `--title=${title || "MCP Agent Task"}`, cascadeId, prompt],
+                        20_000
+                      );
+                    }
+                  }
+                } else {
+                  await runAgentApi(
+                    ["send-message", `--title=${title || "MCP Agent Task"}`, cascadeId, prompt],
                     20_000
                   );
-                } catch {
-                  const fallbackSendArgs = ["send-message", `--title=${title || "MCP Agent Task"}`];
-                  if (resolvedModel.slugModel) fallbackSendArgs.push(`--model=${resolvedModel.slugModel}`);
-                  fallbackSendArgs.push(cascadeId, prompt);
-                  await runAgentApi(fallbackSendArgs, 20_000);
                 }
                 return {
                   sessionId: cascadeId,
+                  ...(projectId ? { projectId } : {}),
                   workspaceUri: agyUri,
                   cwd: resolvedDir,
                   status: "working",
@@ -833,9 +873,25 @@ export function createAntigravityAdapter({
                   foregroundVisible: true,
                 };
               }
-            } catch {
-              // Fall through to agentapi CLI new-conversation if direct ConnectRPC is rejected.
+            } catch (err) {
+              lastWorkspaceBindError = err;
+              // Fall through unless explicit project/cwd requires workspace binding.
             }
+          }
+
+          if (requireScopedWorkspace) {
+            const detail = lastWorkspaceBindError instanceof Error
+              ? lastWorkspaceBindError.message
+              : String(lastWorkspaceBindError || "workspace RPC did not return a session ID");
+            throw createStructuredError(
+              `Antigravity failed to bind requested workspace '${resolvedDir}' (${detail}).`,
+              {
+                engine: "antigravity",
+                issue: "workspace_bind_failed",
+                nextStep:
+                  "Verify Antigravity desktop daemon is reachable and responsive, or dispatch with headless=true.",
+              }
+            );
           }
         }
 
@@ -863,7 +919,7 @@ export function createAntigravityAdapter({
         try {
           return await startProjectScopedForeground();
         } catch (err) {
-          if (!agyCli) throw err;
+          if (!agyCli || !taskId || !store) throw err;
         }
       }
 
