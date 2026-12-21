@@ -24,7 +24,7 @@ try {
     if (opts.command === "mesh install") installMesh();
     else uninstallMesh();
     console.log(t("Done", "已完成", "完了"));
-  } else if (opts.command.startsWith("service ")) service(opts.command, t);
+  } else if (opts.command.startsWith("service ")) service(opts.command, t, { profile, lang: opts.lang });
   else if (opts.command !== "start") await manage(opts.command, t, profile);
   else {
     let config = process.send ? await new Promise(resolve => process.once("message", resolve)) : configFor(opts, t);

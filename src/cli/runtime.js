@@ -26,7 +26,7 @@ const {
 export const home = path.join(os.homedir(), ".local-mcp");
 export const entry = fileURLToPath(new URL("../../bin/cli.js", import.meta.url));
 export function resolveCliDesktopCapabilities({ platform = process.platform, mode = "read", env = process.env } = {}) {
-  const enabled = platform === "linux" && mode === "full" && isLinuxDesktopEnabled(env) ? "1" : "0";
+  const enabled = env.LOCALMCP_PRELOGIN_HEADLESS === "1" ? "0" : platform === "linux" && mode === "full" && isLinuxDesktopEnabled(env) ? "1" : "0";
   return {
     ALLOW_GUI: enabled,
     ALLOW_SCREENSHOT: enabled,
