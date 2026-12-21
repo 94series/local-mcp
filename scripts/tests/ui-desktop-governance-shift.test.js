@@ -651,7 +651,7 @@ with sync_playwright() as p:
     const child = spawn(pyBin, args, { env: { ...process.env, PYTHONIOENCODING: "utf-8" }, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     const out = [];
     const err = [];
-    const timer = setTimeout(() => { try { child.kill(); } catch {} }, 90000);
+    const timer = setTimeout(() => { try { child.kill(); } catch {} }, 180000);
     child.stdout?.on("data", (d) => out.push(d));
     child.stderr?.on("data", (d) => err.push(d));
     child.once("close", (code) => {
