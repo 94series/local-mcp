@@ -90,7 +90,7 @@ test("external Bot creation keeps one-time guide private and stops on uncertain 
   await page.goto(`${origin}/remote/chat`);
   await page.locator('[data-action="mobile-switch-tab"][data-mobile-tab="contacts"]').first().evaluate((button) => button.click());
   const create = async () => {
-    await page.locator('[data-action="open-bot-manager"]').click();
+    await page.locator('[data-action="open-bot-manager"]').first().click();
     await page.locator('[data-action="create-external-bot"]').click();
     await page.locator('#external-bot-name').fill('External example');
     await page.locator('#external-bot-advanced > summary').click();
@@ -108,7 +108,7 @@ test("external Bot creation keeps one-time guide private and stops on uncertain 
   assert.equal(await page.locator("#external-bot-guide").count(), 0);
   for (const [width, height] of [[375, 812], [768, 1024], [1024, 768], [1180, 820], [1440, 900], [2560, 1080], [812, 375]]) {
     await page.setViewportSize({ width, height });
-    await page.locator('[data-action="open-bot-manager"]').click();
+    await page.locator('[data-action="open-bot-manager"]').first().click();
     await page.locator('[data-action="open-external-bot-details"]').click();
     await page.locator('#external-bot-add-room-form').waitFor();
     const box = await page.locator('#bot-manager-modal').boundingBox();
@@ -118,7 +118,7 @@ test("external Bot creation keeps one-time guide private and stops on uncertain 
   }
   assert.deepEqual(errors, [], "successful product flow must not log console errors");
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.locator('[data-action="open-bot-manager"]').click();
+  await page.locator('[data-action="open-bot-manager"]').first().click();
   await page.locator('[data-action="open-external-bot-details"]').click();
   const addedResponse = page.waitForResponse((response) => response.url().endsWith("/api/ui/rooms/room-1/members") && response.request().method() === "POST");
   await page.locator('#external-bot-add-room-form button[type="submit"]').click();

@@ -330,7 +330,7 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
       assert.equal(Object.hasOwn(templateBody, "policyMd"), false);
       await page.locator('[data-action="close-modals"]:visible').last().click();
     }
-    await page.locator('[data-action="open-bot-manager"]').click();
+    await page.locator('[data-action="open-bot-manager"]').first().click();
     await page.locator('#bot-manager-modal [data-action="create-bot"]').click();
     const botForm = page.locator("#bot-editor-form");
     const botModal = botForm.locator("..");
@@ -389,7 +389,7 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
       assert.equal(botPosts, 2, "uncertain creation must not submit a second create");
     } else {
       await page.locator('[data-action="close-modals"]:visible').last().click();
-      await page.locator('[data-action="open-bot-manager"]').click();
+      await page.locator('[data-action="open-bot-manager"]').first().click();
     }
     await page.locator('[data-action="chat-bot"][data-bot-id="saved-bot"]:visible').last().click();
     const chatForm = page.locator("#bot-chat-form");

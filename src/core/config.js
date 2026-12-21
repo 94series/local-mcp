@@ -342,7 +342,10 @@ export function normalizeWslPathForHost(
       const uncMatch = rootStr.match(/^(\\\\(?:wsl\.localhost|wsl\$)\\[^\\/]+)/i);
       if (!uncMatch) continue;
       const mapped = `${uncMatch[1]}${trimmed.replace(/\//g, "\\")}`;
-      if (isPathInside(rootStr, mapped)) {
+      const winRoot = path.win32.resolve(rootStr).toLowerCase();
+      const winMapped = path.win32.resolve(mapped).toLowerCase();
+      const winRel = path.win32.relative(winRoot, winMapped);
+      if (winRel === "" || (winRel !== ".." && !winRel.startsWith("..\\") && !path.win32.isAbsolute(winRel))) {
         return mapped;
       }
     }

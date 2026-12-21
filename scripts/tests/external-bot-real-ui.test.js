@@ -226,7 +226,7 @@ test("real isolated backend supports external Bot UI pairing, polling, reset, re
     await page.locator('[data-action="mobile-switch-tab"][data-mobile-tab="contacts"]').first().evaluate((button) => button.click());
     for (const [width, height] of viewports) {
       await page.setViewportSize({ width, height });
-      await page.locator('[data-action="open-bot-manager"]').click();
+      await page.locator('[data-action="open-bot-manager"]').first().click();
       await page.locator('[data-action="create-external-bot"]').click();
       await page.locator("#external-bot-create-form").waitFor();
       const modal = page.locator("#bot-manager-modal");
@@ -239,7 +239,7 @@ test("real isolated backend supports external Bot UI pairing, polling, reset, re
       await modal.locator('[data-action="close-modals"]').first().click();
     }
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.locator('[data-action="open-bot-manager"]').click();
+    await page.locator('[data-action="open-bot-manager"]').first().click();
     await page.locator('[data-action="create-external-bot"]').click();
     await page.locator("#external-bot-name").fill("Isolated external Bot");
     await page.locator("#external-bot-avatar").fill("https://avatar.example/ui.svg");
@@ -336,7 +336,7 @@ test("real isolated backend supports external Bot UI pairing, polling, reset, re
     assert.equal(await page.locator("#external-bot-guide").count(), 0, "guide remained visible after close");
     for (const [width, height] of viewports) {
       await page.setViewportSize({ width, height });
-      await page.locator('[data-action="open-bot-manager"]').click();
+      await page.locator('[data-action="open-bot-manager"]').first().click();
       await page.locator(`[data-action="open-external-bot-details"][data-bot-id="${registration.botId}"]`).click();
       await page.locator("#external-bot-add-room-form").waitFor();
       const modal = page.locator("#bot-manager-modal");
@@ -352,7 +352,7 @@ test("real isolated backend supports external Bot UI pairing, polling, reset, re
       await modal.locator('[data-action="close-modals"]').first().click();
     }
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.locator('[data-action="open-bot-manager"]').click();
+    await page.locator('[data-action="open-bot-manager"]').first().click();
     await page.locator(`[data-action="open-external-bot-details"][data-bot-id="${registration.botId}"]`).click();
     await page.locator("#external-bot-room").selectOption(roomId);
     phase("room-membership");
@@ -418,7 +418,7 @@ test("real isolated backend supports external Bot UI pairing, polling, reset, re
       committedStatus = actual.status();
       await route.abort("failed");
     });
-    await page.locator('[data-action="open-bot-manager"]').click();
+    await page.locator('[data-action="open-bot-manager"]').first().click();
     await page.locator('[data-action="create-external-bot"]').click();
     await page.locator("#external-bot-name").fill("Lost response Bot");
     await page.locator('input[name="transport"][value="webhook"]').uncheck();

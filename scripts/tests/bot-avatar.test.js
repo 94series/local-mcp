@@ -266,7 +266,7 @@ test("real UI renders open-bot-avatar picker, 4 template presets, state transiti
   await page.locator(".room-modal-card").waitFor({ state: "detached" });
 
   // Open Bot Manager -> Create Bot -> verify 16 shapes, 11 colors, name seed, shuffle
-  await page.locator('[data-action="open-bot-manager"]').click();
+  await page.locator('[data-action="open-bot-manager"]').first().click();
   await page.locator('#bot-manager-modal [data-action="create-bot"]').click();
   await page.locator("#bot-editor-form").waitFor();
   assert.equal(await page.locator('#bot-editor-form [data-action="bot-avatar-select-shape"]').count(), 16);
@@ -291,7 +291,7 @@ test("real UI renders open-bot-avatar picker, 4 template presets, state transiti
   await page.locator("#bot-manager-modal").waitFor({ state: "detached" });
 
   // Open External Bot form -> verify advanced settings collapsed by default
-  await page.locator('[data-action="open-bot-manager"]').click();
+  await page.locator('[data-action="open-bot-manager"]').first().click();
   await page.locator('[data-action="create-external-bot"]').click();
   await page.locator("#external-bot-create-form").waitFor();
   const isAdvOpen = await page.locator("#external-bot-advanced").evaluate((el) => el.open);
@@ -312,7 +312,7 @@ test("real UI renders open-bot-avatar picker, 4 template presets, state transiti
   // Verify state transition on Bot list (working -> done -> blocked)
   for (const nextState of ["done", "blocked", "idle", "thinking", "waiting"]) {
     botListState = nextState;
-    await page.locator('[data-action="open-bot-manager"]').click();
+    await page.locator('[data-action="open-bot-manager"]').first().click();
     await page.locator("#bot-manager-modal [data-oba-avatar]").first().waitFor();
     assert.equal(await page.locator("#bot-manager-modal [data-oba-avatar]").first().getAttribute("data-oba-state"), nextState);
     if (nextState === "done" && shotDir) {
