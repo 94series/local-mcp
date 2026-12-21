@@ -525,14 +525,22 @@ test(
   { skip: process.platform !== "win32" },
   async (t) => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "lmcp-bgcap-live-"));
+    const infoFile = path.join(dir, "smoke-info.json");
     const childPids = [];
     t.after(async () => {
+      try {
+        const fsSync = await import("node:fs");
+        if (fsSync.existsSync(infoFile)) {
+          const info = JSON.parse(fsSync.readFileSync(infoFile, "utf8"));
+          if (info?.pid > 0 && !childPids.includes(info.pid)) childPids.push(info.pid);
+        }
+      } catch {}
       for (const pid of childPids) {
         try {
           process.kill(pid, "SIGKILL");
         } catch {}
       }
-      await rm(dir, { recursive: true, force: true }).catch(() => {});
+      await rm(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }).catch(() => {});
     });
 
     if (process.env.CI || process.env.GITHUB_ACTIONS) {
@@ -657,12 +665,13 @@ public static class FgProbeCli {
     // Build a tiny native WinForms .exe that spawns in background (does not steal focus) and paints distinct colors
     const smokeExePath = path.join(dir, "lmcp-smoke-win.exe");
     const uniqueTitle = `LocalMcpBgSmoke_${Date.now()}`;
-    const infoFile = path.join(dir, "smoke-info.json");
     const csCode = `
 using System;
+using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Windows.Forms;
 
 public static class Program {
@@ -670,6 +679,29 @@ public static class Program {
   [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int h2, uint flags);
   [STAThread]
   public static void Main(string[] args) {
+    var watchdog = new Thread(() => {
+      var sw = Stopwatch.StartNew();
+      Process parentProc = null;
+      try {
+        parentProc = Process.GetProcessById(${process.pid});
+      } catch (ArgumentException) {
+        Environment.Exit(0);
+        return;
+      } catch {}
+      try {
+        if (parentProc != null) {
+          parentProc.WaitForExit(90000);
+        } else {
+          Thread.Sleep(90000);
+        }
+      } catch {
+        var rem = 90000 - (int)sw.ElapsedMilliseconds;
+        if (rem > 0) Thread.Sleep(rem);
+      }
+      Environment.Exit(0);
+    });
+    watchdog.IsBackground = true;
+    watchdog.Start();
     Application.EnableVisualStyles();
     var f = new Form();
     f.Text = ${JSON.stringify(uniqueTitle)};
