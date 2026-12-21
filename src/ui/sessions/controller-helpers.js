@@ -33,6 +33,7 @@ import { loadFactorySessionDetail } from "./factory.js";
 import { loadGeminiSessionDetail } from "./gemini.js";
 import { loadHermesSessionDetail } from "./hermes.js";
 import { MAX_SESSIONS_PER_ENGINE, normalizeToolStep } from "./io-cache.js";
+import { loadMiMoSessionDetail } from "./mimo.js";
 import { loadOpenClawSessionDetail } from "./openclaw.js";
 import { loadOpenCodeSessionDetail } from "./opencode.js";
 import { loadWorkBuddySessionDetail } from "./workbuddy.js";
@@ -133,6 +134,9 @@ const SESSION_LOOKUP_ENGINE_ALIASES = Object.freeze({
   grok_build: "cursor",
   "opencode-v2": "opencode",
   "opencode-ai": "opencode",
+  mimocode: "mimo",
+  "mimo-code": "mimo",
+  "mimo-cli": "mimo",
   codebuddy: "workbuddy",
   "codebuddy-code": "workbuddy",
   cbc: "workbuddy",
@@ -163,6 +167,7 @@ export function normalizeSessionLookupId(rawId) {
 export const NON_STOPPABLE_TRANSPORTS = new Set([
   "codex_queue",
   "opencode_http",
+  "mimo_http",
   "cua_ui",
   "zcode_inbox",
   "claude_inbox",
@@ -218,7 +223,7 @@ export function resolveEngineStopCapability(probe) {
   if (transport === "acp" || probe.acpSupported) {
     return { stopMode: "hard", remoteStopSupported: true };
   }
-  if (transport === "opencode_http" && probe.sseSupported === true) {
+  if ((transport === "opencode_http" || transport === "mimo_http") && probe.sseSupported === true) {
     return { stopMode: "hard", remoteStopSupported: true };
   }
   if (NON_STOPPABLE_TRANSPORTS.has(transport)) {
@@ -250,6 +255,7 @@ export function resolveEngineStopCapability(probe) {
     transport === "zcode_cli" ||
     transport === "zcode_app_server" ||
     transport === "opencode_cli" ||
+    transport === "mimo_cli" ||
     transport === "gemini_cli" ||
     transport === "doubao_cli" ||
     transport === "codebuddy_cli" ||
@@ -293,7 +299,7 @@ export function resolveSessionStopCapability({
     normTransport.endsWith("_rpc")
   ) {
     supportsHardStop = true;
-  } else if (normTransport === "opencode_http") {
+  } else if (normTransport === "opencode_http" || normTransport === "mimo_http") {
     supportsHardStop = activeTask?.remoteStopSupported === true || probe?.sseSupported === true;
   } else if (NON_STOPPABLE_TRANSPORTS.has(normTransport)) {
     supportsHardStop = false;
@@ -1094,6 +1100,7 @@ export function loadFullParsedDetailByEngine(
   if (engine === "antigravity") return loadAntigravitySessionDetail(homeDir, sid, existing, { collabCtx, tailOnly, tailLimit, allowIncremental });
   if (engine === "claude") return loadClaudeSessionDetail(homeDir, sid, existing, { collabCtx, tailOnly, tailLimit, allowIncremental });
   if (engine === "opencode") return loadOpenCodeSessionDetail(homeDir, sid, existing, { collabCtx, env });
+  if (engine === "mimo") return loadMiMoSessionDetail(homeDir, sid, existing, { collabCtx, env });
   if (engine === "zcode") return loadZCodeSessionDetail(homeDir, sid, existing, { collabCtx });
   if (engine === "workbuddy") return loadWorkBuddySessionDetail(homeDir, sid, existing, { collabCtx });
   if (engine === "cursor") return loadCursorSessionDetail(homeDir, sid, existing, { collabCtx, env });

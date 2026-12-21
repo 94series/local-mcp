@@ -87,12 +87,13 @@ export function resolveSessionControlCapabilities({
     };
   }
 
-  if (normTransport === "opencode_http") {
+  if (normTransport === "opencode_http" || normTransport === "mimo_http") {
+    const isMiMo = normTransport === "mimo_http";
     return {
       steerSupported: true,
-      steerStrategy: "opencode_prompt_async",
+      steerStrategy: isMiMo ? "mimo_prompt_async" : "opencode_prompt_async",
       interruptSupported: true,
-      interruptStrategy: "opencode_abort",
+      interruptStrategy: isMiMo ? "mimo_abort" : "opencode_abort",
       nativeQueueSupported: Boolean(probe?.sseSupported),
     };
   }

@@ -20,6 +20,7 @@ const KNOWN_SESSION_ENGINES = new Set([
   "cursor",
   "dsh",
   "opencode",
+  "mimo",
   "gemini",
   "workbuddy",
   "zcode",

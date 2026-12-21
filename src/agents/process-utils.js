@@ -22,6 +22,8 @@ const KNOWN_NPM_CLI_PACKAGES = {
   "qwen-code": "@qwen-code/qwen-code",
   qwen: "@qwen-code/qwen-code",
   doubao: "@bytedance/doubao-cli",
+  mimo: "@mimo-ai/cli",
+  mimocode: "@mimo-ai/cli",
 };
 
 /**

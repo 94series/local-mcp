@@ -29,6 +29,7 @@ import {
 import { scanFactorySessions } from "./factory.js";
 import { scanGeminiSessions } from "./gemini.js";
 import { scanHermesSessions } from "./hermes.js";
+import { scanMiMoSessions } from "./mimo.js";
 import { ACTIVE_MTIME_WINDOW_MS, DAY_MS, MAX_SESSIONS_PER_ENGINE, summarizeTitle } from "./io-cache.js";
 import { scanOpenClawSessions } from "./openclaw.js";
 import { scanOpenCodeSessions } from "./opencode.js";
@@ -92,7 +93,7 @@ export function createSnapshotStore({
   let doubaoCliRefreshInflight = false;
 
   function resolveDisabledSpec() {
-    const disabledList = (Array.isArray(config.state.disabledSessionEngines) ? config.state.disabledSessionEngines : [])
+    const disabledList = (Array.isArray(config?.state?.disabledSessionEngines) ? config.state.disabledSessionEngines : [])
       .map((e) => String(e || "").trim().toLowerCase())
       .filter(Boolean)
       .sort();
@@ -668,6 +669,7 @@ export function createSnapshotStore({
       ["claude", disabledSet.has("claude") ? [] : scanClaudeSessions(homeDir, "")],
       ["dsh", disabledSet.has("dsh") ? [] : scanDshSessions(homeDir, "")],
       ["opencode", disabledSet.has("opencode") ? [] : scanOpenCodeSessions(homeDir, "", { env: agentHub?.env })],
+      ["mimo", disabledSet.has("mimo") ? [] : scanMiMoSessions(homeDir, "", { env: agentHub?.env })],
       ["zcode", disabledSet.has("zcode") ? [] : scanZCodeSessions(homeDir, "")],
       ["workbuddy", disabledSet.has("workbuddy") ? [] : scanWorkBuddySessions(homeDir)],
       ["gemini", disabledSet.has("gemini") ? [] : scanGeminiSessions(homeDir)],

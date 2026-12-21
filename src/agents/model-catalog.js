@@ -6,7 +6,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 
 import { buildSilentCliEnv, isAntigravityOfficialAcpOnly } from "../core/config.js";
-import { discoverOpenCodeLocations, resolveUserPath } from "./embedded-runtimes.js";
+import { discoverMiMoLocations, discoverOpenCodeLocations, resolveUserPath } from "./embedded-runtimes.js";
 import { isPidAlive, resolveCliInvocation } from "./process-utils.js";
 import { findExecutable } from "./providers/bin-resolve.js";
 
@@ -44,6 +44,7 @@ const ENGINE_ENV_PREFIX_ALIASES = Object.freeze({
   "factory-droid": ["FACTORY_DROID", "FACTORY"],
   "qwen-code": ["QWEN_CODE", "QWEN"],
   doubao: ["DOUBAO", "DOUBAO_CLI"],
+  mimo: ["MIMO", "MIMOCODE", "MIMO_CODE"],
 });
 
 function normalizeEngineKeyForLookup(engine) {
@@ -1507,6 +1508,89 @@ function discoverOpenCodeCatalog(homeDir, env = process.env) {
   };
 }
 
+const MIMO_BUILTIN_MODELS = [
+  { id: "xiaomimimo/mimo-v2.6-pro", label: "MiMo V2.6 Pro" },
+  { id: "xiaomi/mimo-v2.5-pro", label: "MiMo V2.5 Pro" },
+];
+
+function discoverMiMoCatalog(homeDir, probe, env = process.env) {
+  const models = [];
+  const seen = new Set();
+  let defaultModel = "";
+  const setDefaultModel = (cand) => {
+    if (!defaultModel && cand) defaultModel = cand;
+  };
+
+  const cfgPaths = [];
+  const seenCfg = new Set();
+  const pushCfgPath = (p) => {
+    if (!p) return;
+    const norm = os.platform() === "win32" ? path.resolve(p).toLowerCase() : path.resolve(p);
+    if (!seenCfg.has(norm)) {
+      seenCfg.add(norm);
+      cfgPaths.push(p);
+    }
+  };
+  if (env?.MIMOCODE_CONFIG?.trim()) {
+    pushCfgPath(resolveUserPath(env.MIMOCODE_CONFIG, homeDir));
+  }
+  const locations = discoverMiMoLocations({ home: homeDir, env });
+  for (const loc of locations) {
+    for (const p of loc.configPaths || []) pushCfgPath(p);
+  }
+
+  for (const cfgPath of cfgPaths) {
+    const cfg = readJsonSafe(cfgPath);
+    if (!cfg || typeof cfg !== "object") continue;
+    const dm = String(cfg.model || "").trim();
+    if (dm) {
+      setDefaultModel(dm);
+      addUniqueModel(models, seen, { id: dm, label: dm });
+    }
+    if (cfg.small_model) {
+      const sm = String(cfg.small_model).trim();
+      addUniqueModel(models, seen, { id: sm, label: sm });
+    }
+    if (cfg.provider && typeof cfg.provider === "object") {
+      for (const [provId, prov] of Object.entries(cfg.provider)) {
+        const provModels = prov?.models && typeof prov.models === "object" ? Object.entries(prov.models) : [];
+        for (const [mid, mObj] of provModels) {
+          const fullId = mid.includes("/") ? mid : `${provId}/${mid}`;
+          addUniqueModel(models, seen, { id: fullId, label: mObj?.name || fullId });
+        }
+      }
+    }
+  }
+
+  for (const loc of locations) {
+    if (loc.hasDb && loc.dbPath) {
+      addOpenCodeDbRecentModels(loc.dbPath, models, seen, setDefaultModel);
+    }
+  }
+
+  const hasMiMoInstall = Boolean(
+    probe?.cliInstalled ||
+      probe?.installed ||
+      locations.some((l) => l.hasDataDir || l.hasDb || l.configPaths?.length > 0) ||
+      existsSync(path.join(homeDir, ".mimocode"))
+  );
+  if (hasMiMoInstall || models.length === 0) {
+    for (const preset of MIMO_BUILTIN_MODELS) {
+      addUniqueModel(models, seen, preset);
+    }
+  }
+
+  return {
+    engine: "mimo",
+    defaultModel,
+    defaultEffort: "",
+    models,
+    efforts: [],
+    supportsEffort: false,
+    effortType: "none",
+  };
+}
+
 function discoverPiCatalog(homeDir) {
   const piAgentDir = path.join(homeDir, ".pi", "agent");
   const settings = readJsonSafe(path.join(piAgentDir, "settings.json")) || {};
@@ -2110,6 +2194,7 @@ export function getEngineModelCatalogSync({ homeDir = os.homedir(), env = proces
     antigravity: discoverAntigravityCatalog(homeDir, agyProbe, cachedAgyModels, cachedHubConfigs, env),
     dsh: discoverDshCatalog(homeDir, env),
     opencode: discoverOpenCodeCatalog(homeDir, env),
+    mimo: discoverMiMoCatalog(homeDir, probeMap.get("mimo"), env),
     pi: discoverPiCatalog(homeDir),
     zcode: discoverZCodeCatalog(homeDir),
     gemini: discoverGeminiCatalog(homeDir, probeMap.get("gemini")),

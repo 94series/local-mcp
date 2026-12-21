@@ -21,6 +21,7 @@ import {
 import { scanFactorySessionIds, scanFactorySessions } from "./sessions/factory.js";
 import { scanGeminiSessionIds, scanGeminiSessions } from "./sessions/gemini.js";
 import { scanHermesSessionIds, scanHermesSessions } from "./sessions/hermes.js";
+import { scanMiMoSessionIds, scanMiMoSessions } from "./sessions/mimo.js";
 import { scanOpenClawSessionIds, scanOpenClawSessions } from "./sessions/openclaw.js";
 import { scanOpenCodeSessionIds, scanOpenCodeSessions } from "./sessions/opencode.js";
 import { scanPiSessionIds, scanPiSessions } from "./sessions/pi.js";
@@ -43,6 +44,7 @@ export {
   scanDshSessions,
   scanFactorySessions,
   scanHermesSessions,
+  scanMiMoSessions,
   scanMoonClawSessions,
   scanOpenClawSessions,
   scanOpenCodeSessions,
@@ -62,6 +64,7 @@ const SESSION_ID_SCANNERS = {
   cursor: scanCursorSessionIds,
   dsh: scanDshSessionIds,
   opencode: scanOpenCodeSessionIds,
+  mimo: scanMiMoSessionIds,
   pi: scanPiSessionIds,
   zcode: scanZCodeSessionIds,
   workbuddy: scanWorkBuddySessionIds,

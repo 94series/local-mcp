@@ -101,6 +101,16 @@ export const ENGINE_PERMISSION_SPECS = Object.freeze({
       Object.freeze({ id: "auto", labelKey: "permModeBypass", label: "Full Auto" }),
     ]),
   }),
+  mimo: Object.freeze({
+    engine: "mimo",
+    defaultMode: "default",
+    allowed: Object.freeze(["default", "plan", "auto"]),
+    options: Object.freeze([
+      Object.freeze({ id: "default", labelKey: "permModeDefault", label: "Default" }),
+      Object.freeze({ id: "plan", labelKey: "permModePlan", label: "Plan" }),
+      Object.freeze({ id: "auto", labelKey: "permModeBypass", label: "Full Auto" }),
+    ]),
+  }),
   pi: Object.freeze({
     engine: "pi",
     defaultMode: "default",
@@ -178,6 +188,11 @@ export function resolveZCodePermissionMode(mode = "") {
 export function resolveOpenCodePermissionMode(mode = "") {
   const clean = String(mode || "").trim();
   return ENGINE_PERMISSION_SPECS.opencode.allowed.includes(clean) ? clean : "";
+}
+
+export function resolveMiMoPermissionMode(mode = "") {
+  const clean = String(mode || "").trim();
+  return ENGINE_PERMISSION_SPECS.mimo.allowed.includes(clean) ? clean : "";
 }
 
 export function resolvePiPermissionMode(mode = "") {

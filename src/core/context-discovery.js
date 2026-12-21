@@ -665,6 +665,7 @@ export function getStandardInstructionCandidates(homedir = os.homedir()) {
     { id: "antigravity", label: "Antigravity", fileName: "AGENTS.md", path: path.join(homedir, ".gemini", "AGENTS.md") },
     { id: "agents", label: "Agents", fileName: "AGENTS.md", path: path.join(homedir, ".agents", "AGENTS.md") },
     { id: "opencode", label: "OpenCode", fileName: "AGENTS.md", path: path.join(homedir, ".config", "opencode", "AGENTS.md") },
+    { id: "mimo", label: "MiMo", fileName: "AGENTS.md", path: path.join(homedir, ".config", "mimocode", "AGENTS.md") },
   ];
 }
 

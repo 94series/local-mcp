@@ -7,6 +7,7 @@ import { buildSilentCliEnv } from "../core/config.js";
 import { getAcpInstallHint } from "./acp-registry.js";
 import { resolveEcosystemPlatformRoots } from "./ecosystem-discovery.js";
 import {
+  discoverMiMoLocations,
   discoverOpenCodeLocations,
   findHostBundledExecutables,
   inferEngineFromBinNames,
@@ -134,6 +135,7 @@ const OFFICIAL_INSTALL_HINTS = Object.freeze({
   gemini:
     "请先打开 Google Gemini 桌面端（或浏览器 gemini.google.com 窗口）以通过 CUA 无障碍操控（agent_dispatch / agent_notify 或 desktop_inspect + desktop_act），或安装 Gemini CLI：npm install -g @google/gemini-cli。",
   opencode: "请先安装 OpenCode：npm install -g opencode-ai（参考 https://opencode.ai ）。",
+  mimo: '请先安装小米 MiMo Code：powershell -ep Bypass -c "irm https://mimo.xiaomi.com/install.ps1 | iex"（或 npm install -g @mimo-ai/cli）。',
   zcode:
     '请先安装 ZCode 桌面端（https://zcode.bigmodel.cn ）；安装后内置 CLI 入口通常位于 C:\\Program Files\\ZCode\\resources\\glm\\zcode.cjs 或 ~/.zcode/cli-shim/entry.cjs。',
   dsh: "请先安装 DeepSeek Harness（DSH）桌面端，或将其内置 CLI 目录加入 PATH。",
@@ -1348,6 +1350,55 @@ export function inspectOpenCodeAuth({ home = os.homedir(), env = process.env, pl
   return { loggedIn: false, reason: "no_credentials" };
 }
 
+const MIMO_ENV_KEYS = [
+  "MIMO_API_KEY",
+  "MIMOCODE_API_KEY",
+  "OPENAI_API_KEY",
+  "ANTHROPIC_API_KEY",
+  "OPENROUTER_API_KEY",
+  "DEEPSEEK_API_KEY",
+];
+
+export function inspectMiMoAuth({ home = os.homedir(), env = process.env, platform = PLATFORM } = {}) {
+  for (const key of MIMO_ENV_KEYS) {
+    if (hasNonEmptyString(env?.[key])) {
+      return { loggedIn: true, reason: "env_api_key" };
+    }
+  }
+
+  const locations = discoverMiMoLocations({ platform, home, env });
+  for (const loc of locations) {
+    if (!loc.authPath || !existsSync(loc.authPath)) continue;
+    const authData = readJsonSafe(loc.authPath);
+    if (authData && typeof authData === "object" && Object.values(authData).some((v) => hasCredentialValue(v))) {
+      return { loggedIn: true, reason: "auth_json" };
+    }
+  }
+
+  for (const loc of locations) {
+    for (const cfgPath of loc.configPaths || []) {
+      if (!existsSync(cfgPath)) continue;
+      const cfg = readJsonSafe(cfgPath);
+      if (cfg && typeof cfg === "object" && cfg.provider && typeof cfg.provider === "object") {
+        const hasInlineKey = Object.values(cfg.provider).some(
+          (p) => p && typeof p === "object" && (hasNonEmptyString(p.options?.apiKey) || hasNonEmptyString(p.apiKey))
+        );
+        if (hasInlineKey) {
+          return { loggedIn: true, reason: "mimocode_config" };
+        }
+      }
+    }
+  }
+
+  for (const loc of locations) {
+    if (loc.hasDb && inspectOpenCodeDbAccount(loc.dbPath)) {
+      return { loggedIn: true, reason: "mimo_db_account" };
+    }
+  }
+
+  return { loggedIn: false, reason: "mimo_auto_or_unconfigured" };
+}
+
 export function inspectGeminiAuth({ home = os.homedir(), env = process.env } = {}) {
   if (
     hasNonEmptyString(env?.GEMINI_API_KEY) ||
@@ -1631,6 +1682,7 @@ const LIVE_NATIVE_TRANSPORTS = new Set([
   "antigravity_agentapi",
   "dsh_http",
   "opencode_http",
+  "mimo_http",
   "zcode_inbox",
   "claude_inbox",
   "ecosystem_inbox",
@@ -1662,6 +1714,7 @@ const DESKTOP_OPEN_LABELS = Object.freeze({
   cursor: "Cursor",
   windsurf: "Windsurf",
   opencode: "OpenCode",
+  mimo: "MiMo",
   gemini: "Gemini",
   kimi: "Kimi",
   "qwen-code": "Qwen Code",
@@ -1938,6 +1991,13 @@ export function evaluateEngineAvailability(
         nextStep: `OpenCode CLI 尚未配置模型凭据，请先运行 ${loginCmd}（或配置环境变量 OPENCODE_API_KEY / OPENAI_API_KEY / ANTHROPIC_API_KEY）。`,
       };
     }
+    if (onPath === false) {
+      return buildNotOnPathHint(probe.engine, bin, probe.hostLabel || "");
+    }
+    return { issue: null, nextStep: "" };
+  }
+
+  if (engine === "mimo" && bin && probe?.transport === "mimo_cli") {
     if (onPath === false) {
       return buildNotOnPathHint(probe.engine, bin, probe.hostLabel || "");
     }

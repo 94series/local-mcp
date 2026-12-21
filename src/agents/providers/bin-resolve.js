@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync, readlinkSync, realpathSync, stat
 import os from "node:os";
 import path from "node:path";
 
-import { stripWindowsVerbatimPrefix } from "../../core/config.js";
+import { normalizeWslPathForHost, stripWindowsVerbatimPrefix } from "../../core/config.js";
 import { pushViaCua } from "../cua-push.js";
 import { inferEngineFromBinNames } from "../embedded-runtimes.js";
 import {
@@ -25,7 +25,7 @@ export function isUuid(value) {
 
 export function resolveCwdPath(cwd) {
   if (!cwd) return "";
-  const cleaned = stripWindowsVerbatimPrefix(cwd);
+  const cleaned = normalizeWslPathForHost(stripWindowsVerbatimPrefix(cwd), { platform: PLATFORM });
   const resolved = existsSync(cleaned) ? realpathSync.native?.(cleaned) || realpathSync(cleaned) : path.resolve(cleaned);
   return stripWindowsVerbatimPrefix(resolved);
 }
@@ -67,6 +67,7 @@ export function commonBinDirs() {
           path.join(home, ".local", "bin"),
           path.join(home, ".codex", "bin"),
           path.join(home, ".opencode", "bin"),
+          path.join(home, ".mimocode", "bin"),
         ]
       : [
           ...envManagerDirs,
@@ -75,6 +76,7 @@ export function commonBinDirs() {
           path.join(home, ".local", "bin"),
           path.join(home, ".npm-global", "bin"),
           path.join(home, ".opencode", "bin"),
+          path.join(home, ".mimocode", "bin"),
           "/Applications/Antigravity.app/Contents/Resources/bin",
           "/Applications/Antigravity.app/Contents/Resources/app/extensions/antigravity/bin",
         ];
@@ -681,6 +683,7 @@ const MAC_STANDALONE_CLI_HINTS = Object.freeze({
   gemini: "npm i -g @google/gemini-cli",
   doubao: "npm i -g @bytedance/doubao-cli",
   opencode: "npm i -g opencode-ai",
+  mimo: "npm i -g @mimo-ai/cli",
   antigravity: "安装独立 agy CLI 或先手动打开 Antigravity.app",
   dsh: "先手动打开 DeepSeek Harness.app 或将独立 dsh CLI 加入 PATH",
   workbuddy: "先手动打开 WorkBuddy.app 或安装独立 codebuddy CLI",

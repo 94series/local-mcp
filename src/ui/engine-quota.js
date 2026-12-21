@@ -5,13 +5,13 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { sanitizeSensitiveText } from "../agents/store.js";
-import { discoverOpenCodeLocations } from "../agents/embedded-runtimes.js";
+import { discoverMiMoLocations, discoverOpenCodeLocations } from "../agents/embedded-runtimes.js";
 import { findActiveAntigravityHub, resolveAntigravityDaemonDir } from "../agents/providers/antigravity-transcript.js";
 import { createJsonlRpcProcess } from "../agents/providers/jsonl-rpc.js";
 import { buildSilentCliEnv, isAntigravityOfficialAcpOnly } from "../core/config.js";
 import { formatCreditsBalance, isPlaceholderModelName } from "./copy.js";
 import { listAllCodexRolloutFiles } from "./session-index.js";
-import { scanOpenCodeUsage } from "./sessions/opencode-usage-db.js";
+import { scanMiMoUsage, scanOpenCodeUsage } from "./sessions/opencode-usage-db.js";
 
 const execFileAsync = promisify(execFile);
 const require = createRequire(import.meta.url);
@@ -1345,6 +1345,7 @@ export async function collectZCodeQuota({
 }
 
 const OPENCODE_OFFICIAL_IDS = new Set(["opencode", "opencode-go", "opencode-zen"]);
+const MIMO_OFFICIAL_IDS = new Set(["mimo", "xiaomimimo", "xiaomi", "mimo-auto"]);
 const OPENCODE_THIRD_PARTY_ENV_MAP = [
   { envKey: "ANTHROPIC_API_KEY", id: "anthropic", name: "Anthropic", host: "api.anthropic.com" },
   { envKey: "OPENAI_API_KEY", id: "openai", name: "OpenAI", host: "api.openai.com" },
@@ -1366,15 +1367,38 @@ function formatOfficialOpenCodeName(id) {
   return "OpenCode";
 }
 
-export async function collectOpenCodeQuota({
-  homeDir = os.homedir(),
-  env = process.env,
-  fetchFn = globalThis.fetch,
-  timeoutMs = DEFAULT_PROBE_TIMEOUT_MS,
-  ccSwitchProviders = [],
-} = {}) {
-  const locations = discoverOpenCodeLocations({ home: homeDir, env });
-  const dbStats = scanOpenCodeUsage(homeDir, env);
+function formatOfficialMiMoName(id) {
+  const low = String(id || "").toLowerCase();
+  if (low === "mimo-auto") return "MiMo Auto";
+  return "MiMo";
+}
+
+async function collectOpenCodeStyleQuota(
+  {
+    homeDir = os.homedir(),
+    env = process.env,
+    fetchFn = globalThis.fetch,
+    timeoutMs = DEFAULT_PROBE_TIMEOUT_MS,
+    ccSwitchProviders = [],
+  } = {},
+  {
+    discoverLocations = discoverOpenCodeLocations,
+    scanUsage = scanOpenCodeUsage,
+    officialIds = OPENCODE_OFFICIAL_IDS,
+    formatOfficialName = formatOfficialOpenCodeName,
+    officialHost = "opencode.ai",
+    officialAccountId = "opencode-account",
+    officialAccountName = "OpenCode Account",
+    configEnvKey = "OPENCODE_CONFIG",
+    officialEnvKeys = ["OPENCODE_API_KEY"],
+    officialEnvId = "opencode",
+    officialEnvName = "OpenCode",
+    unauthenticatedStatus = "unauthenticated",
+    quotaUnverified = false,
+  } = {}
+) {
+  const locations = discoverLocations({ home: homeDir, env });
+  const dbStats = scanUsage(homeDir, env);
   const providerStats = dbStats.complete ? dbStats.byProvider : dbStats.partialUsage?.byProvider || {};
 
   const authPayloads = [];
@@ -1396,8 +1420,8 @@ export async function collectOpenCodeQuota({
     const parsed = readJsonSafe(cp, { jsonc: cp.toLowerCase().endsWith(".jsonc") });
     if (parsed && typeof parsed === "object") cfgList.push(parsed);
   };
-  if (hasNonEmptyString(env?.OPENCODE_CONFIG)) {
-    pushCfgPath(resolveUserPath(env.OPENCODE_CONFIG, homeDir));
+  if (hasNonEmptyString(env?.[configEnvKey])) {
+    pushCfgPath(resolveUserPath(env[configEnvKey], homeDir));
   }
   for (const loc of locations) {
     for (const cp of loc.configPaths || []) pushCfgPath(cp);
@@ -1452,13 +1476,13 @@ export async function collectOpenCodeQuota({
     for (const [pid, val] of Object.entries(authData)) {
       const cred = extractCredentialFromAny(val);
       if (!cred.hasCredential) continue;
-      if (OPENCODE_OFFICIAL_IDS.has(pid.toLowerCase())) {
+      if (officialIds.has(pid.toLowerCase())) {
         if (!officialSeen.has(pid.toLowerCase())) {
           officialSeen.add(pid.toLowerCase());
           officialItems.push({
             id: pid,
-            name: formatOfficialOpenCodeName(pid),
-            host: "opencode.ai",
+            name: formatOfficialName(pid),
+            host: officialHost,
             authKind: cred.authKind,
             hasCredential: true,
             models: [],
@@ -1474,10 +1498,10 @@ export async function collectOpenCodeQuota({
     }
   }
 
-  // 2. Parse opencode.json / opencode.jsonc provider blocks across all locations
-  for (const opencodeCfg of cfgList) {
-    if (!opencodeCfg?.provider || typeof opencodeCfg.provider !== "object") continue;
-    for (const [pid, pObj] of Object.entries(opencodeCfg.provider)) {
+  // 2. Parse config JSON / JSONC provider blocks across all locations
+  for (const cfgItem of cfgList) {
+    if (!cfgItem?.provider || typeof cfgItem.provider !== "object") continue;
+    for (const [pid, pObj] of Object.entries(cfgItem.provider)) {
       if (!pObj || typeof pObj !== "object" || pObj.enabled === false) continue;
       const baseUrl = String(pObj.options?.baseURL || pObj.options?.baseUrl || pObj.api || "");
       const host = extractSafeHost(baseUrl);
@@ -1486,13 +1510,13 @@ export async function collectOpenCodeQuota({
       if (defaultProviderId === pid && defaultModelId) models.unshift(defaultModelId);
       if (smallModel.startsWith(`${pid}/`)) models.push(smallModel.slice(pid.length + 1));
 
-      if (OPENCODE_OFFICIAL_IDS.has(pid.toLowerCase()) && !host) {
+      if (officialIds.has(pid.toLowerCase()) && !host) {
         if (cred.hasCredential && !officialSeen.has(pid.toLowerCase())) {
           officialSeen.add(pid.toLowerCase());
           officialItems.push({
             id: pid,
-            name: String(pObj.name || formatOfficialOpenCodeName(pid)),
-            host: "opencode.ai",
+            name: String(pObj.name || formatOfficialName(pid)),
+            host: officialHost,
             authKind: cred.authKind,
             hasCredential: true,
             models,
@@ -1514,16 +1538,18 @@ export async function collectOpenCodeQuota({
   }
 
   // 3. Parse ENV keys
-  if (hasNonEmptyString(env?.OPENCODE_API_KEY) && !officialSeen.has("opencode")) {
-    officialSeen.add("opencode");
-    officialItems.push({
-      id: "opencode",
-      name: "OpenCode",
-      host: "opencode.ai",
-      authKind: "env",
-      hasCredential: true,
-      models: [],
-    });
+  for (const envKey of officialEnvKeys) {
+    if (hasNonEmptyString(env?.[envKey]) && !officialSeen.has(officialEnvId)) {
+      officialSeen.add(officialEnvId);
+      officialItems.push({
+        id: officialEnvId,
+        name: officialEnvName,
+        host: officialHost,
+        authKind: "env",
+        hasCredential: true,
+        models: [],
+      });
+    }
   }
 
   for (const item of OPENCODE_THIRD_PARTY_ENV_MAP) {
@@ -1547,12 +1573,12 @@ export async function collectOpenCodeQuota({
     }
   }
 
-  // 4. OpenCode DB control_account / account or host desktop auth fallback
+  // 4. SQLite control_account / account or host desktop auth fallback
   if (dbStats.accountLoggedIn && officialItems.length === 0) {
     officialItems.push({
-      id: "opencode-account",
-      name: "OpenCode Account",
-      host: dbStats.accountHost || "opencode.ai",
+      id: officialAccountId,
+      name: officialAccountName,
+      host: dbStats.accountHost || officialHost,
       authKind: "oauth",
       hasCredential: true,
       models: [],
@@ -1572,7 +1598,7 @@ export async function collectOpenCodeQuota({
     }
   }
 
-  // 5. Merge cc-switch providers (app_type = 'opencode')
+  // 5. Merge cc-switch providers
   for (const cp of Array.isArray(ccSwitchProviders) ? ccSwitchProviders : []) {
     if (!cp?.id) continue;
     upsertThirdParty(cp.id, {
@@ -1594,7 +1620,6 @@ export async function collectOpenCodeQuota({
 
   const officialLoggedIn = officialItems.length > 0;
 
-  // Probe third-party providers concurrently
   const thirdPartyProbed = await Promise.all(
     Array.from(thirdPartyMap.values()).map(async (tp) => {
       let probeRes = tp.localQuota || { quotaStatus: "not_exposed", buckets: [], quotaText: "" };
@@ -1672,7 +1697,7 @@ export async function collectOpenCodeQuota({
     ...thirdPartyProbed,
   ];
 
-  let quotaStatus = "unauthenticated";
+  let quotaStatus = unauthenticatedStatus;
   if (officialLoggedIn) {
     quotaStatus = "logged_in_unexposed";
   } else if (thirdPartyProbed.length > 0) {
@@ -1694,6 +1719,7 @@ export async function collectOpenCodeQuota({
         embeddedHosts.length > 0
     ),
     quotaSupported: false,
+    ...(quotaUnverified ? { quotaUnverified: true } : {}),
     quotaStatus,
     ...(embeddedHosts.length > 0 ? { embeddedHosts } : {}),
     ...(activeProvider ? { activeProvider } : {}),
@@ -1721,6 +1747,28 @@ export async function collectOpenCodeQuota({
       latestUpdatedAt: dbStats.latestUpdatedAt || "",
     },
   };
+}
+
+export async function collectOpenCodeQuota(opts = {}) {
+  return await collectOpenCodeStyleQuota(opts);
+}
+
+export async function collectMiMoQuota(opts = {}) {
+  return await collectOpenCodeStyleQuota(opts, {
+    discoverLocations: discoverMiMoLocations,
+    scanUsage: scanMiMoUsage,
+    officialIds: MIMO_OFFICIAL_IDS,
+    formatOfficialName: formatOfficialMiMoName,
+    officialHost: "mimo.xiaomi.com",
+    officialAccountId: "mimo-account",
+    officialAccountName: "MiMo Account",
+    configEnvKey: "MIMOCODE_CONFIG",
+    officialEnvKeys: ["MIMO_API_KEY", "MIMOCODE_API_KEY"],
+    officialEnvId: "mimo",
+    officialEnvName: "MiMo",
+    unauthenticatedStatus: "not_exposed",
+    quotaUnverified: true,
+  });
 }
 
 function readTailByteSlice(filePath, offset, length) {
@@ -3834,6 +3882,7 @@ export function createQuotaService({
     const agProbe = probeMap.get("antigravity");
     const zcodeProbe = probeMap.get("zcode");
     const opencodeProbe = probeMap.get("opencode");
+    const mimoProbe = probeMap.get("mimo");
     const dshProbe = probeMap.get("dsh");
     const claudeProbe = probeMap.get("claude");
     const codexProbe = probeMap.get("codex");
@@ -3843,6 +3892,7 @@ export function createQuotaService({
     const agNeedProbe = !disabled.has("antigravity") && Boolean(agProbe?.installed || agProbe?.available);
     const zcodeNeedProbe = !disabled.has("zcode");
     const opencodeNeedProbe = !disabled.has("opencode");
+    const mimoNeedProbe = !disabled.has("mimo");
     const dshNeedProbe = !disabled.has("dsh");
     const claudeNeedProbe =
       !disabled.has("claude") &&
@@ -3894,7 +3944,7 @@ export function createQuotaService({
       return wrapped;
     };
 
-    const [agWrapped, zcodeWrapped, opencodeWrapped, dshWrapped, claudeWrapped, codexOfficialWrapped, codexTpWrapped, geminiWrapped] = await Promise.all([
+    const [agWrapped, zcodeWrapped, opencodeWrapped, mimoWrapped, dshWrapped, claudeWrapped, codexOfficialWrapped, codexTpWrapped, geminiWrapped] = await Promise.all([
       agNeedProbe
         ? runWithBreaker(
             "antigravity",
@@ -3953,6 +4003,27 @@ export function createQuotaService({
               hasAnyConfig: false,
               quotaSupported: false,
               quotaStatus: "unavailable",
+              error: "timeout",
+              buckets: [],
+              providers: [],
+            }
+          )
+        : Promise.resolve({ value: null }),
+      mimoNeedProbe
+        ? runWithTimeout(
+            () =>
+              collectMiMoQuota({
+                homeDir,
+                env: currentEnv,
+                fetchFn,
+                timeoutMs: engineFetchTimeoutMs,
+              }),
+            perEngineTimeoutMs,
+            {
+              hasAnyConfig: false,
+              quotaSupported: false,
+              quotaUnverified: true,
+              quotaStatus: "not_exposed",
               error: "timeout",
               buckets: [],
               providers: [],
@@ -4054,6 +4125,7 @@ export function createQuotaService({
     const agRes = agWrapped.value || { quotaStatus: "unavailable", groups: [], error: "timeout" };
     const zcodeQuota = zcodeWrapped.value || null;
     const opencodeQuota = opencodeWrapped.value || null;
+    const mimoQuota = mimoWrapped.value || null;
     const dshQuota = dshWrapped.value || null;
     const claudeQuota = claudeWrapped.value || null;
     const codexOfficial = codexOfficialWrapped?.value || null;
@@ -4096,7 +4168,7 @@ export function createQuotaService({
       });
     }
 
-    const enginesOrder = ["antigravity", "codex", "claude", "dsh", "zcode", "opencode", "workbuddy", "gemini"];
+    const enginesOrder = ["antigravity", "codex", "claude", "dsh", "zcode", "opencode", "mimo", "workbuddy", "gemini"];
     const seenEngines = new Set(enginesOrder);
     for (const eng of usageSummaryMap.keys()) {
       if (!seenEngines.has(eng)) {
@@ -4119,6 +4191,7 @@ export function createQuotaService({
         if (p?.installed || p?.available || (u && u.sessionCount > 0)) return true;
         if (eng === "zcode" && zcodeQuota?.hasAnyConfig && zcodeProbe !== undefined) return true;
         if (eng === "opencode" && opencodeQuota?.hasAnyConfig && opencodeProbe !== undefined) return true;
+        if (eng === "mimo" && mimoQuota?.hasAnyConfig && mimoProbe !== undefined) return true;
         if (eng === "dsh" && dshQuota?.hasAnyConfig && dshProbe !== undefined) return true;
         return false;
       })
@@ -4261,6 +4334,26 @@ export function createQuotaService({
             providers: opencodeQuota.providers || [],
             usageSummary: mergeUsageSummary(u, opencodeQuota.localUsage, {
               preferLocalUsage: u.usageCoverage !== "retained_local_logs" || (u.totalTokensObserved == null && Boolean(opencodeQuota.localUsage?.usageAvailable)),
+            }),
+          };
+        }
+
+        if (eng === "mimo" && mimoQuota) {
+          return {
+            engine: "mimo",
+            installed: Boolean(p?.installed),
+            available: Boolean(p?.available),
+            ...(authIssue ? { authIssue } : {}),
+            quotaSupported: Boolean(mimoQuota.quotaSupported),
+            ...(mimoQuota.quotaUnverified ? { quotaUnverified: true } : {}),
+            quotaStatus: mimoQuota.quotaStatus || "not_exposed",
+            ...(mimoQuota.defaultModel ? { defaultModel: mimoQuota.defaultModel } : {}),
+            ...(mimoQuota.activeProvider ? { activeProvider: mimoQuota.activeProvider } : {}),
+            officialAuth: mimoQuota.officialAuth,
+            buckets: mimoQuota.buckets || [],
+            providers: mimoQuota.providers || [],
+            usageSummary: mergeUsageSummary(u, mimoQuota.localUsage, {
+              preferLocalUsage: u.usageCoverage !== "retained_local_logs" || (u.totalTokensObserved == null && Boolean(mimoQuota.localUsage?.usageAvailable)),
             }),
           };
         }

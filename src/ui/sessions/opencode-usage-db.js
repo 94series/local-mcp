@@ -2,7 +2,7 @@ import { existsSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { discoverOpenCodeLocations } from "../../agents/embedded-runtimes.js";
+import { discoverMiMoLocations, discoverOpenCodeLocations } from "../../agents/embedded-runtimes.js";
 import { aggregateOpenCodeUsage } from "./opencode-usage.js";
 
 function signature(file) {
@@ -32,6 +32,34 @@ export function resolveOpenCodeDbPaths(homeDir, env = {}) {
     out.push(item);
   }
   return out;
+}
+
+export function resolveMiMoDbPaths(homeDir, env = {}) {
+  const candidates = [];
+  if (env?.MIMOCODE_DB) candidates.push(env.MIMOCODE_DB);
+  if (env?.XDG_DATA_HOME) candidates.push(path.join(env.XDG_DATA_HOME, "mimocode", "mimocode.db"));
+  if (homeDir) candidates.push(path.join(homeDir, ".local", "share", "mimocode", "mimocode.db"));
+  for (const loc of discoverMiMoLocations({ home: homeDir, env })) {
+    if (loc?.dbPath) candidates.push(loc.dbPath);
+  }
+  const out = [];
+  const seen = new Set();
+  const isWin = os.platform() === "win32";
+  for (const item of candidates) {
+    if (!item || typeof item !== "string") continue;
+    const resolved = path.resolve(item);
+    const key = isWin ? resolved.toLowerCase() : resolved;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(item);
+  }
+  return out;
+}
+
+export function scanMiMoUsage(homeDir, env = {}, options = {}) {
+  const dbPaths = (Array.isArray(options.dbPaths) ? options.dbPaths : resolveMiMoDbPaths(homeDir, env))
+    .filter((dbPath) => dbPath && existsSync(dbPath));
+  return scanOpenCodeUsage(homeDir, env, { ...options, dbPaths });
 }
 
 export function scanOpenCodeUsage(homeDir, env = {}, options = {}) {

@@ -34,33 +34,39 @@ import {
 } from "./cli-runner.js";
 import { buildOpenCodeAuthHeaders, createOpenCodeRpcRuntime } from "./opencode-rpc.js";
 
-let openCodeLoopbackCache = { at: 0, urls: [] };
+const loopbackUrlCaches = new Map();
 
 const execProbe = promisify(execFile);
 
-async function discoverOpenCodeLoopbackUrls() {
+export async function discoverLoopbackUrlsForProcess({
+  cacheKey = "opencode",
+  winImageNames = ["opencode.exe"],
+  lsofPattern = /\bopencode\b/i,
+} = {}) {
   const now = Date.now();
-  if (now - openCodeLoopbackCache.at < 5000) {
-    return openCodeLoopbackCache.urls;
+  const cached = loopbackUrlCaches.get(cacheKey);
+  if (cached && now - cached.at < 5000) {
+    return cached.urls;
   }
   const urls = [];
   try {
     if (PLATFORM === "win32") {
       const pids = new Set();
-      // Windows tasklist imagename filtering is case-insensitive; a single call covers opencode.exe / OpenCode.exe.
-      try {
-        const { stdout: taskOut } = await execProbe(
-          "tasklist",
-          ["/fi", "imagename eq opencode.exe", "/fo", "csv", "/nh"],
-          { encoding: "utf8", timeout: 1500, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }
-        );
-        for (const line of String(taskOut || "").split(/\r?\n/)) {
-          const m = line.match(/^"[^"]+","(\d+)"/);
-          if (m) pids.add(m[1]);
-        }
-      } catch {}
+      for (const imageName of winImageNames) {
+        try {
+          const { stdout: taskOut } = await execProbe(
+            "tasklist",
+            ["/fi", `imagename eq ${imageName}`, "/fo", "csv", "/nh"],
+            { encoding: "utf8", timeout: 1500, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }
+          );
+          for (const line of String(taskOut || "").split(/\r?\n/)) {
+            const m = line.match(/^"[^"]+","(\d+)"/);
+            if (m) pids.add(m[1]);
+          }
+        } catch {}
+      }
       if (pids.size === 0) {
-        openCodeLoopbackCache = { at: now, urls: [] };
+        loopbackUrlCaches.set(cacheKey, { at: now, urls: [] });
         return [];
       }
       const { stdout: netOut } = await execProbe("netstat", ["-ano", "-p", "tcp"], {
@@ -83,7 +89,7 @@ async function discoverOpenCodeLoopbackUrls() {
         stdio: ["ignore", "pipe", "ignore"],
       });
       for (const line of String(lsofOut || "").split(/\r?\n/)) {
-        if (!/\bopencode\b/i.test(line)) continue;
+        if (!lsofPattern.test(line)) continue;
         const m = line.match(/(?:127\.0\.0\.1|localhost|\[::1\]|\*):(\d+)\s+\(LISTEN\)/i);
         if (m) {
           urls.push(`http://127.0.0.1:${m[1]}`);
@@ -91,12 +97,20 @@ async function discoverOpenCodeLoopbackUrls() {
       }
     }
   } catch {
-    openCodeLoopbackCache = { at: now, urls: [] };
+    loopbackUrlCaches.set(cacheKey, { at: now, urls: [] });
     return [];
   }
   const deduped = Array.from(new Set(urls));
-  openCodeLoopbackCache = { at: now, urls: deduped };
+  loopbackUrlCaches.set(cacheKey, { at: now, urls: deduped });
   return deduped;
+}
+
+async function discoverOpenCodeLoopbackUrls() {
+  return await discoverLoopbackUrlsForProcess({
+    cacheKey: "opencode",
+    winImageNames: ["opencode.exe"],
+    lsofPattern: /\bopencode\b/i,
+  });
 }
 
 export function parseOpenCodeLine(line, state) {

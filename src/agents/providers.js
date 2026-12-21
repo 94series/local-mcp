@@ -32,6 +32,7 @@ import {
   readDshBrowserSessionSecret,
 } from "./providers/dsh.js";
 import { createGeminiCliAdapter } from "./providers/gemini.js";
+import { createMiMoAdapter } from "./providers/mimo.js";
 import { createOpenCodeAdapter } from "./providers/opencode.js";
 import { createPiAdapter } from "./providers/pi.js";
 import { createWorkBuddyAdapter } from "./providers/workbuddy.js";
@@ -59,6 +60,7 @@ export {
   createClaudeAdapter,
   createDoubaoAdapter,
   createGeminiCliAdapter,
+  createMiMoAdapter,
   createOpenCodeAdapter,
   createPiAdapter,
   readDshBrowserSessionSecret,
@@ -80,6 +82,7 @@ export function createDefaultProviders(options = {}) {
     createGeminiCliAdapter(options),
     createDoubaoAdapter(options),
     createOpenCodeAdapter(options),
+    createMiMoAdapter(options),
     createPiAdapter(options),
     createDshAdapter(options),
     createWorkBuddyAdapter(options),

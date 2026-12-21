@@ -35,6 +35,8 @@ const BIN_NAME_TO_ENGINE = Object.freeze({
   copilot: "github-copilot-cli",
   agy: "antigravity",
   doubao: "doubao",
+  mimo: "mimo",
+  mimocode: "mimo",
 });
 
 const ENGINE_SELF_APP_PATTERN = Object.freeze({
@@ -64,6 +66,7 @@ const ENGINE_SELF_APP_PATTERN = Object.freeze({
   traecli: /^trae(?:\s+solo)?(?:\s+cn)?$/i,
   auggie: /^auggie$/i,
   doubao: /^doubao(?:\s+cli)?$/i,
+  mimo: /^(?:mimo(?:\s*code)?|mimocode)$/i,
 });
 
 const IGNORED_HOST_APP_NAMES = new Set([
@@ -968,6 +971,195 @@ export function buildOpenCodeLocationEnv(location, baseEnv = process.env, { exis
     }
   }
   return overrides;
+}
+
+function resolveExistingFile(candidates = [], fallback = "", existsSyncFn = existsSync) {
+  for (const cand of candidates) {
+    if (cand && existsSyncFn(cand)) return cand;
+  }
+  return fallback;
+}
+
+function collectExistingMiMoConfigs(dirs = [], env = process.env, home = os.homedir(), existsSyncFn = existsSync) {
+  const out = [];
+  const seen = new Set();
+  const push = (filePath) => {
+    if (!filePath || !existsSyncFn(filePath)) return;
+    const key = normalizePathKey(filePath);
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(filePath);
+  };
+  if (hasNonEmptyString(env?.MIMOCODE_CONFIG)) {
+    push(resolveUserPath(env.MIMOCODE_CONFIG, home));
+  }
+  for (const dir of dirs) {
+    if (!dir) continue;
+    for (const name of ["mimocode.json", "mimocode.jsonc", "config.json", "opencode.json", "opencode.jsonc"]) {
+      push(path.join(dir, name));
+    }
+  }
+  return out;
+}
+
+/**
+ * Discover all MiMo Code data/config locations (`MIMOCODE_*`, XDG, Windows `%LOCALAPPDATA%`, and `~/.mimocode`).
+ */
+export function discoverMiMoLocations({
+  platform = PLATFORM,
+  home: rawHome = "",
+  homeDir = "",
+  env = process.env,
+  existsSyncFn = existsSync,
+} = {}) {
+  const home = rawHome || homeDir || os.homedir();
+  const dirs = resolvePlatformEnvDirs({ platform, home, env });
+  const locations = [];
+  const byDataDirKey = new Map();
+
+  const addLocation = ({ id, kind, dataDir, configDirs = [], cacheDir = "", stateDir = "", explicitDbPath = "" }) => {
+    if (!dataDir) return;
+    const normDataDir = path.resolve(dataDir);
+    const key = normalizePathKey(normDataDir);
+    if (byDataDirKey.has(key)) return;
+    const dbCandidates = [
+      ...(explicitDbPath ? [path.resolve(explicitDbPath)] : []),
+      path.join(normDataDir, "mimocode.db"),
+      path.join(normDataDir, "mimo.db"),
+      path.join(normDataDir, "opencode.db"),
+    ];
+    const dbPath = resolveExistingFile(dbCandidates, dbCandidates[0], existsSyncFn);
+    const storageDir = path.join(normDataDir, "storage");
+    const authPath = path.join(normDataDir, "auth.json");
+    const configPaths = collectExistingMiMoConfigs(configDirs, env, home, existsSyncFn);
+    const modelsCachePath = cacheDir ? path.join(path.resolve(cacheDir), "models.json") : "";
+    const loc = {
+      id,
+      kind,
+      hostId: "",
+      hostLabel: "",
+      hostLoggedIn: false,
+      bundledBin: "",
+      dataHome: path.dirname(normDataDir),
+      opencodeDataDir: normDataDir,
+      mimoDataDir: normDataDir,
+      dbPath,
+      hasDb: Boolean(dbPath && existsSyncFn(dbPath)),
+      storageDir,
+      hasLegacyStorage: Boolean(existsSyncFn(path.join(storageDir, "session"))),
+      authPath,
+      hasAuthFile: Boolean(existsSyncFn(authPath)),
+      configHome: configDirs[0] ? path.dirname(path.resolve(configDirs[0])) : "",
+      opencodeConfigDir: configDirs[0] ? path.resolve(configDirs[0]) : "",
+      mimoConfigDir: configDirs[0] ? path.resolve(configDirs[0]) : "",
+      configPaths,
+      cacheHome: cacheDir ? path.dirname(path.resolve(cacheDir)) : "",
+      modelsCachePath,
+      hasModelsCache: Boolean(modelsCachePath && existsSyncFn(modelsCachePath)),
+      stateHome: stateDir ? path.dirname(path.resolve(stateDir)) : "",
+      hasDataDir: Boolean(existsSyncFn(normDataDir)),
+    };
+    byDataDirKey.set(key, loc);
+    locations.push(loc);
+  };
+
+  const defaultDataHome = path.join(home, ".local", "share");
+  const defaultConfigHome = path.join(home, ".config");
+  const defaultCacheHome = path.join(home, ".cache");
+  const defaultStateHome = path.join(home, ".local", "state");
+  const dotMiMoDir = path.join(home, ".mimocode");
+  const defaultConfigDirs = [path.join(defaultConfigHome, "mimocode"), dotMiMoDir];
+  if (platform === "win32" && dirs.localAppData) {
+    defaultConfigDirs.push(path.join(dirs.localAppData, "mimocode"));
+  }
+
+  if (hasNonEmptyString(env?.MIMOCODE_DB)) {
+    const dbFile = resolveUserPath(env.MIMOCODE_DB, home);
+    addLocation({
+      id: "env-db",
+      kind: "env",
+      dataDir: path.dirname(dbFile),
+      configDirs: defaultConfigDirs,
+      explicitDbPath: dbFile,
+    });
+  }
+
+  if (hasNonEmptyString(env?.MIMOCODE_HOME)) {
+    const mimoHome = resolveUserPath(env.MIMOCODE_HOME, home);
+    const dataSub = existsSyncFn(path.join(mimoHome, "mimocode.db")) ? mimoHome : path.join(mimoHome, "data");
+    addLocation({
+      id: "env-home",
+      kind: "env",
+      dataDir: dataSub,
+      configDirs: [path.join(mimoHome, "config"), mimoHome, ...defaultConfigDirs],
+      cacheDir: path.join(mimoHome, "cache"),
+      stateDir: path.join(mimoHome, "state"),
+    });
+  }
+
+  const envDataHome = dirs.useInheritedOsEnv && hasNonEmptyString(env?.XDG_DATA_HOME) ? resolveUserPath(env.XDG_DATA_HOME, home) : "";
+  const envConfigHome = dirs.useInheritedOsEnv && hasNonEmptyString(env?.XDG_CONFIG_HOME) ? resolveUserPath(env.XDG_CONFIG_HOME, home) : "";
+  const envCacheHome = dirs.useInheritedOsEnv && hasNonEmptyString(env?.XDG_CACHE_HOME) ? resolveUserPath(env.XDG_CACHE_HOME, home) : "";
+  const envStateHome = dirs.useInheritedOsEnv && hasNonEmptyString(env?.XDG_STATE_HOME) ? resolveUserPath(env.XDG_STATE_HOME, home) : "";
+
+  if (envDataHome) {
+    addLocation({
+      id: "env",
+      kind: "env",
+      dataDir: path.join(envDataHome, "mimocode"),
+      configDirs: [path.join(envConfigHome || defaultConfigHome, "mimocode"), ...defaultConfigDirs],
+      cacheDir: path.join(envCacheHome || defaultCacheHome, "mimocode"),
+      stateDir: path.join(envStateHome || defaultStateHome, "mimocode"),
+    });
+  }
+
+  addLocation({
+    id: "default",
+    kind: "default",
+    dataDir: path.join(defaultDataHome, "mimocode"),
+    configDirs: defaultConfigDirs,
+    cacheDir: path.join(defaultCacheHome, "mimocode"),
+    stateDir: path.join(defaultStateHome, "mimocode"),
+  });
+
+  if (platform === "win32" && dirs.localAppData) {
+    const winLocalDir = path.join(dirs.localAppData, "mimocode");
+    const winLoc = {
+      id: "win-localappdata",
+      kind: "default",
+      dataDir: winLocalDir,
+      configDirs: [winLocalDir, ...defaultConfigDirs],
+    };
+    const hasWinArtifacts =
+      existsSyncFn(path.join(winLocalDir, "mimocode.db")) ||
+      existsSyncFn(path.join(winLocalDir, "auth.json")) ||
+      existsSyncFn(path.join(winLocalDir, "mimocode.json")) ||
+      existsSyncFn(path.join(winLocalDir, "mimocode.jsonc")) ||
+      existsSyncFn(winLocalDir);
+    if (hasWinArtifacts) {
+      addLocation(winLoc);
+    }
+  }
+
+  if (
+    existsSyncFn(path.join(dotMiMoDir, "mimocode.db")) ||
+    existsSyncFn(path.join(dotMiMoDir, "auth.json")) ||
+    existsSyncFn(path.join(dotMiMoDir, "mimocode.json")) ||
+    existsSyncFn(path.join(dotMiMoDir, "mimocode.jsonc"))
+  ) {
+    addLocation({
+      id: "dot-mimocode",
+      kind: "default",
+      dataDir: dotMiMoDir,
+      configDirs: [dotMiMoDir, path.join(defaultConfigHome, "mimocode")],
+    });
+  }
+
+  return locations;
+}
+
+export function buildMiMoLocationEnv(location, baseEnv = process.env, { existsSyncFn = existsSync } = {}) {
+  return buildOpenCodeLocationEnv(location, baseEnv, { existsSyncFn });
 }
 
 export function summarizeHostEmbeddedRuntimes({

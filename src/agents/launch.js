@@ -136,6 +136,9 @@ const HEADLESS_ONLY_BASENAMES = new Set([
   "doubao",
   "doubao.exe",
   "doubao.cmd",
+  "mimo",
+  "mimo.exe",
+  "mimo.cmd",
 ]);
 
 /**

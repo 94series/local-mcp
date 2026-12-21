@@ -896,6 +896,7 @@ function detectCallerInfo(flags = {}) {
     ["claude", process.env.CLAUDE_SESSION_ID],
     ["antigravity", process.env.ANTIGRAVITY_CONVERSATION_ID || process.env.ANTIGRAVITY_SESSION_ID || process.env.ANTIGRAVITY_ROOT_CONVERSATION_ID],
     ["opencode", process.env.OPENCODE_SESSION_ID],
+    ["mimo", process.env.MIMOCODE_SESSION_ID || process.env.MIMO_SESSION_ID],
     ["zcode", process.env.ZCODE_SESSION_ID],
     ["dsh", process.env.DSH_SESSION_ID],
   ];
@@ -1959,6 +1960,7 @@ const COMMON_SKILL_REL_DIRS = [
   [".zcode", "skills"],
   [".workbuddy", "skills"],
   [".config", "opencode", "skills"],
+  [".config", "mimocode", "skills"],
   [".factory", "skills"],
   [".openclaw", "skills"],
   [".openclaw", "workspace", "skills"],

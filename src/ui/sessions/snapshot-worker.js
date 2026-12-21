@@ -18,6 +18,7 @@ import {
 import { scanFactorySessions } from "./factory.js";
 import { scanGeminiSessions } from "./gemini.js";
 import { scanHermesSessions } from "./hermes.js";
+import { scanMiMoSessions } from "./mimo.js";
 import { scanOpenClawSessions } from "./openclaw.js";
 import { scanOpenCodeSessions } from "./opencode.js";
 import { scanWorkBuddySessions } from "./workbuddy.js";
@@ -82,6 +83,7 @@ function runScan(req = {}) {
     ["claude", runEngineScannerWithBreaker("claude", disabledSet, () => scanClaudeSessions(homeDir, ""))],
     ["dsh", runEngineScannerWithBreaker("dsh", disabledSet, () => scanDshSessions(homeDir, ""))],
     ["opencode", runEngineScannerWithBreaker("opencode", disabledSet, () => scanOpenCodeSessions(homeDir, "", { env: effectiveEnv }))],
+    ["mimo", runEngineScannerWithBreaker("mimo", disabledSet, () => scanMiMoSessions(homeDir, "", { env: effectiveEnv }))],
     ["zcode", runEngineScannerWithBreaker("zcode", disabledSet, () => scanZCodeSessions(homeDir, ""))],
     ["workbuddy", runEngineScannerWithBreaker("workbuddy", disabledSet, () => scanWorkBuddySessions(homeDir))],
     ["gemini", runEngineScannerWithBreaker("gemini", disabledSet, () => scanGeminiSessions(homeDir))],

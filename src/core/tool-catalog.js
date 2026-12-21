@@ -90,6 +90,14 @@ export const TOOL_CATALOG = Object.freeze([
     meshTarget: true,
   },
   {
+    id: "mimo",
+    label: "MiMo",
+    engine: "mimo",
+    skillRel: [".config", "mimocode", "skills"],
+    parentRel: [".config", "mimocode"],
+    meshTarget: true,
+  },
+  {
     id: "factory",
     label: "Factory Droid",
     engine: "factory-droid",

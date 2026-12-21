@@ -15584,6 +15584,7 @@ function getEngineFilterItems() {
     "dsh",
     "zcode",
     "opencode",
+    "mimo",
     "workbuddy",
     "gemini",
     "doubao",
@@ -17420,6 +17421,11 @@ const ENGINE_DEFAULT_PERM_OPTIONS = {
     { id: "plan", labelKey: "permModePlan", label: "Plan" },
     { id: "auto", labelKey: "permModeBypass", label: "Full Auto" },
   ],
+  mimo: [
+    { id: "default", labelKey: "permModeDefault", label: "Default" },
+    { id: "plan", labelKey: "permModePlan", label: "Plan" },
+    { id: "auto", labelKey: "permModeBypass", label: "Full Auto" },
+  ],
   pi: [
     { id: "read-only", labelKey: "permModeReadOnly", label: "Read Only" },
     { id: "default", labelKey: "permModeDefault", label: "Default" },
@@ -18815,7 +18821,7 @@ function renderComposerAgPermSelectorMarkup(detail) {
   const title = `${UI_COPY.session.agPermTitle || "Local Permissions"}: ${label}`;
   const isFullAuto =
     ["turbo", "bypassPermissions", "never", "yolo", "danger-full-access", "auto_approve"].includes(pm.mode) ||
-    (pm.mode === "auto" && ["opencode", "pi"].includes(eng));
+    (pm.mode === "auto" && ["opencode", "mimo", "pi"].includes(eng));
   const permStateClass = isFullAuto ? "is-perm-full" : "is-perm-guarded";
   return `
     <button
@@ -25401,7 +25407,7 @@ function renderModalsMarkup() {
     const preview = state.externalContactPreview;
     const previewValid = Boolean(preview && preview.uri === state.externalContactDraft.trim());
     const enginesList = (state.engines || []).filter((e) => e && e.engine).map((e) => e.engine);
-    const engineOpts = Array.from(new Set(["codex", "claude", "antigravity", "dsh", "opencode", ...enginesList, profile.defaultEngine].filter(Boolean)));
+    const engineOpts = Array.from(new Set(["codex", "claude", "antigravity", "dsh", "opencode", "mimo", ...enginesList, profile.defaultEngine].filter(Boolean)));
     return `
       <div class="modal-backdrop" data-action="close-modals">
         <div class="modal-card" id="external-contact-modal" data-stop-prop="1" role="dialog" aria-modal="true">

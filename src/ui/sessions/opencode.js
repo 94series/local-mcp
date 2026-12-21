@@ -81,8 +81,8 @@ function normalizeIsoTime(rawTs) {
   }
 }
 
-function resolveLegacyStorageFromMeta(homeDir, sessionId, existingMeta, env) {
-  const metaStorage = existingMeta?._openCodeMeta?.storageRoot;
+function resolveLegacyStorageFromMeta(homeDir, sessionId, existingMeta, env, { discoverLocations, metaKey, defaultRelDir }) {
+  const metaStorage = existingMeta?.[metaKey]?.storageRoot;
   if (metaStorage && existsSync(metaStorage)) return metaStorage;
 
   const src = String(existingMeta?.sourcePath || "").trim();
@@ -95,21 +95,21 @@ function resolveLegacyStorageFromMeta(homeDir, sessionId, existingMeta, env) {
     if (sIdx > 0) return src.slice(0, sIdx);
   }
 
-  const locations = discoverOpenCodeLocations({ home: homeDir, env });
+  const locations = discoverLocations({ home: homeDir, env });
   for (const loc of locations) {
     if (!loc.storageDir) continue;
     if (existsSync(path.join(loc.storageDir, "message", sessionId))) {
       return loc.storageDir;
     }
   }
-  return locations[0]?.storageDir || path.join(homeDir, ".local", "share", "opencode", "storage");
+  return locations[0]?.storageDir || path.join(homeDir, ".local", "share", defaultRelDir, "storage");
 }
 
-function findLocationForDbPath(homeDir, dbPath, env) {
+function findLocationForDbPath(homeDir, dbPath, env, discoverLocations = discoverOpenCodeLocations) {
   if (!dbPath) return null;
   const target = path.resolve(dbPath);
   const normTarget = PLATFORM === "win32" ? target.toLowerCase() : target;
-  const locations = discoverOpenCodeLocations({ home: homeDir, env });
+  const locations = discoverLocations({ home: homeDir, env });
   return (
     locations.find((loc) => {
       if (!loc.dbPath) return false;
@@ -133,19 +133,25 @@ function readLegacySessionMeta(storageRoot, sessionId) {
   return null;
 }
 
-function loadLegacyJsonSessionDetail(storageRoot, sessionId, existingMeta = null, { collabCtx = null } = {}) {
+function loadLegacyJsonSessionDetail(
+  storageRoot,
+  sessionId,
+  existingMeta = null,
+  { collabCtx = null, engine = "opencode", label = "OpenCode" } = {}
+) {
   const msgDir = path.join(storageRoot, "message", sessionId);
   const legacySession = readLegacySessionMeta(storageRoot, sessionId);
   const cwd = existingMeta?.cwd || normalizeOpenCodeDirectory(legacySession?.directory);
   const title = summarizeTitle(
     existingMeta?.title || legacySession?.title || "",
-    `OpenCode ${sessionId.slice(0, 8)}`
+    `${label} ${sessionId.slice(0, 8)}`
   );
+  const parentPrefixRe = new RegExp(`^${engine}:`, "i");
   const parentId = String(
     legacySession?.parentID ||
       legacySession?.parentId ||
       legacySession?.parent_id ||
-      String(existingMeta?.parentSessionId || "").replace(/^opencode:/i, "")
+      String(existingMeta?.parentSessionId || "").replace(parentPrefixRe, "")
   ).trim();
   const mtimeMs = Number(legacySession?.time?.updated) || existingMeta?.mtimeMs || 0;
   let preview = "";
@@ -235,9 +241,9 @@ function loadLegacyJsonSessionDetail(storageRoot, sessionId, existingMeta = null
       : existingMeta?.usage;
   return {
     ...(existingMeta || {}),
-    id: `opencode:${sessionId}`,
+    id: `${engine}:${sessionId}`,
     sessionId,
-    engine: "opencode",
+    engine,
     title,
     cwd,
     ...(cwd ? { projectName: path.basename(cwd) } : {}),
@@ -249,7 +255,7 @@ function loadLegacyJsonSessionDetail(storageRoot, sessionId, existingMeta = null
     preview: preview || existingMeta?.preview || "",
     ...(usage ? { usage } : {}),
     ...(parentId
-      ? { isSubagent: true, parentSessionId: `opencode:${parentId}`, parentEngine: "opencode" }
+      ? { isSubagent: true, parentSessionId: `${engine}:${parentId}`, parentEngine: engine }
       : {}),
     ...(parseWarnings > 0 ? { parseWarnings } : {}),
     canReply: false,
@@ -259,7 +265,7 @@ function loadLegacyJsonSessionDetail(storageRoot, sessionId, existingMeta = null
       sessionStatus: "ready",
       cwd,
       collabCtx,
-      currentSessionId: `opencode:${sessionId}`,
+      currentSessionId: `${engine}:${sessionId}`,
     }),
   };
 }
@@ -306,7 +312,13 @@ function queryDbSessionRow(db, sessionId) {
   }
 }
 
-function loadSqliteSessionDetail(dbPath, location, sessionId, existingMeta = null, { collabCtx = null } = {}) {
+function loadSqliteSessionDetail(
+  dbPath,
+  location,
+  sessionId,
+  existingMeta = null,
+  { collabCtx = null, engine = "opencode", label = "OpenCode" } = {}
+) {
   if (!dbPath || !existsSync(dbPath)) return null;
   const sqlite = getSqliteSync();
   if (!sqlite?.DatabaseSync) return null;
@@ -363,7 +375,7 @@ function loadSqliteSessionDetail(dbPath, location, sessionId, existingMeta = nul
       normalizeOpenCodeDirectory(sessionRow?.directory, sessionRow?.project_worktree, sessionRow?.path);
     const title = summarizeTitle(
       existingMeta?.title || sessionRow?.title || "",
-      `OpenCode ${sessionId.slice(0, 8)}`
+      `${label} ${sessionId.slice(0, 8)}`
     );
     let mtimeMs =
       Number(sessionRow?.time_updated) ||
@@ -441,8 +453,9 @@ function loadSqliteSessionDetail(dbPath, location, sessionId, existingMeta = nul
 
     const hostId = existingMeta?.hostId || location?.hostId || "";
     const hostLabel = existingMeta?.hostLabel || location?.hostLabel || "";
+    const parentPrefixRe = new RegExp(`^${engine}:`, "i");
     const parentId = String(
-      sessionRow?.parent_id || String(existingMeta?.parentSessionId || "").replace(/^opencode:/i, "")
+      sessionRow?.parent_id || String(existingMeta?.parentSessionId || "").replace(parentPrefixRe, "")
     ).trim();
     const usage =
       model || contextTokens > 0
@@ -451,16 +464,16 @@ function loadSqliteSessionDetail(dbPath, location, sessionId, existingMeta = nul
 
     return {
       ...(existingMeta || {}),
-      id: `opencode:${sessionId}`,
+      id: `${engine}:${sessionId}`,
       sessionId,
-      engine: "opencode",
+      engine,
       title,
       cwd,
       ...(cwd ? { projectName: path.basename(cwd) } : {}),
       ...(hostId ? { hostId } : {}),
       ...(hostLabel ? { hostLabel } : {}),
       ...(parentId
-        ? { isSubagent: true, parentSessionId: `opencode:${parentId}`, parentEngine: "opencode" }
+        ? { isSubagent: true, parentSessionId: `${engine}:${parentId}`, parentEngine: engine }
         : {}),
       status: existingMeta?.status || "ready",
       updatedAt: mtimeMs ? new Date(mtimeMs).toISOString() : new Date().toISOString(),
@@ -478,7 +491,7 @@ function loadSqliteSessionDetail(dbPath, location, sessionId, existingMeta = nul
         sessionStatus: "ready",
         cwd,
         collabCtx,
-        currentSessionId: `opencode:${sessionId}`,
+        currentSessionId: `${engine}:${sessionId}`,
       }),
     };
   } catch (err) {
@@ -497,29 +510,6 @@ function msgRowTimestampFallback(mRow) {
   return Number(mRow?.time_updated) || Number(mRow?.time_created) || 0;
 }
 
-export function loadOpenCodeSessionDetail(homeDir, sessionId, existingMeta = null, { collabCtx = null, env = process.env } = {}) {
-  const sid = String(sessionId || "").trim();
-  const metaDbPath =
-    existingMeta?._openCodeMeta?.dbPath ||
-    (String(existingMeta?.sourcePath || "").toLowerCase().endsWith(".db") ? existingMeta.sourcePath : "");
-
-  if (metaDbPath && existsSync(metaDbPath)) {
-    const loc = findLocationForDbPath(homeDir, metaDbPath, env);
-    const loaded = loadSqliteSessionDetail(metaDbPath, loc, sid, existingMeta, { collabCtx });
-    if (loaded) return loaded;
-  }
-
-  const locations = discoverOpenCodeLocations({ home: homeDir, env });
-  for (const loc of locations) {
-    if (!loc.hasDb || !loc.dbPath) continue;
-    const loaded = loadSqliteSessionDetail(loc.dbPath, loc, sid, existingMeta, { collabCtx });
-    if (loaded) return loaded;
-  }
-
-  const storageRoot = resolveLegacyStorageFromMeta(homeDir, sid, existingMeta, env);
-  return loadLegacyJsonSessionDetail(storageRoot, sid, existingMeta, { collabCtx });
-}
-
 const OPENCODE_DB_SCAN_CACHE = new Map();
 
 function opencodeDbFileSig(dbPath, limit) {
@@ -536,7 +526,7 @@ function opencodeDbFileSig(dbPath, limit) {
   return `${mainSig}|${walSig}|${limit}`;
 }
 
-function scanDbSessionsForLocation(loc, limit = MAX_SESSIONS_PER_ENGINE) {
+function scanDbSessionsForLocation(loc, limit = MAX_SESSIONS_PER_ENGINE, { label = "OpenCode" } = {}) {
   if (!loc?.hasDb || !loc.dbPath || !existsSync(loc.dbPath)) return [];
   const sqlite = getSqliteSync();
   if (!sqlite?.DatabaseSync) return [];
@@ -610,7 +600,7 @@ function scanDbSessionsForLocation(loc, limit = MAX_SESSIONS_PER_ENGINE) {
           storageRoot: loc.storageDir,
           full: loc.dbPath,
           size: Number(row.msg_count || 0),
-          title: summarizeTitle(row.title || "", `OpenCode ${sid.slice(0, 8)}`),
+          title: summarizeTitle(row.title || "", `${label} ${sid.slice(0, 8)}`),
           cwd: normalizeOpenCodeDirectory(row.directory, row.project_worktree, row.path),
           mtimeMs,
           model,
@@ -633,7 +623,7 @@ function scanDbSessionsForLocation(loc, limit = MAX_SESSIONS_PER_ENGINE) {
   }
 }
 
-function scanLegacyJsonSessionsForLocation(loc) {
+function scanLegacyJsonSessionsForLocation(loc, { label = "OpenCode" } = {}) {
   const storageRoot = loc?.storageDir || "";
   const sessionRoot = storageRoot ? path.join(storageRoot, "session") : "";
   if (!sessionRoot || !existsSync(sessionRoot)) return [];
@@ -665,7 +655,7 @@ function scanLegacyJsonSessionsForLocation(loc) {
             storageRoot,
             full,
             size: fst.size,
-            title: summarizeTitle(data.title || "", `OpenCode ${sid.slice(0, 8)}`),
+            title: summarizeTitle(data.title || "", `${label} ${sid.slice(0, 8)}`),
             cwd: normalizeOpenCodeDirectory(data.directory),
             mtimeMs: Number(data.time?.updated) || fst.mtimeMs,
             model: parseOpenCodeModelName(data.model),
@@ -682,183 +672,249 @@ function scanLegacyJsonSessionsForLocation(loc) {
 const OPENCODE_LOCATIONS_CACHE = new Map();
 const OPENCODE_LOCATIONS_TTL_MS = 30_000;
 
-function discoverOpenCodeLocationsCached(homeDir, env) {
-  const key = `${homeDir}|${env?.XDG_DATA_HOME || ""}|${env?.XDG_CONFIG_HOME || ""}|${env?.OPENCODE_DATA_DIR || ""}`;
-  const now = Date.now();
-  const hit = OPENCODE_LOCATIONS_CACHE.get(key);
-  if (hit && now - hit.at < OPENCODE_LOCATIONS_TTL_MS) {
-    return hit.locations;
-  }
-  const locations = discoverOpenCodeLocations({ home: homeDir, env });
-  if (OPENCODE_LOCATIONS_CACHE.size > 12) OPENCODE_LOCATIONS_CACHE.clear();
-  OPENCODE_LOCATIONS_CACHE.set(key, { at: now, locations });
-  return locations;
-}
-
-export function scanOpenCodeSessions(homeDir, detailTargetId = "", { collabCtx = null, env = process.env } = {}) {
-  const locations = discoverOpenCodeLocationsCached(homeDir, env);
-  const bySid = new Map();
-
-  for (const loc of locations) {
-    const found = [
-      ...scanDbSessionsForLocation(loc, MAX_SESSIONS_PER_ENGINE),
-      ...scanLegacyJsonSessionsForLocation(loc),
-    ];
-    for (const item of found) {
-      const prev = bySid.get(item.sid);
-      if (
-        !prev ||
-        item.mtimeMs > prev.mtimeMs ||
-        (item.mtimeMs === prev.mtimeMs && !prev.location?.hostId && item.location?.hostId)
-      ) {
-        bySid.set(item.sid, item);
-      }
+/**
+ * Create parameterized OpenCode-compatible session scanner, detail loader, and context resolver.
+ */
+export function createOpenCodeSessionBackend({
+  engine = "opencode",
+  label = "OpenCode",
+  metaKey = "_openCodeMeta",
+  defaultRelDir = "opencode",
+  discoverLocations = discoverOpenCodeLocations,
+  buildLocationEnv = buildOpenCodeLocationEnv,
+  buildLocationCacheKey = (homeDir, env) =>
+    `${engine}|${homeDir}|${env?.XDG_DATA_HOME || ""}|${env?.XDG_CONFIG_HOME || ""}|${env?.OPENCODE_DATA_DIR || ""}`,
+} = {}) {
+  function discoverLocationsCached(homeDir, env) {
+    const key = buildLocationCacheKey(homeDir, env);
+    const now = Date.now();
+    const hit = OPENCODE_LOCATIONS_CACHE.get(key);
+    if (hit && now - hit.at < OPENCODE_LOCATIONS_TTL_MS) {
+      return hit.locations;
     }
+    const locations = discoverLocations({ home: homeDir, env });
+    if (OPENCODE_LOCATIONS_CACHE.size > 12) OPENCODE_LOCATIONS_CACHE.clear();
+    OPENCODE_LOCATIONS_CACHE.set(key, { at: now, locations });
+    return locations;
   }
 
-  return Array.from(bySid.values())
-    .sort((a, b) => b.mtimeMs - a.mtimeMs)
-    .slice(0, MAX_SESSIONS_PER_ENGINE)
-    .map((item) => {
-      const fullId = `opencode:${item.sid}`;
-      const loc = item.location || {};
-      const usage =
-        item.model || item.contextTokens > 0
-          ? { ...(item.model ? { model: item.model } : {}), ...(item.contextTokens > 0 ? { contextTokens: item.contextTokens } : {}) }
-          : undefined;
-      const base = buildSessionSummary({
-        engine: "opencode",
-        sessionId: item.sid,
-        title: item.title,
-        cwd: item.cwd,
-        status: "ready",
-        mtimeMs: item.mtimeMs,
-        sourcePath: item.full,
-        sourceMtimeMs: item.mtimeMs,
-        sourceSize: item.size,
-        ...(usage ? { usage } : {}),
-        preview: "",
-        canReply: false,
-        canStop: false,
-        extra: item.parentId
-          ? {
-              isSubagent: true,
-              parentSessionId: `opencode:${item.parentId}`,
-              parentEngine: "opencode",
-            }
-          : undefined,
-      });
-      if (loc.hostId) base.hostId = loc.hostId;
-      if (loc.hostLabel) base.hostLabel = loc.hostLabel;
-      base._openCodeMeta = {
-        kind: item.kind,
-        dbPath: item.dbPath || "",
-        storageRoot: item.storageRoot || "",
-        dataDir: loc.opencodeDataDir || "",
-        configDir: loc.opencodeConfigDir || "",
-        hostId: loc.hostId || "",
-        hostLabel: loc.hostLabel || "",
-        bundledBin: loc.bundledBin || "",
-      };
-      if (detailTargetId === fullId) {
-        return loadOpenCodeSessionDetail(homeDir, item.sid, base, { collabCtx, env });
-      }
-      return base;
+  function loadSessionDetail(homeDir, sessionId, existingMeta = null, { collabCtx = null, env = process.env } = {}) {
+    const sid = String(sessionId || "").trim();
+    const metaDbPath =
+      existingMeta?.[metaKey]?.dbPath ||
+      (String(existingMeta?.sourcePath || "").toLowerCase().endsWith(".db") ? existingMeta.sourcePath : "");
+
+    if (metaDbPath && existsSync(metaDbPath)) {
+      const loc = findLocationForDbPath(homeDir, metaDbPath, env, discoverLocations);
+      const loaded = loadSqliteSessionDetail(metaDbPath, loc, sid, existingMeta, { collabCtx, engine, label });
+      if (loaded) return loaded;
+    }
+
+    const locations = discoverLocations({ home: homeDir, env });
+    for (const loc of locations) {
+      if (!loc.hasDb || !loc.dbPath) continue;
+      const loaded = loadSqliteSessionDetail(loc.dbPath, loc, sid, existingMeta, { collabCtx, engine, label });
+      if (loaded) return loaded;
+    }
+
+    const storageRoot = resolveLegacyStorageFromMeta(homeDir, sid, existingMeta, env, {
+      discoverLocations,
+      metaKey,
+      defaultRelDir,
     });
-}
-
-export function scanOpenCodeSessionIds(homeDir, maxItems, { env = process.env } = {}) {
-  const limit = Math.max(1, Math.min(Number(maxItems) || 200, 500));
-  const locations = discoverOpenCodeLocations({ home: homeDir, env });
-  const bySid = new Map();
-
-  for (const loc of locations) {
-    const items = [
-      ...scanDbSessionsForLocation(loc, limit),
-      ...scanLegacyJsonSessionsForLocation(loc),
-    ];
-    for (const item of items) {
-      const prev = bySid.get(item.sid);
-      if (!prev || item.mtimeMs > prev.mtimeMs) {
-        bySid.set(item.sid, item);
-      }
-    }
+    return loadLegacyJsonSessionDetail(storageRoot, sid, existingMeta, { collabCtx, engine, label });
   }
 
-  return Array.from(bySid.values())
-    .filter((item) => !item.parentId)
-    .sort((a, b) => b.mtimeMs - a.mtimeMs)
-    .slice(0, limit)
-    .map((item) => ({
-      engine: "opencode",
-      sessionId: item.sid,
-      updatedAt: new Date(item.mtimeMs).toISOString(),
-    }));
+  function scanSessions(homeDir, detailTargetId = "", { collabCtx = null, env = process.env } = {}) {
+    const locations = discoverLocationsCached(homeDir, env);
+    const bySid = new Map();
+
+    for (const loc of locations) {
+      const found = [
+        ...scanDbSessionsForLocation(loc, MAX_SESSIONS_PER_ENGINE, { label }),
+        ...scanLegacyJsonSessionsForLocation(loc, { label }),
+      ];
+      for (const item of found) {
+        const prev = bySid.get(item.sid);
+        if (
+          !prev ||
+          item.mtimeMs > prev.mtimeMs ||
+          (item.mtimeMs === prev.mtimeMs && !prev.location?.hostId && item.location?.hostId)
+        ) {
+          bySid.set(item.sid, item);
+        }
+      }
+    }
+
+    return Array.from(bySid.values())
+      .sort((a, b) => b.mtimeMs - a.mtimeMs)
+      .slice(0, MAX_SESSIONS_PER_ENGINE)
+      .map((item) => {
+        const fullId = `${engine}:${item.sid}`;
+        const loc = item.location || {};
+        const usage =
+          item.model || item.contextTokens > 0
+            ? { ...(item.model ? { model: item.model } : {}), ...(item.contextTokens > 0 ? { contextTokens: item.contextTokens } : {}) }
+            : undefined;
+        const base = buildSessionSummary({
+          engine,
+          sessionId: item.sid,
+          title: item.title,
+          cwd: item.cwd,
+          status: "ready",
+          mtimeMs: item.mtimeMs,
+          sourcePath: item.full,
+          sourceMtimeMs: item.mtimeMs,
+          sourceSize: item.size,
+          ...(usage ? { usage } : {}),
+          preview: "",
+          canReply: false,
+          canStop: false,
+          extra: item.parentId
+            ? {
+                isSubagent: true,
+                parentSessionId: `${engine}:${item.parentId}`,
+                parentEngine: engine,
+              }
+            : undefined,
+        });
+        if (loc.hostId) base.hostId = loc.hostId;
+        if (loc.hostLabel) base.hostLabel = loc.hostLabel;
+        base[metaKey] = {
+          kind: item.kind,
+          dbPath: item.dbPath || "",
+          storageRoot: item.storageRoot || "",
+          dataDir: loc.opencodeDataDir || "",
+          configDir: loc.opencodeConfigDir || "",
+          hostId: loc.hostId || "",
+          hostLabel: loc.hostLabel || "",
+          bundledBin: loc.bundledBin || "",
+        };
+        if (detailTargetId === fullId) {
+          return loadSessionDetail(homeDir, item.sid, base, { collabCtx, env });
+        }
+        return base;
+      });
+  }
+
+  function scanSessionIds(homeDir, maxItems, { env = process.env } = {}) {
+    const limit = Math.max(1, Math.min(Number(maxItems) || 200, 500));
+    const locations = discoverLocations({ home: homeDir, env });
+    const bySid = new Map();
+
+    for (const loc of locations) {
+      const items = [
+        ...scanDbSessionsForLocation(loc, limit, { label }),
+        ...scanLegacyJsonSessionsForLocation(loc, { label }),
+      ];
+      for (const item of items) {
+        const prev = bySid.get(item.sid);
+        if (!prev || item.mtimeMs > prev.mtimeMs) {
+          bySid.set(item.sid, item);
+        }
+      }
+    }
+
+    return Array.from(bySid.values())
+      .filter((item) => !item.parentId)
+      .sort((a, b) => b.mtimeMs - a.mtimeMs)
+      .slice(0, limit)
+      .map((item) => ({
+        engine,
+        sessionId: item.sid,
+        updatedAt: new Date(item.mtimeMs).toISOString(),
+      }));
+  }
+
+  function findSessionContext(homeDir, sessionId, { env = process.env, platform = PLATFORM } = {}) {
+    const sid = String(sessionId || "").trim();
+    if (!homeDir || !sid) return null;
+
+    const locations = discoverLocations({ platform, home: homeDir, env });
+    const sqlite = getSqliteSync();
+
+    for (const loc of locations) {
+      if (loc.hasDb && loc.dbPath && existsSync(loc.dbPath) && sqlite?.DatabaseSync) {
+        let db = null;
+        try {
+          db = new sqlite.DatabaseSync(loc.dbPath, { readOnly: true });
+          const row = queryDbSessionRow(db, sid);
+          if (row) {
+            return {
+              found: true,
+              sessionId: sid,
+              cwd: normalizeOpenCodeDirectory(row.directory, row.project_worktree, row.path),
+              kind: "sqlite",
+              dbPath: loc.dbPath,
+              storageDir: loc.storageDir,
+              dataDir: loc.opencodeDataDir,
+              configDir: loc.opencodeConfigDir,
+              hostId: loc.hostId || "",
+              hostLabel: loc.hostLabel || "",
+              bin: loc.bundledBin || "",
+              env: buildLocationEnv(loc, env),
+              location: loc,
+            };
+          }
+        } catch {
+        } finally {
+          if (db) {
+            try {
+              db.close();
+            } catch {}
+          }
+        }
+      }
+
+      const legacyItems = scanLegacyJsonSessionsForLocation(loc, { label });
+      const hit = legacyItems.find((x) => x.sid === sid);
+      if (hit) {
+        return {
+          found: true,
+          sessionId: sid,
+          cwd: hit.cwd || "",
+          kind: "json",
+          dbPath: "",
+          storageDir: loc.storageDir,
+          dataDir: loc.opencodeDataDir,
+          configDir: loc.opencodeConfigDir,
+          hostId: loc.hostId || "",
+          hostLabel: loc.hostLabel || "",
+          bin: loc.bundledBin || "",
+          env: buildLocationEnv(loc, env),
+          location: loc,
+        };
+      }
+    }
+
+    return null;
+  }
+
+  return {
+    loadSessionDetail,
+    scanSessions,
+    scanSessionIds,
+    findSessionContext,
+  };
+}
+
+const defaultOpenCodeBackend = createOpenCodeSessionBackend();
+
+export function loadOpenCodeSessionDetail(homeDir, sessionId, existingMeta = null, opts = {}) {
+  return defaultOpenCodeBackend.loadSessionDetail(homeDir, sessionId, existingMeta, opts);
+}
+
+export function scanOpenCodeSessions(homeDir, detailTargetId = "", opts = {}) {
+  return defaultOpenCodeBackend.scanSessions(homeDir, detailTargetId, opts);
+}
+
+export function scanOpenCodeSessionIds(homeDir, maxItems, opts = {}) {
+  return defaultOpenCodeBackend.scanSessionIds(homeDir, maxItems, opts);
 }
 
 /**
  * Resolve provenance (cwd, binary, XDG env overrides, host metadata) for a specific OpenCode session ID.
  */
-export function findOpenCodeSessionContext(homeDir, sessionId, { env = process.env, platform = PLATFORM } = {}) {
-  const sid = String(sessionId || "").trim();
-  if (!homeDir || !sid) return null;
-
-  const locations = discoverOpenCodeLocations({ platform, home: homeDir, env });
-  const sqlite = getSqliteSync();
-
-  for (const loc of locations) {
-    if (loc.hasDb && loc.dbPath && existsSync(loc.dbPath) && sqlite?.DatabaseSync) {
-      let db = null;
-      try {
-        db = new sqlite.DatabaseSync(loc.dbPath, { readOnly: true });
-        const row = queryDbSessionRow(db, sid);
-        if (row) {
-          return {
-            found: true,
-            sessionId: sid,
-            cwd: normalizeOpenCodeDirectory(row.directory, row.project_worktree, row.path),
-            kind: "sqlite",
-            dbPath: loc.dbPath,
-            storageDir: loc.storageDir,
-            dataDir: loc.opencodeDataDir,
-            configDir: loc.opencodeConfigDir,
-            hostId: loc.hostId || "",
-            hostLabel: loc.hostLabel || "",
-            bin: loc.bundledBin || "",
-            env: buildOpenCodeLocationEnv(loc, env),
-            location: loc,
-          };
-        }
-      } catch {
-      } finally {
-        if (db) {
-          try {
-            db.close();
-          } catch {}
-        }
-      }
-    }
-
-    const legacyItems = scanLegacyJsonSessionsForLocation(loc);
-    const hit = legacyItems.find((x) => x.sid === sid);
-    if (hit) {
-      return {
-        found: true,
-        sessionId: sid,
-        cwd: hit.cwd || "",
-        kind: "json",
-        dbPath: "",
-        storageDir: loc.storageDir,
-        dataDir: loc.opencodeDataDir,
-        configDir: loc.opencodeConfigDir,
-        hostId: loc.hostId || "",
-        hostLabel: loc.hostLabel || "",
-        bin: loc.bundledBin || "",
-        env: buildOpenCodeLocationEnv(loc, env),
-        location: loc,
-      };
-    }
-  }
-
-  return null;
+export function findOpenCodeSessionContext(homeDir, sessionId, opts = {}) {
+  return defaultOpenCodeBackend.findSessionContext(homeDir, sessionId, opts);
 }

@@ -65,6 +65,7 @@ import {
   scanFactorySessions,
   scanGeminiSessions,
   scanHermesSessions,
+  scanMiMoSessions,
   scanMoonClawSessions,
   scanOpenClawSessions,
   scanOpenCodeSessions,
@@ -80,6 +81,10 @@ import { createQuotaService, DEFAULT_AGENT_LIST_QUOTA_WAIT_MS } from "../ui/engi
 const ENGINE_ALIASES = new Map([
   ...getAcpAgentAliasMap().entries(),
   ["dsh", "dsh"],
+  ["mimo", "mimo"],
+  ["mimocode", "mimo"],
+  ["mimo-code", "mimo"],
+  ["mimo-cli", "mimo"],
   ["windsurf", "windsurf"],
   ["zcode", "zcode"],
   ["pi", "pi"],
@@ -156,7 +161,7 @@ function isCanonicalCandidateSessionId(engine, sessionId) {
     }
     return !isHexOrUuidPrefix(sid);
   }
-  if (normEngine === "opencode" || normEngine === "zcode") {
+  if (normEngine === "opencode" || normEngine === "mimo" || normEngine === "zcode") {
     return !isHexOrUuidPrefix(sid) && !/^ses_[0-9a-z]{4}$/i.test(sid) && !/^ses_[0-9a-f]{4,12}$/i.test(sid);
   }
   if (normEngine === "doubao") {
@@ -186,7 +191,7 @@ function isShortOrInvalidSessionId(engine, rawId) {
     }
     return isHexOrUuidPrefix(clean);
   }
-  if (normEngine === "opencode" || normEngine === "zcode") {
+  if (normEngine === "opencode" || normEngine === "mimo" || normEngine === "zcode") {
     return isHexOrUuidPrefix(clean) || /^ses_[0-9a-z]{4}$/i.test(clean) || /^ses_[0-9a-f]{4,12}$/i.test(clean);
   }
   if (normEngine === "doubao") {
@@ -1269,7 +1274,8 @@ export class AgentHub {
       (engine === "codex" && probe?.transport === "codex_app_server") ||
       (engine === "pi" && probe?.transport === "pi_rpc") ||
       (engine === "claude" && probe?.transport === "claude_stream_json") ||
-      (engine === "opencode" && probe?.transport === "opencode_http" && probe?.sseSupported);
+      (engine === "opencode" && probe?.transport === "opencode_http" && probe?.sseSupported) ||
+      (engine === "mimo" && probe?.transport === "mimo_http" && probe?.sseSupported);
     if (isPersistentRpcTransport && probe?.queueSupported) {
       if (mode === "queue" && engine !== "pi") {
         // Explicit queue mode must wait until active turn finishes instead of mid-turn steering.
@@ -2091,6 +2097,7 @@ export class AgentHub {
         ["claude", scanClaudeSessions],
         ["dsh", scanDshSessions],
         ["opencode", scanOpenCodeSessions],
+        ["mimo", scanMiMoSessions],
         ["pi", scanPiSessions],
         ["zcode", scanZCodeSessions],
         ["workbuddy", scanWorkBuddySessions],

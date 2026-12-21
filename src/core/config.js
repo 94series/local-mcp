@@ -317,6 +317,39 @@ export function stripWindowsVerbatimPrefix(inputPath) {
   return raw;
 }
 
+export function normalizeWslPathForHost(
+  inputPath,
+  { platform = process.platform, existsSyncFn = existsSync, allowedRoots = [] } = {}
+) {
+  const cleaned = stripWindowsVerbatimPrefix(inputPath);
+  if (!cleaned || typeof cleaned !== "string" || platform !== "win32") return cleaned;
+  const trimmed = cleaned.trim();
+  const mntMatch = trimmed.match(/^\/mnt\/([a-z])(?:\/(.*))?$/i);
+  if (mntMatch) {
+    let literalExists = false;
+    try {
+      literalExists = Boolean(existsSyncFn(path.win32.resolve(trimmed)));
+    } catch {}
+    if (!literalExists) {
+      const drive = mntMatch[1].toUpperCase();
+      const rest = (mntMatch[2] || "").replace(/\//g, "\\");
+      return rest ? `${drive}:\\${rest}` : `${drive}:\\`;
+    }
+  }
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//") && Array.isArray(allowedRoots) && allowedRoots.length > 0) {
+    for (const root of allowedRoots) {
+      const rootStr = stripWindowsVerbatimPrefix(String(root || "").trim());
+      const uncMatch = rootStr.match(/^(\\\\(?:wsl\.localhost|wsl\$)\\[^\\/]+)/i);
+      if (!uncMatch) continue;
+      const mapped = `${uncMatch[1]}${trimmed.replace(/\//g, "\\")}`;
+      if (isPathInside(rootStr, mapped)) {
+        return mapped;
+      }
+    }
+  }
+  return cleaned;
+}
+
 export function expandHome(inputPath) {
   if (!inputPath) return inputPath;
   const cleaned = stripWindowsVerbatimPrefix(inputPath);
@@ -324,7 +357,7 @@ export function expandHome(inputPath) {
   if (cleaned.startsWith("~/") || cleaned.startsWith("~\\")) {
     return path.join(os.homedir(), cleaned.slice(2));
   }
-  return cleaned;
+  return normalizeWslPathForHost(cleaned);
 }
 
 export function readPackageVersion() {
@@ -736,7 +769,12 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env, co
   }
 
   async function resolveAllowedPath(inputPath, { mustExist = true, accessMode = "write" } = {}) {
-    const candidate = path.resolve(cwd, expandHome(inputPath || "."));
+    const normalizedInput = normalizeWslPathForHost(expandHome(inputPath || "."), {
+      platform,
+      existsSyncFn: existsSync,
+      allowedRoots: state.allowedRoots,
+    });
+    const candidate = path.resolve(cwd, normalizedInput);
     assertPublicPath(candidate);
     if (mustExist) {
       const real = stripWindowsVerbatimPrefix(await realpath(candidate));
