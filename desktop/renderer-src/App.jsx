@@ -7452,6 +7452,29 @@ export default function App() {
                           onCheckedChange={(checked) => updateSetting({ allowLanAccess: checked })}
                         />
                       </div>
+                      <div className="flex h-12 items-center justify-between gap-3">
+                        <span className="text-[14px] text-foreground">{dCopy.settings.tunnelProxyModeLabel}</span>
+                        <div className="inline-grid h-8 w-[262px] shrink-0 grid-cols-3 items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
+                          {[
+                            { id: "auto", label: dCopy.settings.tunnelProxyAuto },
+                            { id: "proxy", label: dCopy.settings.tunnelProxyInclude },
+                            { id: "direct", label: dCopy.settings.tunnelProxyExclude },
+                          ].map((opt) => (
+                            <Button
+                              key={opt.id}
+                              type="button"
+                              variant={(state.settings.tunnelProxyMode || "auto") === opt.id ? "default" : "ghost"}
+                              size="xs"
+                              className="h-full w-full justify-center"
+                              onClick={() => {
+                                void updateSetting({ tunnelProxyMode: opt.id });
+                              }}
+                            >
+                              {opt.label}
+                            </Button>
+                          ))}
+                        </div>
+                      </div>
                       <div className="flex h-12 items-center justify-between">
                         <span className="text-[14px] text-foreground">{dCopy.settings.publicShareLabel}</span>
                         <Switch

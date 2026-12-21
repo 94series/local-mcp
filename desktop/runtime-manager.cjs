@@ -66,6 +66,11 @@ const {
   unregisterActiveInstancePort,
 } = require("../src/core/instance-coordination.cjs");
 const {
+  detectActiveTunAdapter,
+  hasActiveTunInterface,
+  diagnoseTunProxyEnvironment,
+} = require("../src/core/tun-diagnostics.cjs");
+const {
   TUNNEL_SUBDOMAIN_MAX_LENGTH,
   MAX_TUNNEL_SUBDOMAIN_PREFIX_LENGTH,
   sanitizeDnsLabel,
@@ -235,8 +240,13 @@ function normalizePreferredLocalPort(value) {
   return num;
 }
 
-const EXPLICIT_TUN_ADAPTER_RE = /(?:^|[^a-z0-9])(mihomo|clash|meta|sing-?box|wintun)(?:$|[^a-z0-9])/i;
-const GENERIC_TUN_ADAPTER_RE = /(?:^|[^a-z0-9])(utun\d*|tun\d*)(?:$|[^a-z0-9])/i;
+function normalizeTunnelProxyMode(value) {
+  const mode = String(value || "").trim().toLowerCase();
+  if (mode === "proxy" || mode === "include") return "proxy";
+  if (mode === "direct" || mode === "exclude") return "direct";
+  return "auto";
+}
+
 const TUNNEL_TRANSPORT_ERROR_CODES = new Set([
   "ECONNRESET",
   "ETIMEDOUT",
@@ -251,25 +261,6 @@ const TUNNEL_TRANSPORT_ERROR_CODES = new Set([
   "EAI_AGAIN",
   "ENOTFOUND",
 ]);
-
-function hasActiveTunInterface(interfaces = os.networkInterfaces()) {
-  for (const [name, entries] of Object.entries(interfaces || {})) {
-    if (!Array.isArray(entries) || entries.length === 0) continue;
-    const nonInternal = entries.filter((item) => item && !item.internal && String(item.address || "").trim());
-    if (nonInternal.length === 0) continue;
-    if (EXPLICIT_TUN_ADAPTER_RE.test(name)) {
-      return true;
-    }
-    if (GENERIC_TUN_ADAPTER_RE.test(name)) {
-      const hasFakeIp = nonInternal.some((item) => {
-        const addr = String(item.address || "").trim();
-        return addr.startsWith("198.18.") || addr.startsWith("198.19.");
-      });
-      if (hasFakeIp) return true;
-    }
-  }
-  return false;
-}
 
 const NON_LAN_INTERFACE_RE =
   /vethernet|wsl|hyper-v|default switch|docker|podman|br-|virbr|veth|vmnet|vmware|virtualbox|vbox|wintun|clash|mihomo|sing-box|nekobox|flclash|tun\d*|tap\d*|utun|tailscale|zerotier|loopback|isatap|teredo|npcap/i;
@@ -4469,6 +4460,7 @@ class RuntimeManager extends EventEmitter {
       silentStartup: false,
       lightweightModeOnClose: true,
       allowLanAccess: true,
+      tunnelProxyMode: "auto",
       rotateKeyEachSession: false,
       allowPublicShare: seed.ALLOW_PUBLIC_SHARE !== undefined ? seed.ALLOW_PUBLIC_SHARE === "1" : true,
       antigravityOfficialAcpOnly: seed.LOCALMCP_AGY_OFFICIAL_ACP_ONLY === "1",
@@ -4565,6 +4557,7 @@ class RuntimeManager extends EventEmitter {
           defaultShell: normalizeDefaultShell(saved.defaultShell),
           liteUiMode: normalizeLiteUiMode(saved.liteUiMode),
           urlMaskMode: normalizeUrlMaskMode(saved.urlMaskMode),
+          tunnelProxyMode: normalizeTunnelProxyMode(saved.tunnelProxyMode),
           windowMaximized: Boolean(saved.windowMaximized),
           windowBounds: normalizeWindowBounds(saved.windowBounds),
           preferredLocalPort: normalizePreferredLocalPort(saved.preferredLocalPort),
@@ -4838,6 +4831,9 @@ class RuntimeManager extends EventEmitter {
     if (has("defaultShell")) {
       next.defaultShell = normalizeDefaultShell(diskObj.defaultShell);
     }
+    if (has("tunnelProxyMode")) {
+      next.tunnelProxyMode = normalizeTunnelProxyMode(diskObj.tunnelProxyMode);
+    }
     for (const boolKey of [
       "tailscaleEnabled",
       "autoConnect",
@@ -5048,6 +5044,9 @@ class RuntimeManager extends EventEmitter {
     }
     if (rest.urlMaskMode !== undefined) {
       rest.urlMaskMode = normalizeUrlMaskMode(rest.urlMaskMode);
+    }
+    if (rest.tunnelProxyMode !== undefined) {
+      rest.tunnelProxyMode = normalizeTunnelProxyMode(rest.tunnelProxyMode);
     }
     if (rest.windowMaximized !== undefined) {
       rest.windowMaximized = Boolean(rest.windowMaximized);
@@ -5866,6 +5865,7 @@ class RuntimeManager extends EventEmitter {
         silentStartup: Boolean(this.settings.silentStartup),
         lightweightModeOnClose: this.settings.lightweightModeOnClose !== false,
         allowLanAccess: this.settings.allowLanAccess !== false,
+        tunnelProxyMode: normalizeTunnelProxyMode(this.settings.tunnelProxyMode),
         rotateKeyEachSession: Boolean(this.settings.rotateKeyEachSession),
         allowPublicShare: this.settings.allowPublicShare !== false,
         antigravityOfficialAcpOnly: Boolean(this.settings.antigravityOfficialAcpOnly),
@@ -7755,6 +7755,7 @@ class RuntimeManager extends EventEmitter {
       } catch (err) {
         err.cfTunnelRegistered = Boolean(err.cfTunnelRegistered || spawnedChild?._tunnelRegistered);
         err.cfQuicFailure = Boolean(err.cfQuicFailure || spawnedChild?._cfQuicFailure);
+        err.cfFakeIpDetected = Boolean(err.cfFakeIpDetected || spawnedChild?._cfFakeIpDetected);
         err.cfProxyMode = effectiveProxyMode;
         if (spawnedChild?._cfEnteredTunnelRun && !err.cfControlPlaneError) {
           err.cfEnteredTunnelRun = true;
@@ -7768,14 +7769,23 @@ class RuntimeManager extends EventEmitter {
       return await attemptWithProtocol(CLOUDFLARE_TUNNEL_PROTOCOL);
     }
 
-    const systemProxy = await this.detectActiveSystemProxy({ targetUrl: "https://api.cloudflare.com" });
+    const proxyModeSetting = normalizeTunnelProxyMode(this.settings.tunnelProxyMode);
+    const systemProxy =
+      proxyModeSetting === "direct"
+        ? null
+        : await this.detectActiveSystemProxy({ targetUrl: "https://api.cloudflare.com" });
     const preferredProtocol = this.getPreferredCloudflareProtocol();
     const initialProtocol = preferredProtocol === "http2" ? "http2" : CLOUDFLARE_TUNNEL_PROTOCOL;
     if (initialProtocol === "http2") {
       this.writeAppLog("info", `Cloudflare ${candidate} using remembered http2 protocol preference`);
     }
 
-    const rememberedProxyMode = this.getPreferredCloudflareProxyMode(systemProxy);
+    const rememberedProxyMode =
+      proxyModeSetting === "direct"
+        ? "direct"
+        : proxyModeSetting === "proxy" && systemProxy
+        ? "edge_relay"
+        : this.getPreferredCloudflareProxyMode(systemProxy);
     if (rememberedProxyMode !== "direct" && systemProxy) {
       this.writeAppLog(
         "info",
@@ -7835,6 +7845,7 @@ class RuntimeManager extends EventEmitter {
               isCloudflaredFakeIpLog(msg)) &&
             (Boolean(err?.cfTimeout) || /注册超时|暂未就绪|timeout/i.test(msg));
           if (tunFakeIpTimeout) {
+            this.maybeWarnMissingTunBypassRule({ fakeIpDetected: true, trigger: "http2_timeout" });
             this.writeAppLog(
               "warn",
               `Cloudflare ${candidate} timed out on remembered http2 protocol under TUN/Fake-IP (${msg}); keeping http2 preference`
@@ -10194,6 +10205,26 @@ class RuntimeManager extends EventEmitter {
     });
   }
 
+  maybeWarnMissingTunBypassRule(options = {}) {
+    if (!options.trigger) {
+      return diagnoseTunProxyEnvironment(options);
+    }
+    let diag;
+    try {
+      diag = diagnoseTunProxyEnvironment(options);
+    } catch {
+      return null;
+    }
+    if (diag.needsBypassRule && !this._tunBypassWarned) {
+      this._tunBypassWarned = true;
+      const rulesHint = diag.recommendedRules.join("; ");
+      const msg = `[TUN] 隧道异常（${options.trigger}），检测到虚拟网卡 ${diag.adapterName || "TUN"} 与 Clash/Mihomo 配置未放行 Cloudflare 隧道直连，建议添加: ${rulesHint}`;
+      this.writeAppLog("warn", msg);
+      this.writeTunnelDiagnosticLine("warn", msg);
+    }
+    return diag;
+  }
+
   recordTunnelProxyCancelEvent(child, _line, now = Date.now()) {
     if (this.disposed || this.phase !== "connected" || !child || child !== this.tunnelChild) {
       return { triggered: false, reason: "inactive" };
@@ -10412,6 +10443,9 @@ class RuntimeManager extends EventEmitter {
           "error",
           `[Watchdog] Tunnel confirmed dead after ${nextStrike}/${maxStrikes} consecutive checks (${policy.provider}, trigger=${trigger}, reason=${reason}); terminating stale child and reconnecting`
         );
+        if (policy.provider === "cloudflare_auth" || policy.provider === "cloudflare_quick") {
+          this.maybeWarnMissingTunBypassRule({ trigger: reason });
+        }
         const isBurstReconnect = Boolean(
           probe.burstTriggered || trigger === "proxy_cancel_burst" || /cancel_burst/i.test(reason)
         );
@@ -12837,6 +12871,9 @@ module.exports = {
   hasConfiguredFixedDomain,
   normalizePreferredLocalPort,
   hasActiveTunInterface,
+  detectActiveTunAdapter,
+  diagnoseTunProxyEnvironment,
+  normalizeTunnelProxyMode,
   pickPreferredLanIpv4,
   buildCleanTunnelEnv,
   isTunnelTransportError,
