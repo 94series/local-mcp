@@ -1801,8 +1801,17 @@ async function showBootRecoveryWindow({ stage = "bootError", error = null } = {}
       });
 
       const copy = buildZeroDepRecoveryCopy(locale);
+      let recoveryIcon;
+      try {
+        const icoPath = path.join(__dirname, "..", "src", "ui", "public", "favicon.ico");
+        if (nativeImage?.createFromPath && fs.existsSync(icoPath)) {
+          const loaded = nativeImage.createFromPath(icoPath);
+          if (loaded && !loaded.isEmpty()) recoveryIcon = loaded;
+        }
+      } catch {}
       recoveryWin = new BrowserWindow({
         title: copy.windowTitle,
+        ...(recoveryIcon ? { icon: recoveryIcon } : {}),
         width: 780,
         height: 620,
         minWidth: 640,
@@ -2444,7 +2453,7 @@ class McpDesktopApplication {
       );
     }
 
-    this.appIcon = nativeImage.createFromBuffer(createAppIconPng(64, null));
+    this.appIcon = nativeImage.createFromBuffer(createAppIconPng(256, null));
     const makeTrayIcon = (level) => {
       if (process.platform === "darwin") {
         return nativeImage.createFromBuffer(createAppIconPng(36, level), {
