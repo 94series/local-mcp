@@ -1118,7 +1118,7 @@ export function createAntigravityAdapter({
         }
       }
       let metadataText = "";
-      if (!isOfficialAcpOnly()) {
+      if (!isOfficialAcpOnly() && isUuid(task.sessionId)) {
         try {
           const { stdout } = await runAgentApi(["get-conversation-metadata", task.sessionId], 10_000);
           metadataText = stdout.trim();
