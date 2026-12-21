@@ -575,25 +575,25 @@ function buildWindowsPowerShellRules(locale, shellVersion) {
   const ver = shellVersion || "PowerShell";
   if (docLocale === "en") {
     return [
-      `Active shell is ${ver}; run_shell auto-runs UTF-8 .ps1, no cmd /c or nested powershell -Command.`,
-      "Use single-quoted @'...'@ piped to node - / python - or temp files for multiline/quoted code.",
-      "Avoid <<'EOF' heredoc; add .exe for ls/cat/rm/grep conflicts or use shell: \"gitbash\".",
-      "Read powershell-windows Skill on demand for complex scripts or troubleshooting.",
+      `Active shell is ${ver}; prefer run_command (argv, no shell) for single commands and use run_shell only for pipes/conditionals/multi-step scripts.`,
+      "run_shell runs UTF-8 .ps1 via -File with Set-StrictMode -Version Latest, $ErrorActionPreference='Stop', and $PSNativeCommandArgumentPassing='Windows' (strict:false to opt out); pass paths/values via env ($env:NAME), never interpolate, and avoid Invoke-Expression or cmd /c nesting.",
+      "Use arg arrays (& $exe @argList), splatting + -LiteralPath, and avoid <<'EOF' heredoc; add .exe for ls/cat/rm/grep conflicts or use shell: \"gitbash\".",
+      "For deletes, prefer transfer_file(action=\"delete\") or run_command argv literal paths; never delete via shell wildcards/variable interpolation; before recursive delete, resolve absolute root/target, reject empty/root paths, and verify prefix with trailing separator; install/read powershell-windows Skill for full guide.",
     ];
   }
   if (docLocale === "ja") {
     return [
-      `現在 ${ver} で稼働中（UTF-8 .ps1 自動実行）。cmd /c や powershell -Command の入れ子不要。`,
-      "複数行・引用符付きコードは @'...'@ を node - / python - へパイプするか一時ファイルを使用。",
-      "<<'EOF' は避け、ls/cat/rm/grep 競合時は .exe 付与または shell: \"gitbash\" を指定。",
-      "複雑なスクリプトや不具合対応時は必要に応じて powershell-windows Skill を参照。",
+      `現在 ${ver} で稼働中。単発コマンドは run_command（argv 直実行・シェル無し）を優先し、run_shell はパイプ/条件分岐/複数行スクリプトのみ使用してください。`,
+      "run_shell は UTF-8 .ps1 を -File で実行し、Set-StrictMode -Version Latest・$ErrorActionPreference='Stop'・$PSNativeCommandArgumentPassing='Windows' が既定です（strict: false で解除可）。動的値は env（$env:NAME）経由で渡し、Invoke-Expression や cmd /c 入れ子は避けてください。",
+      "引数配列（& $exe @argList）・splatting + -LiteralPath を使用し、<<'EOF' は避け、ls/cat/rm/grep 競合時は .exe 付与または shell: \"gitbash\" を指定してください。",
+      "削除は transfer_file(action=\"delete\") または run_command のリテラル argv パスを優先し、ワイルドカードや変数結合での削除は禁止します。再帰削除前は絶対パスを解決し空/ルートを拒否して区切り文字付き前方一致を検証し、詳細は powershell-windows Skill を参照してください。",
     ];
   }
   return [
-    `当前已运行在 ${ver}，已自动经临时 UTF-8 .ps1 执行，无需套 cmd /c 或 powershell -Command。`,
-    "多行或含引号内联代码用 @'...'@ 管道喂给 node -/python - 或写临时文件。",
-    "避免 <<'EOF' heredoc；遇 ls/cat/rm/grep 别名冲突加 .exe 或改用 shell: \"gitbash\"。",
-    "复杂脚本与排障按需读取 powershell-windows Skill。",
+    `当前已运行在 ${ver}；单条命令优先 run_command（argv 直执行、无 shell），run_shell 仅用于管道/条件/多步脚本。`,
+    "run_shell 经临时 UTF-8 .ps1 以 -File 执行，默认启用 Set-StrictMode -Version Latest、$ErrorActionPreference='Stop' 与 $PSNativeCommandArgumentPassing='Windows'（需放宽传 strict:false）；动态路径/值经 env（$env:NAME）传入，禁拼接脚本、禁 Invoke-Expression 与 cmd /c 套娃。",
+    "原生程序用参数数组（& $exe @argList），cmdlet 用 splatting + -LiteralPath；避免 <<'EOF' heredoc；遇 ls/cat/rm/grep 别名冲突加 .exe 或改用 shell: \"gitbash\"。",
+    "删除优先用 transfer_file(action=\"delete\") 或 run_command argv 字面路径，禁止 shell 通配符/变量拼接删除；递归删除前须解析绝对路径、拒绝空/根路径并做带分隔符前缀校验；完整规范按需安装/读取 powershell-windows Skill。",
   ];
 }
 
@@ -622,37 +622,37 @@ export function buildDefaultHints(platform = process.platform, localePref = "aut
     if (locale === "en") {
       const shellLine =
         active === "gitbash"
-          ? "Default shell is Git Bash (use run_powershell or shell: \"pwsh\" for PowerShell); move deleted files to Recycle Bin."
+          ? "Default shell is Git Bash (strict set -euo pipefail; prefer run_command for single argv, pass values via env, use run_shell with shell: \"pwsh\" for PowerShell). For deletes, prefer transfer_file(action=\"delete\") or run_command literal argv paths; never delete via shell wildcards/variable interpolation; before recursive delete, resolve absolute root/target, reject empty/root paths, and verify prefix with trailing separator; move deleted files to Recycle Bin."
           : active === "cmd"
-          ? "Default shell is CMD (use run_powershell or shell: \"pwsh\" for PowerShell); move deleted files to Recycle Bin."
-          : "Use run_shell or run_powershell; move deleted files to Recycle Bin.";
+          ? "Default shell is CMD (prefer run_command for single argv, pass values via env, use run_shell with shell: \"pwsh\" for PowerShell). For deletes, prefer transfer_file(action=\"delete\") or run_command literal argv paths; never delete via shell wildcards/variable interpolation; before recursive delete, resolve absolute root/target, reject empty/root paths, and verify prefix with trailing separator; move deleted files to Recycle Bin."
+          : "Prefer run_command (argv, no shell); use run_shell only for pipes/conditionals/multi-step scripts and pass values via env. For deletes, prefer transfer_file(action=\"delete\") or run_command literal argv paths; never delete via shell wildcards/variable interpolation; move deleted files to Recycle Bin.";
       return [editHint, shellLine];
     }
     if (locale === "ja") {
       const shellLine =
         active === "gitbash"
-          ? "既定シェルは Git Bash（PowerShell は run_powershell / shell: \"pwsh\"）；削除時はゴミ箱へ。"
+          ? "既定シェルは Git Bash（set -euo pipefail 既定；単発は run_command、値は env 経由、PowerShell は run_shell の shell: \"pwsh\" を指定）。削除は transfer_file(action=\"delete\") または run_command リテラル argv を優先し、ワイルドカード/変数結合削除は禁止。再帰削除前は絶対パスを解決し空/ルートを拒否して区切り付き前方一致を検証し、ゴミ箱へ移動してください。"
           : active === "cmd"
-          ? "既定シェルは CMD（PowerShell は run_powershell / shell: \"pwsh\"）；削除時はゴミ箱へ。"
-          : "スクリプト実行には run_shell / run_powershell を使用し、削除時はゴミ箱へ移動してください。";
+          ? "既定シェルは CMD（単発は run_command、値は env 経由、PowerShell は run_shell の shell: \"pwsh\" を指定）。削除は transfer_file(action=\"delete\") または run_command リテラル argv を優先し、ワイルドカード/変数結合削除は禁止。再帰削除前は絶対パスを解決し空/ルートを拒否して区切り付き前方一致を検証し、ゴミ箱へ移動してください。"
+          : "単発は run_command（argv 直実行）を優先し、run_shell はパイプ/条件/複数行のみ使用して値は env 経由で渡してください。削除は transfer_file(action=\"delete\") または run_command リテラル argv を優先し、ワイルドカード/変数結合削除は禁止です。";
       return [editHint, shellLine];
     }
     const shellLine =
       active === "gitbash"
-        ? "默认终端为 Git Bash（如需 PowerShell 用 run_powershell 或 shell: \"pwsh\"）；删文件优先移入回收站。"
+        ? "默认终端为 Git Bash（默认 set -euo pipefail；单条命令优先 run_command，动态值经 env 传入，PowerShell 改用 run_shell 并传 shell: \"pwsh\"）。删除优先 transfer_file(action=\"delete\") 或 run_command argv 字面路径，禁通配符/变量拼接删除；递归删除前解析绝对路径、拒绝空/根路径并做带分隔符前缀校验；删文件优先移入回收站。"
         : active === "cmd"
-        ? "默认终端为 CMD（如需 PowerShell 用 run_powershell 或 shell: \"pwsh\"）；删文件优先移入回收站。"
-        : "终端执行用 run_shell 或 run_powershell；删文件优先移入回收站。";
+        ? "默认终端为 CMD（单条命令优先 run_command，动态值经 env 传入，PowerShell 改用 run_shell 并传 shell: \"pwsh\"）。删除优先 transfer_file(action=\"delete\") 或 run_command argv 字面路径，禁通配符/变量拼接删除；递归删除前解析绝对路径、拒绝空/根路径并做带分隔符前缀校验；删文件优先移入回收站。"
+        : "单条命令优先 run_command（argv 直执行、无 shell），run_shell 仅用于管道/条件/多步脚本并经 env 传值；删除优先 transfer_file(action=\"delete\") 或 run_command argv 字面路径，禁通配符/变量拼接删除；删文件优先移入回收站。";
     return [editHint, shellLine];
   }
 
   if (locale === "en") {
-    return [editHint, "Use run_shell (bash/zsh -lc); move deleted files to Trash."];
+    return [editHint, "Prefer run_command (argv, no shell); use run_shell (bash/zsh/applescript) only for pipes/conditionals/multi-step scripts with set -euo pipefail default (strict:false to opt out) and pass values via env ($NAME). For deletes, prefer transfer_file(action=\"delete\") or run_command literal argv paths; never delete via shell wildcards/variable interpolation; before recursive delete, resolve absolute root/target, reject empty/root paths, and verify prefix with trailing separator; move deleted files to Trash."];
   }
   if (locale === "ja") {
-    return [editHint, "シェル実行には run_shell（bash/zsh -lc）を使用し、削除時はゴミ箱へ移動してください。"];
+    return [editHint, "単発は run_command（argv 直実行・シェル無し）を優先し、run_shell（bash/zsh/applescript）はパイプ/条件/複数行のみ使用してください（既定 set -euo pipefail、strict:false で解除可、値は env の $NAME で渡す）。削除は transfer_file(action=\"delete\") または run_command リテラル argv を優先し、ワイルドカード/変数結合削除は禁止。再帰削除前は絶対パスを解決し空/ルートを拒否して区切り付き前方一致を検証し、ゴミ箱へ移動してください。"];
   }
-  return [editHint, "终端执行用 run_shell（原生 bash/zsh -lc）；删文件优先移入废纸篓。"];
+  return [editHint, "单条命令优先 run_command（argv 直执行、无 shell）；run_shell（bash/zsh/applescript）仅用于管道/条件/多步脚本（默认 set -euo pipefail，strict:false 可放宽，动态值经 env 的 $NAME 传入）。删除优先 transfer_file(action=\"delete\") 或 run_command argv 字面路径，禁通配符/变量拼接删除；递归删除前解析绝对路径、拒绝空/根路径并做带分隔符前缀校验；删文件优先移入废纸篓。"];
 }
 
 const MAX_GLOBAL_INSTRUCTION_CHARS = 6000;

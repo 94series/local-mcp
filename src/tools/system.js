@@ -471,9 +471,112 @@ function resolveWindowsBatchFallback(executable, env) {
   return "";
 }
 
+export const VALID_RUN_SHELLS = Object.freeze([
+  "auto",
+  "pwsh",
+  "powershell",
+  "cmd",
+  "gitbash",
+  "bash",
+  "zsh",
+  "applescript",
+]);
+
+const MAX_SHELL_ENV_VARS = 64;
+const MAX_SHELL_ENV_VALUE_BYTES = 16 * 1024;
+const MAX_SHELL_ENV_TOTAL_BYTES = 64 * 1024;
+const SHELL_ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+const RESERVED_SHELL_ENV_KEYS = new Set([
+  "LOCAL_MCP_WORKDIR",
+  "ELECTRON_RUN_AS_NODE",
+  "LD_PRELOAD",
+  "DYLD_INSERT_LIBRARIES",
+  "BASH_ENV",
+  "ENV",
+]);
+
+export function normalizeRunShell(rawValue) {
+  const clean = String(rawValue ?? "auto").trim().toLowerCase();
+  if (!clean) return "auto";
+  if (!VALID_RUN_SHELLS.includes(clean)) {
+    throw new Error(`Unsupported shell "${rawValue}". Expected one of: ${VALID_RUN_SHELLS.join(", ")}.`);
+  }
+  return clean;
+}
+
+export function isReservedShellEnvKey(key) {
+  const upper = String(key || "").toUpperCase();
+  return upper.startsWith("__LOCAL_MCP_") || upper.startsWith("__LMCP_") || RESERVED_SHELL_ENV_KEYS.has(upper);
+}
+
+export function validateAndNormalizeShellEnv(rawEnv, { platform = process.platform } = {}) {
+  if (rawEnv === undefined) return {};
+  if (!rawEnv || typeof rawEnv !== "object" || Array.isArray(rawEnv)) {
+    throw new Error("env must be a plain object mapping variable names to string values.");
+  }
+  const entries = Object.entries(rawEnv);
+  if (entries.length > MAX_SHELL_ENV_VARS) {
+    throw new Error(`env exceeds maximum allowed variable count (${MAX_SHELL_ENV_VARS}).`);
+  }
+  const normalized = {};
+  const seenLower = new Set();
+  let totalBytes = 0;
+  for (const [key, value] of entries) {
+    if (!SHELL_ENV_KEY_RE.test(key)) {
+      throw new Error(`Invalid env variable name "${key}". Use ASCII letters, digits, and underscores starting with a letter or underscore (max 128 chars).`);
+    }
+    if (isReservedShellEnvKey(key)) {
+      throw new Error(`env variable "${key}" is reserved and cannot be overridden.`);
+    }
+    if (platform === "win32") {
+      const lower = key.toLowerCase();
+      if (seenLower.has(lower)) {
+        throw new Error(`Duplicate env variable name (case-insensitive on Windows): "${key}".`);
+      }
+      seenLower.add(lower);
+    }
+    if (typeof value !== "string") {
+      throw new Error(`env variable "${key}" must have a string value.`);
+    }
+    if (value.includes("\0")) {
+      throw new Error(`env variable "${key}" must not contain NUL bytes.`);
+    }
+    const keyBytes = Buffer.byteLength(key, "utf8");
+    const valBytes = Buffer.byteLength(value, "utf8");
+    if (valBytes > MAX_SHELL_ENV_VALUE_BYTES) {
+      throw new Error(`env variable "${key}" value exceeds ${MAX_SHELL_ENV_VALUE_BYTES} bytes.`);
+    }
+    totalBytes += keyBytes + valBytes;
+    if (totalBytes > MAX_SHELL_ENV_TOTAL_BYTES) {
+      throw new Error(`Total env payload exceeds ${MAX_SHELL_ENV_TOTAL_BYTES} bytes.`);
+    }
+    normalized[key] = value;
+  }
+  return normalized;
+}
+
+export function isPowerShellExecutionPolicyBlocked(stderrText) {
+  const text = String(stderrText || "");
+  if (!text) return false;
+  return (
+    /PSSecurityException|running scripts is disabled|ExecutionPolicy/i.test(text) &&
+    /UnauthorizedAccess|cannot be loaded|disabled on this system|not digitally signed/i.test(text)
+  );
+}
+
 export async function runPowerShell(
   script,
-  { config, cwd, timeoutMs, env = {}, sta = false, edition = "auto", startProcessWindowStyle = "Hidden", keepBackground = false } = {}
+  {
+    config,
+    cwd,
+    timeoutMs,
+    env = {},
+    sta = false,
+    edition = "auto",
+    startProcessWindowStyle = "Hidden",
+    keepBackground = false,
+    strict = true,
+  } = {}
 ) {
   if (config.state.platform !== "win32") {
     throw new Error("PowerShell automation is only supported on Windows. Use run_shell on macOS/Linux.");
@@ -490,59 +593,74 @@ export async function runPowerShell(
     );
   }
 
+  // Write both the user script and bootstrap wrapper to temporary UTF-8 BOM .ps1 files so both
+  // pwsh 7 and powershell 5.1 parse Unicode/Chinese losslessly via -File without -Command quoting
+  // or unconditional -ExecutionPolicy Bypass.
+  const runId = randomUUID();
+  const tempScriptPath = path.join(os.tmpdir(), `local-mcp-ps-${runId}.ps1`);
+  const tempBootstrapPath = path.join(os.tmpdir(), `local-mcp-ps-boot-${runId}.ps1`);
   const mergedEnv = {
     ...childEnvironment(),
     PYTHONIOENCODING: "utf-8",
     ...env,
+    __LOCAL_MCP_PS1: tempScriptPath,
   };
 
-  // Write script to a temporary UTF-8 BOM .ps1 file so both pwsh 7 and powershell 5.1 parse Unicode/Chinese
-  // losslessly while console stdout/stderr remains BOM-less UTF-8 and cmdlets default to utf8 encoding.
-  const tempScriptPath = path.join(os.tmpdir(), `local-mcp-ps-${randomUUID()}.ps1`);
-  mergedEnv.__LOCAL_MCP_PS1 = tempScriptPath;
   const bomScript = `\uFEFF${String(script ?? "")}\r\n`;
+  const bootLines = [
+    "[Console]::InputEncoding = [Console]::OutputEncoding = $OutputEncoding = [System.Text.UTF8Encoding]::new($false)",
+    "$PSDefaultParameterValues['*:Encoding'] = 'utf8'",
+    "if (Test-Path Variable:PSNativeCommandArgumentPassing) { $PSNativeCommandArgumentPassing = 'Windows' }",
+  ];
+  if (/^[A-Za-z]+$/.test(String(startProcessWindowStyle || ""))) {
+    bootLines.push(`$PSDefaultParameterValues['Start-Process:WindowStyle'] = '${startProcessWindowStyle}'`);
+  }
+  if (strict !== false) {
+    bootLines.push("Set-StrictMode -Version Latest");
+    bootLines.push("$ErrorActionPreference = 'Stop'");
+  }
+  bootLines.push("$global:LASTEXITCODE = 0");
+  bootLines.push("& $env:__LOCAL_MCP_PS1");
+  bootLines.push("if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }");
+  const bomBootstrap = `\uFEFF${bootLines.join("\r\n")}\r\n`;
+
   await writeFile(tempScriptPath, bomScript, "utf8");
+  await writeFile(tempBootstrapPath, bomBootstrap, "utf8");
 
-  const defaultWinStyle = /^[A-Za-z]+$/.test(String(startProcessWindowStyle || ""))
-    ? `$PSDefaultParameterValues['Start-Process:WindowStyle'] = '${startProcessWindowStyle}'; `
-    : "";
-  const bootstrap =
-    "[Console]::InputEncoding = [Console]::OutputEncoding = $OutputEncoding = [System.Text.UTF8Encoding]::new($false); " +
-    "$PSDefaultParameterValues['*:Encoding'] = 'utf8'; " +
-    defaultWinStyle +
-    "$global:LASTEXITCODE = 0; " +
-    "& $env:__LOCAL_MCP_PS1; " +
-    "if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }";
-
-  const args = [
+  const baseArgs = [
     ...(sta ? ["-STA"] : []),
     "-NoLogo",
     "-NoProfile",
     "-NonInteractive",
     "-WindowStyle",
     "Hidden",
-    "-ExecutionPolicy",
-    "Bypass",
-    "-Command",
-    bootstrap,
   ];
+  const fileArgs = [...baseArgs, "-File", tempBootstrapPath];
+  const spawnOptions = {
+    cwd: workDir,
+    env: mergedEnv,
+    timeoutMs: effectiveTimeout,
+    maxOutputChars: config.state.maxCommandOutputChars,
+    platform: "win32",
+    keepBackground: Boolean(keepBackground),
+  };
 
   try {
-    const res = await spawnCollected(psInfo.bin, args, {
-      cwd: workDir,
-      env: mergedEnv,
-      timeoutMs: effectiveTimeout,
-      maxOutputChars: config.state.maxCommandOutputChars,
-      platform: "win32",
-      keepBackground: Boolean(keepBackground),
-    });
+    let res = await spawnCollected(psInfo.bin, fileArgs, spawnOptions);
+    // Retry once with -ExecutionPolicy Bypass only when host policy actually blocks the local temp .ps1 file.
+    if (res.exitCode !== 0 && isPowerShellExecutionPolicyBlocked(res.stderr?.text)) {
+      res = await spawnCollected(psInfo.bin, [...baseArgs, "-ExecutionPolicy", "Bypass", "-File", tempBootstrapPath], spawnOptions);
+    }
     return {
       shell: psInfo.edition,
       cwd: workDir,
       ...res,
     };
   } finally {
-    await rm(tempScriptPath, { force: true }).catch(() => {});
+    await Promise.all([
+      rm(tempScriptPath, { force: true }).catch(() => {}),
+      rm(tempBootstrapPath, { force: true }).catch(() => {}),
+    ]);
   }
 }
 
@@ -582,7 +700,7 @@ export async function runCmdShell(script, { config, cwd, timeoutMs, env = {}, ke
   }
 }
 
-export async function runGitBashShell(script, { config, cwd, timeoutMs, env = {}, keepBackground = false } = {}) {
+export async function runGitBashShell(script, { config, cwd, timeoutMs, env = {}, keepBackground = false, strict = true } = {}) {
   if (config.state.platform !== "win32") {
     throw new Error("Git Bash shell override is only supported on Windows.");
   }
@@ -598,14 +716,15 @@ export async function runGitBashShell(script, { config, cwd, timeoutMs, env = {}
     ...baseEnv,
     LANG: baseEnv.LANG || "en_US.UTF-8",
     PYTHONIOENCODING: "utf-8",
-    LOCAL_MCP_WORKDIR: workDir,
     ...env,
+    LOCAL_MCP_WORKDIR: workDir,
   };
 
   // Run as a non-login UTF-8 script file to avoid Windows CreateProcess quote mangling and /etc/post-install warnings.
   const tempScriptPath = path.join(os.tmpdir(), `local-mcp-sh-${randomUUID()}.sh`);
+  const strictHeader = strict !== false ? "set -euo pipefail\n" : "";
   const body = String(script ?? "").replace(/\r\n/g, "\n");
-  await writeFile(tempScriptPath, `cd "$LOCAL_MCP_WORKDIR" || exit 1\n${body}\n`, "utf8");
+  await writeFile(tempScriptPath, `cd "$LOCAL_MCP_WORKDIR" || exit 1\n${strictHeader}${body}\n`, "utf8");
 
   try {
     const res = await spawnCollected(gbInfo.bin, [tempScriptPath], {
@@ -626,33 +745,81 @@ export async function runGitBashShell(script, { config, cwd, timeoutMs, env = {}
   }
 }
 
-export async function runPosixShell(script, { config, cwd, timeoutMs, env = {}, keepBackground = false } = {}) {
+export async function runPosixShell(
+  script,
+  { config, cwd, timeoutMs, env = {}, keepBackground = false, shellOverride = "auto", strict = true } = {}
+) {
   const effectiveTimeout = Math.min(Math.max(Number(timeoutMs ?? config.state.commandTimeoutMs) || 15000, 1000), 120000);
   const workDir = cwd || config.state.allowedRoots[0] || config.state.cwd;
-  const { bin, shell } = resolvePosixShellBinary();
+  const { bin, shell } = resolvePosixShellBinary({ shellOverride });
   const baseEnv = childEnvironment();
   const mergedEnv = {
     ...baseEnv,
     LANG: baseEnv.LANG || "en_US.UTF-8",
     PYTHONIOENCODING: "utf-8",
+    ...env,
     LOCAL_MCP_WORKDIR: workDir,
+  };
+
+  // Run via a temporary UTF-8 script file so user scripts never pass through argv strings.
+  // Plain POSIX sh (e.g. dash) does not support -o pipefail, so fall back to set -eu.
+  const strictHeader = strict !== false ? (shell === "bash" || shell === "zsh" ? "set -euo pipefail\n" : "set -eu\n") : "";
+  const tempScriptPath = path.join(os.tmpdir(), `local-mcp-sh-${randomUUID()}.sh`);
+  const body = String(script ?? "").replace(/\r\n/g, "\n");
+  await writeFile(tempScriptPath, `cd "$LOCAL_MCP_WORKDIR" || exit 1\n${strictHeader}${body}\n`, "utf8");
+
+  try {
+    const res = await spawnCollected(bin, ["-l", tempScriptPath], {
+      cwd: workDir,
+      env: mergedEnv,
+      timeoutMs: effectiveTimeout,
+      maxOutputChars: config.state.maxCommandOutputChars,
+      platform: config.state.platform,
+      keepBackground: Boolean(keepBackground),
+    });
+    return {
+      shell,
+      cwd: workDir,
+      ...res,
+    };
+  } finally {
+    await rm(tempScriptPath, { force: true }).catch(() => {});
+  }
+}
+
+export async function runAppleScript(script, { config, cwd, timeoutMs, env = {}, keepBackground = false, maxTimeoutMs = 120000 } = {}) {
+  if (config.state.platform !== "darwin") {
+    throw new Error("AppleScript automation is only supported on macOS.");
+  }
+  const effectiveTimeout = Math.min(Math.max(Number(timeoutMs ?? config.state.commandTimeoutMs) || 15000, 1000), maxTimeoutMs);
+  const workDir = cwd || config.state.allowedRoots[0] || config.state.cwd;
+  const mergedEnv = {
+    ...childEnvironment(),
+    PYTHONIOENCODING: "utf-8",
     ...env,
   };
 
-  const wrappedScript = `cd "$LOCAL_MCP_WORKDIR" || exit 1\n${String(script ?? "")}`;
-  const res = await spawnCollected(bin, ["-lc", wrappedScript], {
-    cwd: workDir,
-    env: mergedEnv,
-    timeoutMs: effectiveTimeout,
-    maxOutputChars: config.state.maxCommandOutputChars,
-    platform: config.state.platform,
-    keepBackground: Boolean(keepBackground),
-  });
-  return {
-    shell,
-    cwd: workDir,
-    ...res,
-  };
+  // Write AppleScript to a temporary UTF-8 file to avoid -e line splitting and argv exposure.
+  const tempScriptPath = path.join(os.tmpdir(), `local-mcp-as-${randomUUID()}.applescript`);
+  await writeFile(tempScriptPath, `${String(script ?? "")}\n`, "utf8");
+
+  try {
+    const res = await spawnCollected("osascript", [tempScriptPath], {
+      cwd: workDir,
+      env: mergedEnv,
+      timeoutMs: effectiveTimeout,
+      maxOutputChars: config.state.maxCommandOutputChars,
+      platform: config.state.platform,
+      keepBackground: Boolean(keepBackground),
+    });
+    return {
+      shell: "applescript",
+      cwd: workDir,
+      ...res,
+    };
+  } finally {
+    await rm(tempScriptPath, { force: true }).catch(() => {});
+  }
 }
 
 const PUBLIC_DIAG_HOSTS = new Set([
@@ -1157,7 +1324,7 @@ export function createSystemTools({
     {
       name: "run_shell",
       title: "Run shell",
-      description: "Run shell script.",
+      description: "Run script for pipes/multi-step; prefer run_command; pass values via env.",
       inputSchema: {
         type: "object",
         properties: {
@@ -1166,8 +1333,13 @@ export function createSystemTools({
           workdir: { type: "string" },
           shell: {
             type: "string",
-            enum: ["auto", "pwsh", "powershell", "cmd", "gitbash"],
+            enum: ["auto", "pwsh", "powershell", "cmd", "gitbash", "bash", "zsh", "applescript"],
           },
+          env: {
+            type: "object",
+            additionalProperties: { type: "string" },
+          },
+          strict: { type: "boolean" },
           timeoutMs: { type: "integer", minimum: 1000, maximum: 120000 },
           keep_background: { type: "boolean" },
           control_pin: { type: "string" },
@@ -1178,43 +1350,74 @@ export function createSystemTools({
       annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true, idempotentHint: false },
       _meta: toolMeta("Running shell command", "Shell command finished", CONTROL_SECURITY_SCHEMES),
       async handler(args, { authContext }) {
-        auth.requireCapability(
-          "ALLOW_SHELL + ALLOW_UNSAFE_SHELL",
-          config.state.allowShell && config.state.allowUnsafeShell,
-          args.control_pin,
-          authContext
-        );
+        const requestedShell = args.shell !== undefined
+          ? normalizeRunShell(args.shell)
+          : normalizeDefaultShell(config.state.defaultShell);
+        if (requestedShell === "applescript") {
+          auth.requireCapability("ALLOW_APPLESCRIPT", config.state.allowAppleScript, args.control_pin, authContext);
+          if (config.state.platform !== "darwin") {
+            throw new Error("AppleScript automation is only supported on macOS.");
+          }
+        } else {
+          auth.requireCapability(
+            "ALLOW_SHELL + ALLOW_UNSAFE_SHELL",
+            config.state.allowShell && config.state.allowUnsafeShell,
+            args.control_pin,
+            authContext
+          );
+        }
+        const env = validateAndNormalizeShellEnv(args.env, { platform: config.state.platform });
         const rawCwd = args.cwd || args.workdir || config.state.allowedRoots[0] || ".";
         const workDir = await config.resolveAllowedPath(rawCwd, { mustExist: true });
         const script = String(args.command || "");
         const keepBackground = Boolean(args.keep_background);
-        const requestedShell = args.shell !== undefined
-          ? normalizeDefaultShell(args.shell)
-          : normalizeDefaultShell(config.state.defaultShell);
+        const strict = args.strict !== false;
 
         let payload;
-        if (config.state.platform !== "win32") {
-          if (args.shell !== undefined && requestedShell !== "auto") {
+        if (requestedShell === "applescript") {
+          payload = await runAppleScript(script, { config, cwd: workDir, timeoutMs: args.timeoutMs, env, keepBackground });
+        } else if (config.state.platform !== "win32") {
+          if (["pwsh", "powershell", "cmd", "gitbash"].includes(requestedShell)) {
             throw new Error(`Shell "${requestedShell}" is only supported on Windows.`);
           }
-          payload = await runPosixShell(script, { config, cwd: workDir, timeoutMs: args.timeoutMs, keepBackground });
-        } else if (requestedShell === "gitbash") {
-          payload = await runGitBashShell(script, { config, cwd: workDir, timeoutMs: args.timeoutMs, keepBackground });
+          payload = await runPosixShell(script, {
+            config,
+            cwd: workDir,
+            timeoutMs: args.timeoutMs,
+            env,
+            keepBackground,
+            shellOverride: requestedShell,
+            strict,
+          });
+        } else if (requestedShell === "zsh") {
+          throw new Error('Shell "zsh" is only supported on macOS/Linux.');
+        } else if (requestedShell === "gitbash" || requestedShell === "bash") {
+          payload = await runGitBashShell(script, { config, cwd: workDir, timeoutMs: args.timeoutMs, env, keepBackground, strict });
         } else if (requestedShell === "cmd") {
-          payload = await runCmdShell(script, { config, cwd: workDir, timeoutMs: args.timeoutMs, keepBackground });
+          payload = await runCmdShell(script, { config, cwd: workDir, timeoutMs: args.timeoutMs, env, keepBackground });
         } else if (requestedShell === "powershell" || requestedShell === "pwsh") {
-          payload = await runPowerShell(script, { config, cwd: workDir, timeoutMs: args.timeoutMs, edition: requestedShell, keepBackground });
+          payload = await runPowerShell(script, {
+            config,
+            cwd: workDir,
+            timeoutMs: args.timeoutMs,
+            env,
+            edition: requestedShell,
+            keepBackground,
+            strict,
+          });
         } else {
           const active = resolveActiveShellInfo(config.state, { shellOverride: "auto" });
           if (active.activeShell === "cmd") {
-            payload = await runCmdShell(script, { config, cwd: workDir, timeoutMs: args.timeoutMs, keepBackground });
+            payload = await runCmdShell(script, { config, cwd: workDir, timeoutMs: args.timeoutMs, env, keepBackground });
           } else {
             payload = await runPowerShell(script, {
               config,
               cwd: workDir,
               timeoutMs: args.timeoutMs,
+              env,
               edition: active.activeShell === "powershell" ? "powershell" : "pwsh",
               keepBackground,
+              strict,
             });
           }
         }
@@ -1224,7 +1427,7 @@ export function createSystemTools({
     {
       name: "run_command",
       title: "Run command",
-      description: "Run argv without shell.",
+      description: "Preferred: run argv without shell; safe for spaces/paths/deletes.",
       inputSchema: {
         type: "object",
         properties: {
@@ -1509,18 +1712,11 @@ $bitmap.Dispose()
         if (config.state.platform !== "darwin") {
           throw new Error("AppleScript automation is only supported on macOS.");
         }
-        const timeoutMs = Math.min(Math.max(Number(args.timeoutMs ?? config.state.commandTimeoutMs) || 15000, 1000), 60000);
-        const lineArgs = String(args.script || "").split("\n").flatMap((line) => ["-e", line]);
-        const out = await execFileAsync("osascript", lineArgs, {
-          timeout: timeoutMs,
-          maxBuffer: Math.max(config.state.maxCommandOutputChars * 4, 1024 * 1024),
-          windowsHide: true,
+        const payload = await runAppleScript(String(args.script || ""), {
+          config,
+          timeoutMs: args.timeoutMs,
+          maxTimeoutMs: 60000,
         });
-        const payload = {
-          exitCode: 0,
-          stdout: truncateText(out.stdout ?? "", config.state.maxCommandOutputChars),
-          stderr: truncateText(out.stderr ?? "", config.state.maxCommandOutputChars),
-        };
         return okResult(JSON.stringify(payload), payload);
       },
     },

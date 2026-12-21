@@ -70,9 +70,11 @@ test("universal localmcp-mesh connector supports tools/schema/call/status, calle
     },
   });
   assert.ok(winFull["SKILL.md"].includes("search_files（Everything 毫秒检索）"));
-  assert.ok(winFull["SKILL.md"].includes("run_powershell"));
+  assert.ok(winFull["SKILL.md"].includes("run_shell"));
+  assert.ok(winFull["SKILL.md"].includes("run_command"));
   assert.ok(winFull["SKILL.md"].includes("desktop_inspect/desktop_act"));
   assert.ok(winFull["SKILL.md"].includes("expose_port"));
+  assert.ok(!winFull["SKILL.md"].includes("run_powershell"));
   assert.ok(!winFull["SKILL.md"].includes("run_applescript"));
   assert.ok(!winFull["mesh.mjs"].includes("@local-mcp/cli"));
   assert.ok(winFull["mesh.mjs"].includes("localmcp-cli"));
@@ -86,7 +88,9 @@ test("universal localmcp-mesh connector supports tools/schema/call/status, calle
     },
   });
   assert.ok(restrictedEn["SKILL.md"].includes("Spotlight instant search"));
-  assert.ok(restrictedEn["SKILL.md"].includes("run_applescript"));
+  assert.ok(restrictedEn["SKILL.md"].includes("run_shell"));
+  assert.ok(restrictedEn["SKILL.md"].includes("run_command"));
+  assert.ok(!restrictedEn["SKILL.md"].includes("run_applescript"));
   assert.ok(!restrictedEn["SKILL.md"].includes("run_powershell"));
   assert.ok(!restrictedEn["SKILL.md"].includes("desktop_inspect"));
   assert.ok(!restrictedEn["SKILL.md"].includes("expose_port"));

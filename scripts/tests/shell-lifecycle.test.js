@@ -647,7 +647,11 @@ test("Issue #17: repo-wide windowsHide:true gate, run_command .cmd/bat & Electro
 
   // 2. Contract assertions for PowerShell -WindowStyle Hidden, open_target foreground/background boundary, and cua-push
   const systemSrc = await readFile(path.join(root, "src", "tools", "system.js"), "utf8");
-  assert.match(systemSrc, /"-WindowStyle",\s*"Hidden",\s*"-ExecutionPolicy",\s*"Bypass",\s*"-Command"/);
+  assert.match(systemSrc, /"-WindowStyle",\s*"Hidden"/);
+  assert.match(systemSrc, /const fileArgs = \[\.\.\.baseArgs, "-File", tempBootstrapPath\];/);
+  assert.match(systemSrc, /PSNativeCommandArgumentPassing = 'Windows'/);
+  assert.match(systemSrc, /Set-StrictMode -Version Latest/);
+  assert.match(systemSrc, /isPowerShellExecutionPolicyBlocked/);
   assert.match(systemSrc, /Start-Process:WindowStyle/);
   const openStart = systemSrc.indexOf('name: "open_target"');
   const openEnd = systemSrc.indexOf('name: "run_applescript"', openStart);
@@ -913,7 +917,8 @@ test("Issue #17: repo-wide windowsHide:true gate, run_command .cmd/bat & Electro
   assert.equal(openTool?.inputSchema?.properties?.background?.type, "boolean");
   assert.equal(regSafe.descriptors.find((d) => d.name === "run_command")?.inputSchema?.properties?.keep_background?.type, "boolean");
   assert.equal(regUnsafe.descriptors.find((d) => d.name === "run_shell")?.inputSchema?.properties?.keep_background?.type, "boolean");
-  assert.equal(regUnsafe.descriptors.find((d) => d.name === "run_powershell")?.inputSchema?.properties?.keep_background?.type, "boolean");
+  assert.equal(regUnsafe.descriptors.find((d) => d.name === "run_powershell"), undefined);
+  assert.equal(regUnsafe.descriptors.find((d) => d.name === "run_applescript"), undefined);
 
   const diagRes = await regSafe.callTool(
     { params: { name: "code_diagnostics", arguments: { path: dir } } },
@@ -1620,4 +1625,397 @@ test("desktop_cua: idle timeout, describe alias, Qt/large window compat, focusFi
   assert.equal(seenShortDescs.size, SUPPORTED_UI_LOCALES.length);
 
   disposeCuaClient();
+});
+
+test("Merged run_shell: 3-platform tool list, hidden aliases, env validation, literal temp files, strict mode, argv, mesh routing, and powershell-windows pack", async t => {
+  const dir = await temporary(t);
+  const {
+    isPowerShellExecutionPolicyBlocked,
+    validateAndNormalizeShellEnv,
+    normalizeRunShell,
+    VALID_RUN_SHELLS,
+  } = await import("../../src/tools/system.js");
+  const { installSkillPack, listSkillPacks } = await import("../../src/core/skill-packs.js");
+
+  // 1. 3-platform visible tool counts (21/21/21), serialized byte size < 15800B, descriptions <= 140 chars
+  for (const platform of ["win32", "darwin", "linux"]) {
+    const platCfg = createRuntimeConfig({
+      cwd: dir,
+      env: { SECRET_KEY: randomUUID(), ALLOW_SHELL: "1", ALLOW_UNSAFE_SHELL: "1", ALLOW_APPLESCRIPT: "1", ALLOW_AGENTS: "1" },
+    });
+    platCfg.state.platform = platform;
+    const reg = createToolRegistry({
+      config: platCfg,
+      auth: createAuthService({
+        config: { state: { allowAgents: true, allowShell: true, allowUnsafeShell: true, allowAppleScript: true } },
+      }),
+      audit: createAuditLogger({ auditDir: path.join(dir, `audit-${platform}`) }),
+      agentHub: createAgentHub({ baseDir: path.join(dir, `tasks-${platform}`), defaultCwd: dir, providers: new Map() }),
+      getExternalBotAdapter: async () => null,
+    });
+    const tools = reg.descriptorsFor({ kind: "secret-key" });
+    assert.equal(tools.length, 21, `${platform} visible tools must be 21`);
+    const bytes = Buffer.byteLength(JSON.stringify(tools), "utf8");
+    assert.ok(bytes < 15800, `${platform} serialized size ${bytes}B must be < 15800B`);
+    assert.equal(tools.some((x) => x.name === "run_powershell"), false);
+    assert.equal(tools.some((x) => x.name === "run_applescript"), false);
+    const rs = tools.find((x) => x.name === "run_shell");
+    const rc = tools.find((x) => x.name === "run_command");
+    assert.ok(rs && rc);
+    assert.deepEqual(rs.inputSchema.properties.shell.enum, [...VALID_RUN_SHELLS]);
+    assert.equal(rs.inputSchema.properties.env.type, "object");
+    assert.equal(rs.inputSchema.properties.strict.type, "boolean");
+    assert.ok(rs.description.length <= 140 && rs.description.endsWith("."));
+    assert.ok(rc.description.length <= 140 && rc.description.endsWith("."));
+    assert.match(rs.description, /run_command/i);
+    assert.match(rs.description, /env/i);
+    assert.match(rc.description, /argv/i);
+  }
+
+  // 2. Helper validation: normalizeRunShell, env limits/reserved keys, execution-policy detector
+  assert.equal(normalizeRunShell("APPLESCRIPT"), "applescript");
+  assert.throws(() => normalizeRunShell("fish"), /Unsupported shell/);
+  assert.throws(() => validateAndNormalizeShellEnv({ "1BAD": "x" }), /Invalid env variable name/);
+  assert.throws(() => validateAndNormalizeShellEnv({ "A-B": "x" }), /Invalid env variable name/);
+  assert.throws(() => validateAndNormalizeShellEnv({ __LOCAL_MCP_PS1: "x" }), /reserved/);
+  assert.throws(() => validateAndNormalizeShellEnv({ __local_mcp_custom: "x" }), /reserved/);
+  assert.throws(() => validateAndNormalizeShellEnv({ __LMCP_EXEC_TAG: "x" }), /reserved/);
+  assert.throws(() => validateAndNormalizeShellEnv({ LOCAL_MCP_WORKDIR: "x" }), /reserved/);
+  assert.throws(() => validateAndNormalizeShellEnv({ OK: "a\0b" }), /NUL/);
+  assert.throws(() => validateAndNormalizeShellEnv({ OK: 123 }), /string/);
+  assert.throws(() => validateAndNormalizeShellEnv({ A: "1", a: "2" }, { platform: "win32" }), /Duplicate env/);
+  const tooMany = Object.fromEntries(Array.from({ length: 65 }, (_, i) => [`K_${i}`, "v"]));
+  assert.throws(() => validateAndNormalizeShellEnv(tooMany), /maximum allowed variable count/);
+  assert.throws(() => validateAndNormalizeShellEnv({ BIG: "x".repeat(16 * 1024 + 1) }), /exceeds 16384 bytes/);
+  const tooBigTotal = Object.fromEntries(Array.from({ length: 5 }, (_, i) => [`BIG_${i}`, "x".repeat(15 * 1024)]));
+  assert.throws(() => validateAndNormalizeShellEnv(tooBigTotal), /Total env payload exceeds/);
+  assert.equal(
+    isPowerShellExecutionPolicyBlocked("PSSecurityException: File cannot be loaded because running scripts is disabled on this system. UnauthorizedAccess"),
+    true
+  );
+  assert.equal(isPowerShellExecutionPolicyBlocked("Normal error message"), false);
+
+  // 3. Instructions & hints cover run_command preference, env passing, and guarded recursive delete
+  for (const [platform, lang, shellOverride] of [
+    ["win32", "zh", "pwsh"],
+    ["win32", "en", "powershell"],
+    ["win32", "zh", "gitbash"],
+    ["win32", "en", "cmd"],
+    ["darwin", "zh", "auto"],
+    ["linux", "en", "auto"],
+  ]) {
+    const c = createRuntimeConfig({ cwd: dir, env: { SECRET_KEY: randomUUID(), UI_LANGUAGE: lang, DEFAULT_SHELL: shellOverride } });
+    c.state.platform = platform;
+    const instr = buildServerInstructions({ config: c });
+    assert.ok(instr.includes("run_command"), `${platform}/${lang}/${shellOverride} missing run_command guidance`);
+    assert.ok(instr.includes("transfer_file"), `${platform}/${lang}/${shellOverride} missing transfer_file delete guidance`);
+    assert.ok(instr.includes("env"), `${platform}/${lang}/${shellOverride} missing env guidance`);
+  }
+
+  // 4. Permissions, platform mismatches, hidden aliases, and mesh routing (Windows -> Mac applescript)
+  const noAsConfig = createRuntimeConfig({
+    cwd: dir,
+    env: { SECRET_KEY: randomUUID(), ALLOW_SHELL: "1", ALLOW_UNSAFE_SHELL: "1", ALLOW_APPLESCRIPT: "0" },
+  });
+  const noAsReg = createToolRegistry({
+    config: noAsConfig,
+    auth: createAuthService({ config: noAsConfig }),
+    audit: createAuditLogger({ auditDir: noAsConfig.state.auditDir }),
+    agentHub: createAgentHub({ baseDir: path.join(dir, "tasks-noas"), defaultCwd: dir, providers: new Map() }),
+  });
+  const noAsShellRes = await noAsReg.callTool(
+    { params: { name: "run_shell", arguments: { shell: "applescript", command: 'return "hi"' } } },
+    { kind: "secret-key" }
+  );
+  assert.equal(noAsShellRes.isError, true);
+  assert.match(noAsShellRes.content[0].text, /ALLOW_APPLESCRIPT/);
+  const noAsAliasRes = await noAsReg.callTool(
+    { params: { name: "run_applescript", arguments: { script: 'return "hi"' } } },
+    { kind: "secret-key" }
+  );
+  assert.equal(noAsAliasRes.isError, true);
+  assert.match(noAsAliasRes.content[0].text, /ALLOW_APPLESCRIPT/);
+
+  // ALLOW_SHELL=1 without ALLOW_UNSAFE_SHELL still blocks run_shell (non-applescript)
+  const safeOnlyConfig = createRuntimeConfig({
+    cwd: dir,
+    env: { SECRET_KEY: randomUUID(), ALLOW_SHELL: "1", ALLOW_UNSAFE_SHELL: "0" },
+  });
+  const safeOnlyReg = createToolRegistry({
+    config: safeOnlyConfig,
+    auth: createAuthService({ config: safeOnlyConfig }),
+    audit: createAuditLogger({ auditDir: safeOnlyConfig.state.auditDir }),
+    agentHub: createAgentHub({ baseDir: path.join(dir, "tasks-safeonly"), defaultCwd: dir, providers: new Map() }),
+  });
+  const safeBlocked = await safeOnlyReg.callTool(
+    { params: { name: "run_shell", arguments: { command: "echo nope" } } },
+    { kind: "secret-key" }
+  );
+  assert.equal(safeBlocked.isError, true);
+  assert.match(safeBlocked.content[0].text, /ALLOW_UNSAFE_SHELL/);
+
+  const fullConfig = createRuntimeConfig({
+    cwd: dir,
+    env: { SECRET_KEY: randomUUID(), ALLOW_SHELL: "1", ALLOW_UNSAFE_SHELL: "1", ALLOW_APPLESCRIPT: "1" },
+  });
+  const fullReg = createToolRegistry({
+    config: fullConfig,
+    auth: createAuthService({ config: fullConfig }),
+    audit: createAuditLogger({ auditDir: fullConfig.state.auditDir }),
+    agentHub: createAgentHub({ baseDir: path.join(dir, "tasks-full"), defaultCwd: dir, providers: new Map() }),
+  });
+  if (process.platform !== "darwin") {
+    const platErr = await fullReg.callTool(
+      { params: { name: "run_shell", arguments: { shell: "applescript", command: 'return "hi"' } } },
+      { kind: "secret-key" }
+    );
+    assert.equal(platErr.isError, true);
+    assert.match(platErr.content[0].text, /macOS/i);
+  }
+  if (process.platform === "win32") {
+    const zshErr = await fullReg.callTool(
+      { params: { name: "run_shell", arguments: { shell: "zsh", command: "echo hi" } } },
+      { kind: "secret-key" }
+    );
+    assert.equal(zshErr.isError, true);
+    assert.match(zshErr.content[0].text, /macOS\/Linux/i);
+  }
+
+  // Mesh forwarding: Windows entry passes device="Mac" + shell="applescript" -> forwards intact to Mac peer
+  const forwardedCalls = [];
+  const mockPeerGateway = {
+    hasPeers: () => true,
+    getSchemaVersion: () => "mock-v1",
+    listPeers: () => [{ deviceId: "mac_01", alias: "Mac", hostname: "macbook", status: "online", online: true }],
+    getInjectedDescriptors: (descs) => descs,
+    onChange: () => {},
+    resolveCallRoute: (toolName, args) => {
+      if (args?.device === "Mac") {
+        const cleanArgs = { ...args };
+        delete cleanArgs.device;
+        return { mode: "remote", cleanArgs };
+      }
+      return { mode: "local", cleanArgs: args };
+    },
+    callTool: async (toolName, args) => {
+      forwardedCalls.push({ toolName, args });
+      return {
+        content: [{ type: "text", text: JSON.stringify({ shell: "applescript", exitCode: 0, stdout: { text: "MAC_OK\n" } }) }],
+        structuredContent: { shell: "applescript", exitCode: 0, stdout: { text: "MAC_OK\n" } },
+      };
+    },
+  };
+  const meshReg = createToolRegistry({
+    config: fullConfig,
+    auth: createAuthService({ config: fullConfig }),
+    audit: createAuditLogger({ auditDir: fullConfig.state.auditDir }),
+    agentHub: createAgentHub({ baseDir: path.join(dir, "tasks-mesh"), defaultCwd: dir, providers: new Map() }),
+    peerGateway: mockPeerGateway,
+  });
+  const meshRes = await meshReg.callTool(
+    { params: { name: "run_shell", arguments: { device: "Mac", shell: "applescript", command: 'return "MAC_OK"' } } },
+    { kind: "secret-key" }
+  );
+  assert.ok(!meshRes.isError, meshRes.content[0].text);
+  assert.equal(forwardedCalls.length, 1);
+  assert.equal(forwardedCalls[0].toolName, "run_shell");
+  assert.equal(forwardedCalls[0].args.device, "Mac");
+  assert.equal(forwardedCalls[0].args.shell, "applescript");
+
+  // 5. run_command native exe argv with spaces, quotes, $(), &, Chinese passed literally without shell
+  const trickyArgs = ["hello world", 'a"b\'c', "$(echo NO)", "x&y", "中文路径"];
+  const argvRes = await fullReg.callTool(
+    {
+      params: {
+        name: "run_command",
+        arguments: {
+          command: [process.execPath, "-e", "console.log(JSON.stringify(process.argv.slice(1)))", ...trickyArgs],
+        },
+      },
+    },
+    { kind: "secret-key" }
+  );
+  assert.ok(!argvRes.isError, argvRes.content[0].text);
+  assert.deepEqual(JSON.parse(argvRes.structuredContent.stdout.text.trim()), trickyArgs);
+
+  // 6. Live Windows PowerShell (5.1 + pwsh if present) & Git Bash regression tests:
+  //    env literal path, temp-file literal script, strict undefined variable sentinel guard, strict:false escape hatch, hidden run_powershell alias
+  if (process.platform === "win32") {
+    const trickySubdir = "dir with spaces 'q' $val 中文";
+    const trickyDir = path.join(dir, trickySubdir);
+    await mkdir(trickyDir, { recursive: true });
+    const trickyFile = path.join(trickyDir, "data 'file' `tick` $x.txt");
+    await writeFile(trickyFile, "LITERAL_CONTENT_中文\n", "utf8");
+    const sentinel = path.join(dir, "sentinel-keep.txt");
+    await writeFile(sentinel, "KEEP_ME\n", "utf8");
+
+    // 6a. Hidden run_powershell alias still works
+    const psAliasRes = await fullReg.callTool(
+      { params: { name: "run_powershell", arguments: { script: 'Write-Output "ALIAS_OK"' } } },
+      { kind: "secret-key" }
+    );
+    assert.ok(!psAliasRes.isError, psAliasRes.content[0].text);
+    assert.equal(psAliasRes.structuredContent.exitCode, 0);
+    assert.equal(psAliasRes.structuredContent.stdout.text.trim(), "ALIAS_OK");
+
+    // 6b. Test both powershell (5.1) and pwsh (if installed)
+    const { probePwsh7Binary } = await import("../../src/core/shell-resolve.js");
+    const psEditions = ["powershell"];
+    if (probePwsh7Binary().available) psEditions.push("pwsh");
+    for (const edition of psEditions) {
+      // env with spaces, quotes, $, backtick, Chinese
+      const envRes = await fullReg.callTool(
+        {
+          params: {
+            name: "run_shell",
+            arguments: {
+              shell: edition,
+              env: { LMCP_TEST_FILE: trickyFile, LMCP_TEST_RAW: `a "b" 'c' $d \`e\` 中文` },
+              command: [
+                "$c = (Get-Content -LiteralPath $env:LMCP_TEST_FILE -Raw).Trim()",
+                'Write-Output "FILE=$c"',
+                'Write-Output "RAW=$($env:LMCP_TEST_RAW)"',
+                'Write-Output "NATIVE=$(if (Test-Path Variable:PSNativeCommandArgumentPassing) { $PSNativeCommandArgumentPassing } else { \'N/A\' })"',
+              ].join("\n"),
+            },
+          },
+        },
+        { kind: "secret-key" }
+      );
+      assert.ok(!envRes.isError, envRes.content[0].text);
+      assert.equal(envRes.structuredContent.exitCode, 0, envRes.structuredContent.stderr.text);
+      assert.ok(envRes.structuredContent.stdout.text.includes("FILE=LITERAL_CONTENT_中文"), envRes.structuredContent.stdout.text);
+      assert.ok(envRes.structuredContent.stdout.text.includes(`RAW=a "b" 'c' $d \`e\` 中文`), envRes.structuredContent.stdout.text);
+      if (edition === "pwsh") {
+        assert.ok(envRes.structuredContent.stdout.text.includes("NATIVE=Windows"), envRes.structuredContent.stdout.text);
+      }
+
+      // literal script with quotes, backticks, $(), Chinese, spaces
+      const litRes = await fullReg.callTool(
+        {
+          params: {
+            name: "run_shell",
+            arguments: {
+              shell: edition,
+              command: `$s = 'single "double" \`tick\` $(not_cmd) 中文 空格'; Write-Output $s`,
+            },
+          },
+        },
+        { kind: "secret-key" }
+      );
+      assert.equal(litRes.structuredContent.exitCode, 0, litRes.structuredContent.stderr.text);
+      assert.equal(litRes.structuredContent.stdout.text.trim(), `single "double" \`tick\` $(not_cmd) 中文 空格`);
+
+      // strict mode sentinel: undefined variable in Remove-Item MUST error BEFORE delete, sentinel intact
+      const strictDel = await fullReg.callTool(
+        {
+          params: {
+            name: "run_shell",
+            arguments: {
+              shell: edition,
+              env: { LMCP_DEL_ROOT: dir },
+              command: 'Remove-Item -LiteralPath "$env:LMCP_DEL_ROOT\\$undefinedSubVar" -Recurse -Force',
+            },
+          },
+        },
+        { kind: "secret-key" }
+      );
+      assert.notEqual(strictDel.structuredContent.exitCode, 0, `${edition} strict mode must fail on undefined var`);
+      assert.ok(existsSync(sentinel), `${edition} sentinel file must stay intact`);
+
+      // strict: false escape hatch allows referencing undefined variable without throwing
+      const looseRes = await fullReg.callTool(
+        {
+          params: {
+            name: "run_shell",
+            arguments: {
+              shell: edition,
+              strict: false,
+              command: 'Write-Output "LOOSE=[$neverDefinedVar]"',
+            },
+          },
+        },
+        { kind: "secret-key" }
+      );
+      assert.equal(looseRes.structuredContent.exitCode, 0, looseRes.structuredContent.stderr.text);
+      assert.equal(looseRes.structuredContent.stdout.text.trim(), "LOOSE=[]");
+    }
+
+    // 6c. Git Bash strict mode (set -euo pipefail) + env literal test (if installed)
+    if (existsSync("C:\\Program Files\\Git\\bin\\bash.exe")) {
+      const gbEnv = await fullReg.callTool(
+        {
+          params: {
+            name: "run_shell",
+            arguments: {
+              shell: "gitbash",
+              env: { LMCP_TEST_RAW: `a "b" 'c' $d \`e\` 中文 空格` },
+              command: 'printf "GBRAW=%s\\n" "$LMCP_TEST_RAW"',
+            },
+          },
+        },
+        { kind: "secret-key" }
+      );
+      assert.equal(gbEnv.structuredContent.exitCode, 0, gbEnv.structuredContent.stderr.text);
+      assert.ok(gbEnv.structuredContent.stdout.text.includes(`GBRAW=a "b" 'c' $d \`e\` 中文 空格`));
+
+      const gbStrict = await fullReg.callTool(
+        {
+          params: {
+            name: "run_shell",
+            arguments: {
+              shell: "gitbash",
+              env: { LMCP_DEL_ROOT: dir },
+              command: 'rm -rf "$LMCP_DEL_ROOT/$NEVER_DEFINED_VAR"',
+            },
+          },
+        },
+        { kind: "secret-key" }
+      );
+      assert.notEqual(gbStrict.structuredContent.exitCode, 0, "gitbash strict mode must fail on undefined var");
+      assert.ok(existsSync(sentinel), "gitbash sentinel file must stay intact");
+
+      const gbLoose = await fullReg.callTool(
+        {
+          params: {
+            name: "run_shell",
+            arguments: {
+              shell: "gitbash",
+              strict: false,
+              command: 'printf "GBLOOSE=[%s]\\n" "$NEVER_DEFINED_VAR"',
+            },
+          },
+        },
+        { kind: "secret-key" }
+      );
+      assert.equal(gbLoose.structuredContent.exitCode, 0);
+      assert.equal(gbLoose.structuredContent.stdout.text.trim(), "GBLOOSE=[]");
+    }
+
+    // 6d. Ajv rejects non-string env value
+    const badEnv = await fullReg.callTool(
+      { params: { name: "run_shell", arguments: { command: "echo hi", env: { BAD: 42 } } } },
+      { kind: "secret-key" }
+    );
+    assert.equal(badEnv.isError, true);
+    assert.match(badEnv.content[0].text, /string/i);
+  }
+
+  // 7. Built-in powershell-windows skill pack is reachable on a fresh isolated home
+  const freshHome = await temporary(t);
+  const packList = listSkillPacks({ homedir: freshHome, locale: "zh" });
+  const psPackMeta = packList.find((p) => p.id === "powershell-windows");
+  assert.ok(psPackMeta, "powershell-windows must be in BUILTIN_SKILL_PACKS");
+  assert.equal(psPackMeta.installed, false);
+  const installed = installSkillPack("powershell-windows", { homedir: freshHome, locale: "zh" });
+  assert.equal(installed.ok, true);
+  assert.ok(existsSync(path.join(freshHome, ".agents", "skills", "powershell-windows", "SKILL.md")));
+  assert.ok(existsSync(path.join(freshHome, ".agents", "skills", "powershell-windows", "sections", "powershell-safe-invocation", "SKILL.md")));
+  assert.ok(existsSync(path.join(freshHome, ".agents", "skills", "powershell-windows", "sections", "powershell-coreutils-fallback", "SKILL.md")));
+  const discovered = discoverLocalSkills({ homedir: freshHome });
+  assert.ok(discovered.skills.some((s) => s.name === "powershell-windows"));
+  const safeMod = await readFile(path.join(freshHome, ".agents", "skills", "powershell-windows", "sections", "powershell-safe-invocation", "SKILL.md"), "utf8");
+  assert.ok(!safeMod.includes("\r"), "powershell-windows section must use pure LF");
+  assert.ok(safeMod.includes("LiteralPath"));
+  assert.ok(safeMod.includes("StartsWith($rootPrefix"));
 });

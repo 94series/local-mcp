@@ -382,10 +382,11 @@ test("ChatGPT secret-key mode strips mixed-auth securitySchemes while blocking u
     });
     assert.equal(listClassic.status, 200);
     const toolsClassic = (await listClassic.json()).result.tools;
-    const expectedPlatformToolCount = process.platform === "win32" ? 22 : process.platform === "darwin" ? 22 : 21;
+    const expectedPlatformToolCount = 21;
     assert.equal(toolsClassic.length, expectedPlatformToolCount);
-    assert.equal(toolsClassic.some(tool => tool.name === "run_applescript"), process.platform === "darwin");
-    assert.equal(toolsClassic.some(tool => tool.name === "run_powershell"), process.platform === "win32");
+    assert.equal(toolsClassic.some(tool => tool.name === "run_applescript"), false);
+    assert.equal(toolsClassic.some(tool => tool.name === "run_powershell"), false);
+    assert.equal(toolsClassic.some(tool => tool.name === "run_shell"), true);
     assert.ok(toolsClassic.every(tool => tool._meta?.securitySchemes === undefined));
     assert.ok(toolsClassic.every(tool => tool.inputSchema?.properties?.control_pin === undefined));
 

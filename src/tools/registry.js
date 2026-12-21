@@ -20,10 +20,6 @@ import { createExternalBotTools, createOwnerBotTool } from "./external-bot.js";
 import { BOT_READ_TOOLS } from "../bots/scopes.js";
 import { isSensitiveReadOnlyPath, stripWindowsVerbatimPrefix } from "../core/config.js";
 
-const WIN_ONLY_TOOLS = new Set(["run_powershell"]);
-
-const MAC_ONLY_TOOLS = new Set(["run_applescript"]);
-
 const AGENT_TOOLS = new Set([
   "agent_list",
   "agent_project",
@@ -147,7 +143,7 @@ export function createToolRegistry({
   byName.set(computerTool.name, computerTool);
 
   // Deterministic ordering keeps LLM prompt caches stable across stateless requests.
-  // Legacy desktop/gui/screenshot/open tools stay registered in byName as hidden call-only aliases.
+  // Legacy desktop/gui/screenshot/open/run_powershell/run_applescript tools stay registered in byName as hidden call-only aliases.
   const orderedNames = [
     "computer_status",
     "localmcp_info",
@@ -163,8 +159,6 @@ export function createToolRegistry({
     "run_command",
     "computer",
     "expose_port",
-    "run_applescript",
-    "run_powershell",
     "agent_list",
     "agent_project",
     "agent_register",
@@ -188,11 +182,8 @@ export function createToolRegistry({
     });
   }
 
-  function isToolVisibleOnPlatform(name, platform, allowAgents) {
+  function isToolVisibleOnPlatform(name, _platform, allowAgents) {
     if (!allowAgents && AGENT_TOOLS.has(name)) return false;
-    if (platform === "win32" && MAC_ONLY_TOOLS.has(name)) return false;
-    if (platform !== "win32" && WIN_ONLY_TOOLS.has(name)) return false;
-    if (platform !== "darwin" && MAC_ONLY_TOOLS.has(name)) return false;
     return true;
   }
 

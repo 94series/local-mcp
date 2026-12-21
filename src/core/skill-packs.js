@@ -5,6 +5,184 @@ import { resolveRuntimeLocale } from "../ui/copy.js";
 import { TOOL_CATALOG, resolveCatalogParentDir, resolveCatalogSkillDir } from "./tool-catalog.js";
 
 const CALENDAR_MARKER = "<!-- localmcp-managed: localmcp-calendar -->";
+const POWERSHELL_WINDOWS_MARKER = "<!-- localmcp-managed: powershell-windows -->";
+
+const POWERSHELL_SAFE_INVOCATION_MD = `---
+name: powershell-safe-invocation
+description: "Windows PowerShell safe invocation rules for native commands, arg arrays, splatting with -LiteralPath, ErrorAction Stop, temp .ps1 -File execution, and guarded recursive delete."
+---
+${POWERSHELL_WINDOWS_MARKER}
+
+# PowerShell Safe Invocation
+
+## Shell Selection
+
+- Prefer PowerShell 7 (\`pwsh.exe\`) over Windows PowerShell 5.1 (\`powershell.exe\`) when both exist.
+- Check \`$PSVersionTable.PSVersion\` and \`$PSNativeCommandArgumentPassing\` when behavior differs.
+- In LocalMCP \`run_shell\`, scripts run via a temporary UTF-8 BOM \`.ps1\` file with \`-File\`, default \`Set-StrictMode -Version Latest\`, \`$ErrorActionPreference = 'Stop'\`, and \`$PSNativeCommandArgumentPassing = 'Windows'\` (pass \`strict: false\` only when needed). Pass dynamic values through \`env\` (\`$env:NAME\`), never interpolate them into script text.
+
+## Native Programs
+
+- Prefer LocalMCP \`run_command\` (argv array, no shell) for single commands.
+- Inside PowerShell, pass arguments as an array and invoke with \`&\`:
+
+\`\`\`powershell
+$exe = 'C:\\Path With Spaces\\tool.exe'
+$argList = @(
+    '--input'
+    $env:TARGET_FILE
+    '--flag'
+)
+& $exe @argList
+$exitCode = $LASTEXITCODE
+if ($exitCode -ne 0) {
+    throw "$exe failed with exit code $exitCode"
+}
+\`\`\`
+
+- Avoid using \`$args\` (automatic variable); use \`$argList\` or \`$nativeArgs\`.
+- Do not use \`Invoke-Expression\`.
+- Do not wrap executables in \`cmd.exe /c\`.
+- Do not use Bash-style \`\\"\` escaping in PowerShell.
+
+## Cmdlets
+
+- Use hashtable splatting and \`-LiteralPath\` for real filesystem paths:
+
+\`\`\`powershell
+$params = @{
+    LiteralPath = $env:TARGET_PATH
+    Destination = $env:DEST_PATH
+    Force       = $true
+    ErrorAction = 'Stop'
+}
+Copy-Item @params
+\`\`\`
+
+- Use \`$ErrorActionPreference = 'Stop'\` for terminating errors; do not check \`$LASTEXITCODE\` after PowerShell cmdlets.
+
+## Complex Scripts
+
+- Write multiline, quoted, non-ASCII, or piped scripts to a temporary \`.ps1\` file and run with \`-NoLogo -NoProfile -NonInteractive -File script.ps1\`.
+- Prefer \`-File\` over \`-Command\`; do not pass \`-ExecutionPolicy Bypass\` unless execution policy actually blocks a trusted script.
+- Avoid Bash heredocs (\`<<'EOF'\`); use single-quoted here-strings (\`@'...'@\`) or temp files.
+
+## Guarded File Operations & Recursive Delete
+
+- Prefer \`transfer_file(action="delete")\` or \`run_command\` with literal argv paths instead of shell wildcard or variable-interpolated deletion.
+- Before any recursive delete, move, or overwrite in PowerShell:
+  1. Reject empty paths and root paths (e.g. \`C:\\\`, \`/\`, \`$HOME\`).
+  2. Resolve absolute paths for both root and target via \`[System.IO.Path]::GetFullPath\`.
+  3. Normalize the root prefix with a trailing directory separator and verify target starts with that prefix.
+
+\`\`\`powershell
+$rootRaw = [string]$env:EXPECTED_ROOT
+$targetRaw = [string]$env:DELETE_TARGET
+if ([string]::IsNullOrWhiteSpace($rootRaw) -or [string]::IsNullOrWhiteSpace($targetRaw)) {
+    throw 'Refusing delete: root or target path is empty.'
+}
+$rootFull = [System.IO.Path]::GetFullPath($rootRaw).TrimEnd('\\', '/')
+$targetFull = [System.IO.Path]::GetFullPath($targetRaw).TrimEnd('\\', '/')
+if ($targetFull -eq [System.IO.Path]::GetPathRoot($targetFull).TrimEnd('\\', '/')) {
+    throw "Refusing delete of root path: $targetFull"
+}
+$sep = [System.IO.Path]::DirectorySeparatorChar
+$rootPrefix = $rootFull + $sep
+if (-not $targetFull.StartsWith($rootPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+    throw "Refusing delete outside root '$rootPrefix': $targetFull"
+}
+Remove-Item -LiteralPath $targetFull -Recurse -Force -ErrorAction Stop
+\`\`\`
+`;
+
+const POWERSHELL_COREUTILS_FALLBACK_MD = `---
+name: powershell-coreutils-fallback
+description: "Diagnose Windows PowerShell alias conflicts and fall back to explicit GNU coreutils (*.exe) when Unix command semantics are required."
+---
+${POWERSHELL_WINDOWS_MARKER}
+
+# PowerShell Coreutils Fallback
+
+## Workflow
+
+1. Check whether \`ls\`, \`cat\`, \`cp\`, \`mv\`, \`rm\`, \`sort\`, \`tee\`, \`pwd\`, or \`echo\` resolved to a PowerShell alias instead of a Unix binary.
+2. When GNU/Unix behavior is required, invoke explicit \`*.exe\` (such as \`ls.exe\`, \`cat.exe\`, \`grep.exe\`, \`head.exe\`, \`tail.exe\`), or specify \`shell: "gitbash"\` in LocalMCP \`run_shell\`.
+3. If \`*.exe\` is not on \`PATH\`, check \`C:\\Program Files\\coreutils\\bin\\<command>.exe\` or \`C:\\Program Files\\coreutils\\coreutils.exe <function>\`.
+4. Always quote paths containing spaces and verify resolved absolute target paths before destructive operations such as \`rm\`.
+5. Keep Windows-specific tasks on native PowerShell cmdlets with \`-LiteralPath\` and \`-ErrorAction Stop\`.
+`;
+
+const POWERSHELL_WINDOWS_INDEX_MD = {
+  zh: `---
+name: powershell-windows
+description: ${JSON.stringify("Windows PowerShell 脚本编写与排障，含安全调用规范及缺失 GNU coreutils 时的原生替代方案，按场景自动路由。")}
+---
+${POWERSHELL_WINDOWS_MARKER}
+
+# Windows PowerShell 编写与排障（总路由）
+
+在 Windows 环境下编写 PowerShell 脚本、处理引号转义、防止变量拼接误删，或替代 Unix 命令行工具时使用。
+
+## 路由表
+
+| 使用场景 | 对应子模块 |
+| --- | --- |
+| PowerShell 安全调用、参数数组、StrictMode 与递归删除前缀校验 | \`sections/powershell-safe-invocation/SKILL.md\` |
+| Windows 缺失 GNU coreutils（如 \`grep\`/\`sed\`/\`awk\`）与别名冲突替代 | \`sections/powershell-coreutils-fallback/SKILL.md\` |
+
+## 核心速查
+
+- 单条原生命令优先用 \`run_command\`（argv 数组、无 shell）；管道/条件/多步脚本用 \`run_shell\` 并通过 \`env\`（\`$env:NAME\`）传参。
+- 临时 \`.ps1\` 优先 \`-File\` 执行，非阻塞不加 \`-ExecutionPolicy Bypass\`；禁 \`Invoke-Expression\` 与 \`cmd /c\` 套娃。
+- cmdlet 用 splatting + \`-LiteralPath\` + \`ErrorAction Stop\`；递归删除前先解析绝对路径、拒绝空/根路径并做带分隔符前缀校验。
+`,
+  en: `---
+name: powershell-windows
+description: ${JSON.stringify("Windows PowerShell scripting and troubleshooting guide covering safe invocation, -LiteralPath splatting, guarded recursive delete, and GNU coreutils fallbacks.")}
+---
+${POWERSHELL_WINDOWS_MARKER}
+
+# Windows PowerShell Scripting & Troubleshooting
+
+Use when writing PowerShell scripts on Windows, avoiding quoting/escaping bugs, guarding recursive deletes, or replacing Unix CLI commands.
+
+## Modules
+
+| Scenario | Module |
+| --- | --- |
+| Safe invocation, arg arrays, StrictMode, guarded recursive delete | \`sections/powershell-safe-invocation/SKILL.md\` |
+| Missing GNU coreutils (\`grep\`/\`sed\`/\`awk\`) and alias conflicts | \`sections/powershell-coreutils-fallback/SKILL.md\` |
+
+## Quick Rules
+
+- Prefer \`run_command\` (argv, no shell) for single commands; use \`run_shell\` only for pipes/conditionals/multi-step scripts and pass dynamic values via \`env\` (\`$env:NAME\`).
+- Run temp \`.ps1\` files with \`-File\` (no unconditional \`-ExecutionPolicy Bypass\`); avoid \`Invoke-Expression\` and \`cmd /c\` wrappers.
+- Use splatting + \`-LiteralPath\` + \`ErrorAction Stop\`; before recursive delete, resolve absolute paths, reject empty/root paths, and verify prefix with a trailing separator.
+`,
+  ja: `---
+name: powershell-windows
+description: ${JSON.stringify("Windows PowerShell の安全な呼び出し規約（配列引数・LiteralPath・再帰削除ガード）と GNU coreutils 代替ガイド。")}
+---
+${POWERSHELL_WINDOWS_MARKER}
+
+# Windows PowerShell 作成・トラブルシューティング
+
+Windows で PowerShell スクリプトを安全に実行し、引用符崩れや誤削除を防ぎ、Unix コマンドを代替する際に使用します。
+
+## モジュール
+
+| 用途 | モジュール |
+| --- | --- |
+| 安全な呼び出し・引数配列・StrictMode・再帰削除ガード | \`sections/powershell-safe-invocation/SKILL.md\` |
+| GNU coreutils 不足（\`grep\`/\`sed\`/\`awk\`）と別名競合対応 | \`sections/powershell-coreutils-fallback/SKILL.md\` |
+
+## クイックルール
+
+- 単発コマンドは \`run_command\`（argv 直実行）を優先し、\`run_shell\` はパイプ/条件/複数行のみ使用して動的値は \`env\`（\`$env:NAME\`）で渡します。
+- 一時 \`.ps1\` は \`-File\` 実行を優先し、非ブロック時は \`-ExecutionPolicy Bypass\` を付けず、\`Invoke-Expression\` と \`cmd /c\` 入れ子は避けます。
+- splatting + \`-LiteralPath\` + \`ErrorAction Stop\` を使い、再帰削除前は絶対パス解決・空/ルート拒否・区切り文字付き前方一致を検証します。
+`,
+};
 
 const CALENDAR_SCRIPT = `import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -705,6 +883,69 @@ Crie eventos locais, defina lembretes, consulte os próximos horários e exporte
       };
     },
   },
+  {
+    id: "powershell-windows",
+    skillName: "powershell-windows",
+    marker: POWERSHELL_WINDOWS_MARKER,
+    platforms: ["win32"],
+    platformBadge: "WIN",
+    i18n: {
+      zh: {
+        title: "Windows PowerShell 安全规范",
+        summary: "参数数组、splatting + LiteralPath、-File 免 Bypass、递归删除路径校验与 coreutils 别名替代",
+        skillMd: POWERSHELL_WINDOWS_INDEX_MD.zh,
+      },
+      "zh-Hant": {
+        title: "Windows PowerShell 安全規範",
+        summary: "參數陣列、splatting + LiteralPath、-File 免 Bypass、遞迴刪除路徑校驗與 coreutils 別名替代",
+        skillMd: POWERSHELL_WINDOWS_INDEX_MD.zh,
+      },
+      en: {
+        title: "Windows PowerShell Safe Guide",
+        summary: "Arg arrays, splatting + LiteralPath, -File without Bypass, guarded recursive delete, and coreutils fallback",
+        skillMd: POWERSHELL_WINDOWS_INDEX_MD.en,
+      },
+      ja: {
+        title: "Windows PowerShell 安全ガイド",
+        summary: "配列引数・splatting + LiteralPath・-File 実行・再帰削除ガード・coreutils 代替",
+        skillMd: POWERSHELL_WINDOWS_INDEX_MD.ja,
+      },
+      es: {
+        title: "Guía segura de PowerShell",
+        summary: "Arrays de argumentos, LiteralPath, ejecución -File sin Bypass, borrado seguro y alternativa coreutils",
+        skillMd: POWERSHELL_WINDOWS_INDEX_MD.en,
+      },
+      ko: {
+        title: "Windows PowerShell 안전 가이드",
+        summary: "인자 배열, splatting + LiteralPath, Bypass 없는 -File 실행, 안전한 재귀 삭제 및 coreutils 대체",
+        skillMd: POWERSHELL_WINDOWS_INDEX_MD.en,
+      },
+      fr: {
+        title: "Guide sûr PowerShell",
+        summary: "Tableaux d'arguments, LiteralPath, exécution -File sans Bypass, suppression sécurisée et coreutils",
+        skillMd: POWERSHELL_WINDOWS_INDEX_MD.en,
+      },
+      de: {
+        title: "PowerShell-Sicherheitsleitfaden",
+        summary: "Argument-Arrays, LiteralPath, -File ohne Bypass, geschütztes Löschen und coreutils-Alternative",
+        skillMd: POWERSHELL_WINDOWS_INDEX_MD.en,
+      },
+      pt: {
+        title: "Guia seguro de PowerShell",
+        summary: "Arrays de argumentos, LiteralPath, execução -File sem Bypass, exclusão protegida e coreutils",
+        skillMd: POWERSHELL_WINDOWS_INDEX_MD.en,
+      },
+    },
+    buildFiles(localeCode) {
+      const copy = this.i18n[localeCode] || (localeCode === "zh-Hant" ? this.i18n.zh : this.i18n.en) || this.i18n.zh;
+      const toLf = (s) => String(s || "").replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+      return {
+        "SKILL.md": toLf(copy.skillMd),
+        "sections/powershell-safe-invocation/SKILL.md": toLf(POWERSHELL_SAFE_INVOCATION_MD),
+        "sections/powershell-coreutils-fallback/SKILL.md": toLf(POWERSHELL_COREUTILS_FALLBACK_MD),
+      };
+    },
+  },
 ];
 
 const stat = (file) => fs.lstatSync(file, { throwIfNoEntry: false });
@@ -781,6 +1022,7 @@ export function installSkillPack(
   const realDest = fs.realpathSync(dest);
   for (const [filename, content] of Object.entries(files)) {
     const fp = path.join(realDest, filename);
+    fs.mkdirSync(path.dirname(fp), { recursive: true });
     if (!fs.existsSync(fp) || fs.readFileSync(fp, "utf8") !== content) {
       fs.writeFileSync(fp, content, "utf8");
     }

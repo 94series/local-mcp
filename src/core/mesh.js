@@ -235,8 +235,6 @@ function summarizeRuntimeCapabilities(runtimeSummary = null) {
   const capTag = runtimeSummary?.permissions ? ` | capabilities: ${groups.join(",")}` : "";
   const platformKey = platform === "win32" ? "win32" : platform === "darwin" ? "darwin" : "other";
   const shellNames = ["run_shell", "run_command"];
-  if (enabled.powershell) shellNames.push("run_powershell");
-  if (enabled.applescript) shellNames.push("run_applescript");
 
   const descriptions = {};
   for (const [loc, spec] of Object.entries(MESH_DESC_LOCALES)) {
@@ -1984,7 +1982,7 @@ const COMMON_SKILL_REL_DIRS = [
 ];
 
 const MANAGED_MARKER_PREFIX = "<!-- localmcp-managed:";
-const KNOWN_MANAGED_SKILL_NAMES = new Set(["localmcp-mesh", "localmcp-calendar"]);
+const KNOWN_MANAGED_SKILL_NAMES = new Set(["localmcp-mesh", "localmcp-calendar", "powershell-windows"]);
 const LOCALMCP_TARGET_RE = /(?:^|[\\/])(?:localmcp-[^\\/]+|local-mcp|localmcp)(?:[\\/]|$)/i;
 
 function normalizeDedupKey(filePath) {

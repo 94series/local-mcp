@@ -322,7 +322,20 @@ export function resolveGitBashBinary({
   return { bin: "", edition: "gitbash", version: "", available: false };
 }
 
-export function resolvePosixShellBinary({ existsFn = existsSync } = {}) {
+export function resolvePosixShellBinary({ shellOverride = "auto", existsFn = existsSync } = {}) {
+  const override = String(shellOverride ?? "auto").trim().toLowerCase();
+  if (override === "bash") {
+    for (const candidate of ["/bin/bash", "/usr/bin/bash"]) {
+      if (existsFn(candidate)) return { bin: candidate, shell: "bash" };
+    }
+    return { bin: "bash", shell: "bash" };
+  }
+  if (override === "zsh") {
+    for (const candidate of ["/bin/zsh", "/usr/bin/zsh"]) {
+      if (existsFn(candidate)) return { bin: candidate, shell: "zsh" };
+    }
+    return { bin: "zsh", shell: "zsh" };
+  }
   for (const candidate of ["/bin/bash", "/usr/bin/bash", "/bin/zsh", "/bin/sh"]) {
     if (existsFn(candidate)) {
       return { bin: candidate, shell: path.basename(candidate) };
