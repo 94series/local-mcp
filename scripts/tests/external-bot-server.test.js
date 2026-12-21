@@ -75,7 +75,7 @@ test("isolated production server authenticates an external bot over MCP", { time
   const request = async (url, options = {}) => {
     const response = await fetch(`${base}${url}`, options);
     const body = await response.json();
-    assert.equal(response.ok, true, `HTTP ${response.status} from isolated server`);
+    assert.equal(response.ok, true, `HTTP ${response.status} from isolated server (${url}): ${body?.code || body?.error || "error"}`);
     return body;
   };
   try {

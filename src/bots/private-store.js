@@ -153,10 +153,17 @@ function createWindowsBridge() {
   let closed = false;
   const worker = new Worker(new URL("./win-ps-bridge.worker.mjs", import.meta.url), {
     workerData: { sab, systemRoot, scriptEncoded },
+    execArgv: [],
   });
+  const wakeFailed = () => {
+    closed = true;
+    Atomics.store(ctrl, 1, 0);
+    Atomics.store(ctrl, 0, 3);
+    Atomics.notify(ctrl, 0, 1);
+  };
   worker.unref();
-  worker.on("error", () => { closed = true; });
-  worker.on("exit", () => { closed = true; });
+  worker.on("error", wakeFailed);
+  worker.on("exit", wakeFailed);
   let warmed = false;
   return {
     call(input) {

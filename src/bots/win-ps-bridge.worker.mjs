@@ -12,6 +12,7 @@ const child = spawn(executable, ["-NoLogo", "-NoProfile", "-NonInteractive", "-E
   windowsHide: true,
   env: { ...process.env, PSModulePath: path.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "Modules") },
 });
+child.stderr?.resume();
 
 let buffer = "";
 let pendingResolve = null;
