@@ -196,7 +196,7 @@ test("desktop launches backend, authenticates, reloads permissions and serves bo
     assert.equal((await rpc("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" } })).protocolVersion, "2025-11-25");
     assert.equal((await post({ jsonrpc: "2.0", method: "notifications/initialized" })).status, 202);
     assert.ok((await rpc("server/discover", {}, true)).supportedVersions.includes("2026-07-28"));
-    const expectedPlatformToolCount = process.platform === "win32" ? 29 : process.platform === "darwin" ? 24 : 23;
+    const expectedPlatformToolCount = process.platform === "win32" ? 30 : process.platform === "darwin" ? 25 : 24;
     const client = new Client({ name: "local-mcp-test", version: "1" });
     try {
       await client.connect(new StreamableHTTPClientTransport(new URL(origin + "/mcp"), { requestInit: { headers: { "x-secret-key": manager.sessionSecret } } }));

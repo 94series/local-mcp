@@ -197,7 +197,7 @@ function verifyPosixAcl(target, isPrivate) {
   const executable = "/usr/bin/getfacl";
   const exe = lstatSync(executable);
   if (!exe.isFile() || exe.isSymbolicLink() || exe.uid !== 0 || (exe.mode & 0o022)) throw unavailable();
-  const acl = spawnSync(executable, ["-cp", "--", target], { encoding: "utf8", timeout: 3000, maxBuffer: 32 * 1024 });
+  const acl = spawnSync(executable, ["-cp", "--", target], { encoding: "utf8", timeout: 3000, maxBuffer: 32 * 1024, windowsHide: true });
   if (acl.status !== 0 || acl.error) throw unavailable();
   for (const line of String(acl.stdout || "").split(/\r?\n/)) {
     if (!line || line.startsWith("#")) continue;
@@ -210,7 +210,7 @@ function verifyPosixAcl(target, isPrivate) {
 }
 
 function verifyMacAcl(target) {
-  const result = spawnSync("/bin/ls", ["-ldne", "--", target], { encoding: "utf8", timeout: 3000, maxBuffer: 32 * 1024 });
+  const result = spawnSync("/bin/ls", ["-ldne", "--", target], { encoding: "utf8", timeout: 3000, maxBuffer: 32 * 1024, windowsHide: true });
   if (result.status !== 0 || result.error) throw unavailable();
   const lines = String(result.stdout || "").trimEnd().split(/\r?\n/);
   if (!lines[0] || !/^[bcdlps-][rwxStTs-]{9}[+@ ]?\s/.test(lines[0])) throw unavailable();
@@ -222,14 +222,14 @@ function verifyMacAcl(target) {
 }
 
 function verifyMacVolume(target, needsWritable) {
-  const df = spawnSync("/bin/df", ["-P", target], { encoding: "utf8", timeout: 3000, maxBuffer: 32 * 1024 });
+  const df = spawnSync("/bin/df", ["-P", target], { encoding: "utf8", timeout: 3000, maxBuffer: 32 * 1024, windowsHide: true });
   if (df.status !== 0 || df.error) throw unavailable();
   const lines = String(df.stdout || "").trim().split(/\r?\n/);
   const device = String(lines.at(-1) || "").trim().split(/\s+/)[0];
   if (!/^\/dev\/disk\d+(?:s\d+)*$/.test(device)) throw unavailable();
-  const info = spawnSync("/usr/sbin/diskutil", ["info", "-plist", device], { timeout: 5000, maxBuffer: 128 * 1024 });
+  const info = spawnSync("/usr/sbin/diskutil", ["info", "-plist", device], { timeout: 5000, maxBuffer: 128 * 1024, windowsHide: true });
   if (info.status !== 0 || info.error) throw unavailable();
-  const json = spawnSync("/usr/bin/plutil", ["-convert", "json", "-o", "-", "-"], { input: info.stdout, encoding: "utf8", timeout: 3000, maxBuffer: 128 * 1024 });
+  const json = spawnSync("/usr/bin/plutil", ["-convert", "json", "-o", "-", "-"], { input: info.stdout, encoding: "utf8", timeout: 3000, maxBuffer: 128 * 1024, windowsHide: true });
   if (json.status !== 0 || json.error) throw unavailable();
   let item;
   try { item = JSON.parse(json.stdout); } catch { throw unavailable(); }
