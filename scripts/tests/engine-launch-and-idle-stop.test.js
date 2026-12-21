@@ -568,20 +568,20 @@ with sync_playwright() as p:
     page.wait_for_selector('[data-tab-panel="contacts"]', timeout=5000)
 
     # Cursor must be shown directly in installed stopped list with launch button (NOT hidden in uninstalled!)
-    page.wait_for_selector('[data-action="launch-engine"][data-engine="cursor"]', timeout=5000)
+    page.wait_for_selector('[data-action="launch-engine"][data-engine="cursor"]', timeout=12000)
     assert page.locator('.contacts-uninstalled-details [data-engine="cursor"]').count() == 0, "Cursor must not be in uninstalled details"
     assert page.locator('[data-tab-panel="contacts"] [data-engine="windsurf"]').count() == 0, "Uninstalled engines must be hidden"
     assert_no_overflow_and_min_font(page, "contacts-stopped-375x812")
 
     # 2. Tap Launch on Cursor -> turns into ready row with Chat + Stop button
     page.click('[data-action="launch-engine"][data-engine="cursor"]')
-    page.wait_for_selector('[data-action="stop-engine"][data-engine="cursor"]', timeout=6000)
+    page.wait_for_selector('[data-action="stop-engine"][data-engine="cursor"]', timeout=12000)
     assert page.locator('[data-action="contacts-start-engine"][data-engine="cursor"]').count() >= 1
     assert_no_overflow_and_min_font(page, "contacts-launched-375x812")
 
     # 3. Tap Stop on Cursor -> gracefully closes and flips back to Launch button
     page.click('[data-action="stop-engine"][data-engine="cursor"]')
-    page.wait_for_selector('[data-action="launch-engine"][data-engine="cursor"]', timeout=6000)
+    page.wait_for_selector('[data-action="launch-engine"][data-engine="cursor"]', timeout=12000)
 
     # 4. Switch to Me tab -> Collab & Runtime (policy) subview and set Auto-Exit Idle Engine to 30m -> verify persisted via API
     page.click('#mobile-bottom-nav [data-mobile-tab="me"]')

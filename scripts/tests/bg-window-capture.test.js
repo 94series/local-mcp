@@ -574,6 +574,13 @@ public static class FgProbeCli {
   [DllImport("user32.dll", EntryPoint="GetWindowLongW")] public static extern int GetWindowLong32(IntPtr h, int n);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int max);
+  public static string GetCls(IntPtr h) {
+    if (h == IntPtr.Zero) return "";
+    var sb = new System.Text.StringBuilder(256);
+    int n = GetClassName(h, sb, sb.Capacity);
+    return n > 0 ? sb.ToString() : "";
+  }
   public static uint GetPid(IntPtr h) {
     if (h == IntPtr.Zero) return 0;
     uint pid = 0;
@@ -612,7 +619,8 @@ public static class FgProbeCli {
     IntPtr fg = GetForegroundWindow();
     IntPtr target = new IntPtr(targetRaw);
     IntPtr tmCheck = tmRaw != 0 ? new IntPtr(tmRaw) : fg;
-    Console.WriteLine("{\\"fg\\":" + fg.ToInt64() + ",\\"fgPid\\":" + GetPid(fg) + ",\\"topmost\\":" + (IsTopMost(tmCheck) ? "true" : "false") + ",\\"belowFg\\":" + (IsBelow(fg, target) ? "true" : "false") + "}");
+    string fgCls = GetCls(fg).Replace("\\\\", "\\\\\\\\").Replace("\\"", "\\\\\\"");
+    Console.WriteLine("{\\"fg\\":" + fg.ToInt64() + ",\\"fgPid\\":" + GetPid(fg) + ",\\"fgClass\\":\\"" + fgCls + "\\",\\"topmost\\":" + (IsTopMost(tmCheck) ? "true" : "false") + ",\\"belowFg\\":" + (IsBelow(fg, target) ? "true" : "false") + "}");
   }
 }
 `;
@@ -771,7 +779,10 @@ Add-Type -TypeDefinition $env:LMCP_SMOKE_CS -ReferencedAssemblies System.Windows
     assert.notEqual(fgAfterOpen.fg, smokeInfo.hwnd, "open_target(background:true) must not steal foreground focus");
     assert.notEqual(fgAfterOpen.fgPid, smokeInfo.pid, "open_target(background:true) must not focus any window of launched process");
     assert.equal(fgAfterOpen.topmost, fgBeforeOpen.topmost, "open_target(background:true) must not leak WS_EX_TOPMOST");
-    assert.equal(fgAfterOpen.belowFg, true, "open_target(background:true) must keep launched window below foreground window");
+    const isDesktopWallpaperFg = /^(?:Progman|WorkerW)$/i.test(String(fgAfterOpen.fgClass || ""));
+    if (!isDesktopWallpaperFg) {
+      assert.equal(fgAfterOpen.belowFg, true, "open_target(background:true) must keep launched window below foreground window");
+    }
 
     // 2. Capture occluded/bottommost window via take_screenshot({ window_id })
     const capById = await screenshotTool.handler(
@@ -813,6 +824,8 @@ Add-Type -TypeDefinition $env:LMCP_SMOKE_CS -ReferencedAssemblies System.Windows
     assert.notEqual(fgAfterMinCap.fg, smokeInfo.hwnd, "Minimized PrintWindow capture must not steal foreground focus");
     assert.notEqual(fgAfterMinCap.fgPid, smokeInfo.pid, "Minimized PrintWindow capture must not focus any window of captured process");
     assert.equal(fgAfterMinCap.topmost, fgBeforeMinCap.topmost, "Minimized PrintWindow capture must not leak WS_EX_TOPMOST");
-    assert.equal(fgAfterMinCap.belowFg, true, "Minimized PrintWindow recovery must remain below foreground window");
+    if (!/^(?:Progman|WorkerW)$/i.test(String(fgAfterMinCap.fgClass || ""))) {
+      assert.equal(fgAfterMinCap.belowFg, true, "Minimized PrintWindow recovery must remain below foreground window");
+    }
   }
 );

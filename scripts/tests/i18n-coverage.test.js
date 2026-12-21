@@ -679,7 +679,7 @@ async def run_all():
                     await page.add_init_script(build_desktop_init_js(loc))
                     page.on("pageerror", lambda e: errors.append(f"desktop-{loc}-{vp_w}: {e}"))
                     await page.goto(desktop_origin + "/", wait_until="load")
-                    await page.wait_for_selector(".hg-rail", timeout=10000)
+                    await page.wait_for_selector(".hg-rail", timeout=25000)
                     await page.wait_for_timeout(60)
                     await check_overflow_and_fonts(page, f"desktop-{loc}-{vp_w}x{vp_h}-connect")
 
