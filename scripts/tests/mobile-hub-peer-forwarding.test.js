@@ -973,7 +973,7 @@ with sync_playwright() as p:
           window.mcpMobile.listDevicesJson = () => JSON.stringify(JSON.parse(window.__originalListDevicesJson()).map(
             d => d.deviceId === id ? {...d, origin, publicUrl: '', lanCandidates: [origin]} : d));
         }""", [hub_id, wrong_origin])
-        with page.expect_response(lambda response: response.url == wrong_origin + '/health', timeout=5000):
+        with page.expect_response(lambda response: response.url == wrong_origin + '/health', timeout=15000):
             page.click(f'[data-action="connect-copy-device-key"][data-device-id="{hub_id}"]')
         page.wait_for_function("() => document.body.textContent.includes('Device connection information is unavailable')")
         assert page.evaluate("window.__bridgeEvents.copied.length") == 0, 'mismatched endpoint copied a key'

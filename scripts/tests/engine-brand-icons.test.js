@@ -651,7 +651,10 @@ with sync_playwright() as p:
     assert.equal(parsed.ok, true);
     assert.equal(parsed.results.length, 4);
   } finally {
+    try { uiRouter.close?.(); } catch {}
+    try { hub.close?.(); } catch {}
+    try { server.closeAllConnections?.(); } catch {}
     await new Promise((resolve) => server.close(resolve));
-    rmSync(tmpRoot, { recursive: true, force: true });
+    rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });

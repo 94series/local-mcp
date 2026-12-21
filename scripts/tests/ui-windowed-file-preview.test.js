@@ -319,7 +319,6 @@ test("HTTP /api/ui/workspace/file supports windowed 200k-line reads, function al
   const homeDir = path.join(tmpDir, "home");
   mkdirSync(allowedRoot, { recursive: true });
   mkdirSync(homeDir, { recursive: true });
-  t.after(() => rmSync(tmpDir, { recursive: true, force: true }));
 
   const mainCjs = path.join(allowedRoot, "main.cjs");
   const hugeJs = path.join(allowedRoot, "huge-200k.js");
@@ -352,10 +351,6 @@ test("HTTP /api/ui/workspace/file supports windowed 200k-line reads, function al
     providers: new Map(),
   });
   const uiRouter = createUiRouter({ config, auth, audit, agentHub: hub, homeDir, dbPath: "" });
-  t.after(async () => {
-    uiRouter.close();
-    await hub.close();
-  });
 
   const srv = http.createServer(async (req, res) => {
     const url = new URL(req.url || "/", "http://127.0.0.1");
@@ -366,9 +361,12 @@ test("HTTP /api/ui/workspace/file supports windowed 200k-line reads, function al
     uiRouter.handleUpgrade(req, socket, head);
   });
   await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
-  t.after(() => {
-    srv.closeAllConnections?.();
-    return new Promise((resolve) => srv.close(resolve));
+  t.after(async () => {
+    try { srv.closeAllConnections?.(); } catch {}
+    await new Promise((resolve) => srv.close(resolve));
+    try { uiRouter.close(); } catch {}
+    try { await hub.close(); } catch {}
+    rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   const origin = `http://127.0.0.1:${srv.address().port}`;
 
@@ -468,7 +466,6 @@ test("Playwright 7-viewport E2E verifies line-link concise preview, upward expan
   const homeDir = path.join(tmpDir, "home");
   mkdirSync(allowedRoot, { recursive: true });
   mkdirSync(homeDir, { recursive: true });
-  t.after(() => rmSync(tmpDir, { recursive: true, force: true }));
 
   const mainCjs = path.join(allowedRoot, "main.cjs");
   const hugeJs = path.join(allowedRoot, "huge-200k.js");
@@ -497,10 +494,6 @@ test("Playwright 7-viewport E2E verifies line-link concise preview, upward expan
     providers: new Map(),
   });
   const uiRouter = createUiRouter({ config, auth, audit, agentHub: hub, homeDir, dbPath: "" });
-  t.after(async () => {
-    uiRouter.close();
-    await hub.close();
-  });
 
   const srv = http.createServer(async (req, res) => {
     const url = new URL(req.url || "/", "http://127.0.0.1");
@@ -511,9 +504,12 @@ test("Playwright 7-viewport E2E verifies line-link concise preview, upward expan
     uiRouter.handleUpgrade(req, socket, head);
   });
   await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
-  t.after(() => {
-    srv.closeAllConnections?.();
-    return new Promise((resolve) => srv.close(resolve));
+  t.after(async () => {
+    try { srv.closeAllConnections?.(); } catch {}
+    await new Promise((resolve) => srv.close(resolve));
+    try { uiRouter.close(); } catch {}
+    try { await hub.close(); } catch {}
+    rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   const origin = `http://127.0.0.1:${srv.address().port}`;
   const loginRes = await fetch(`${origin}/api/ui/login`, {
