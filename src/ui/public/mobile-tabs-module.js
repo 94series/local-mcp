@@ -693,6 +693,7 @@ export function renderDesktopContactDetailMarkup({
   serverName = "",
   selectedContactKey = "",
   pcSidebarCollapsed = false,
+  showBackButton = false,
   engineLabel = (e) => e,
   renderEngineIcon = null,
   launchingEngines = null,
@@ -715,18 +716,28 @@ export function renderDesktopContactDetailMarkup({
   );
   const entry = catalog.entries.find((item) => item.key === activeKey) || null;
   const topProgressHtml = '<div class="lmcp-top-progress" aria-hidden="true"></div>';
-  const expandBtn = pcSidebarCollapsed
+  const expandBtn = showBackButton
     ? `<div class="contact-detail-topbar">
          <button
            type="button"
-           class="btn btn-icon session-pane-collapse-btn"
-           data-action="toggle-pc-sidebar"
-           data-tip="${esc(navCopy.expandSidebar || "Expand sidebar")}"
-           aria-label="${esc(navCopy.expandSidebar || "Expand sidebar")}"
-         >${icons.sidebar || ""}</button>
+           class="btn btn-icon contact-detail-back-btn"
+           data-action="back-list"
+           aria-label="${esc(navCopy.backToList || "Back")}"
+         >${icons.back || ""}</button>
          <span class="contact-detail-topbar-title">${esc(c.tabContacts || "Contacts")}</span>
        </div>`
-    : "";
+    : pcSidebarCollapsed
+      ? `<div class="contact-detail-topbar">
+           <button
+             type="button"
+             class="btn btn-icon session-pane-collapse-btn"
+             data-action="toggle-pc-sidebar"
+             data-tip="${esc(navCopy.expandSidebar || "Expand sidebar")}"
+             aria-label="${esc(navCopy.expandSidebar || "Expand sidebar")}"
+           >${icons.sidebar || ""}</button>
+           <span class="contact-detail-topbar-title">${esc(c.tabContacts || "Contacts")}</span>
+         </div>`
+      : "";
 
   if (!entry) {
     return `
@@ -1054,7 +1065,7 @@ export function renderMobileContactsTabMarkup({
         data-contact-key="${esc(key)}"
         data-action="${launchAllowed ? "launch-engine" : "contacts-start-engine"}"
         data-engine="${esc(eng.engine)}"
-        ${isLaunching ? "disabled" : ""}
+        ${isLaunching ? 'aria-busy="true"' : ""}
       >
         <span class="mobile-contact-avatar is-engine-avatar" aria-hidden="true">${renderEngineAvatarIcon(eng.engine, 18, renderEngineIcon)}</span>
         <span class="mobile-contact-body">
@@ -1087,8 +1098,8 @@ export function renderMobileContactsTabMarkup({
       copy: c,
     })}</span>`;
     return bot.runtimeKind === "external"
-      ? `<div class="mobile-contact-row is-split${isKeySelected(botKey)}" data-contact-key="${esc(botKey)}">${avatarHtml}<span class="mobile-contact-body"><span class="mobile-contact-title">${esc(bot.name || bot.botId)}</span><span class="mobile-contact-meta">${esc(c.externalBotExternal || "External Bot")} · ${esc(stateLabel)}${bot.description ? ` · ${esc(bot.description)}` : ""}</span></span></div>`
-      : `<div class="mobile-contact-row is-split${isKeySelected(botKey)}" data-contact-key="${esc(botKey)}"><button type="button" class="mobile-contact-main-btn" data-action="chat-bot" data-bot-id="${esc(bot.botId)}" ${bot.enabled === false ? "disabled" : ""}>${avatarHtml}<span class="mobile-contact-body"><span class="mobile-contact-title">${esc(bot.name || bot.botId)}</span><span class="mobile-contact-meta">${esc(bot.enabled === false ? c.botUnavailable || "Bot is not ready" : bot.defaultEngine ? engineLabel(bot.defaultEngine) : "Bot")} · ${esc(stateLabel)}</span></span></button><span class="mobile-contact-actions"><button type="button" class="btn btn-compact" data-action="edit-bot" data-bot-id="${esc(bot.botId)}">${esc(c.botEdit || "Edit Bot")}</button><button type="button" class="btn btn-compact btn-gold" data-action="chat-bot" data-bot-id="${esc(bot.botId)}" ${bot.enabled === false ? "disabled" : ""}>${esc(c.botChat || "Chat")}</button></span></div>`;
+      ? `<div role="button" tabindex="0" class="mobile-contact-row is-split${isKeySelected(botKey)}" data-contact-key="${esc(botKey)}">${avatarHtml}<span class="mobile-contact-body"><span class="mobile-contact-title">${esc(bot.name || bot.botId)}</span><span class="mobile-contact-meta">${esc(c.externalBotExternal || "External Bot")} · ${esc(stateLabel)}${bot.description ? ` · ${esc(bot.description)}` : ""}</span></span></div>`
+      : `<div class="mobile-contact-row is-split${isKeySelected(botKey)}" data-contact-key="${esc(botKey)}"><button type="button" class="mobile-contact-main-btn" data-action="select-contact" data-bot-id="${esc(bot.botId)}">${avatarHtml}<span class="mobile-contact-body"><span class="mobile-contact-title">${esc(bot.name || bot.botId)}</span><span class="mobile-contact-meta">${esc(bot.enabled === false ? c.botUnavailable || "Bot is not ready" : bot.defaultEngine ? engineLabel(bot.defaultEngine) : "Bot")} · ${esc(stateLabel)}</span></span></button><span class="mobile-contact-actions"><button type="button" class="btn btn-compact" data-action="edit-bot" data-bot-id="${esc(bot.botId)}">${esc(c.botEdit || "Edit Bot")}</button><button type="button" class="btn btn-compact btn-gold" data-action="chat-bot" data-bot-id="${esc(bot.botId)}" ${bot.enabled === false ? "disabled" : ""}>${esc(c.botChat || "Chat")}</button></span></div>`;
   }).join("");
 
   return `
@@ -1214,7 +1225,7 @@ export function renderMobileContactsTabMarkup({
                         ? renderBotAvatarMarkup({ avatar: tpl.meta.avatar, seedName: tpl.name, state: "idle", size: 34, still: true })
                         : esc(String(tpl.name || "T").slice(0, 2).toUpperCase());
                       return `
-                      <div class="mobile-contact-row is-static${isKeySelected(tplKey)}" data-contact-key="${esc(tplKey)}">
+                      <div role="button" tabindex="0" class="mobile-contact-row is-static${isKeySelected(tplKey)}" data-contact-key="${esc(tplKey)}">
                         <span class="mobile-contact-avatar${tpl.meta?.avatar ? " is-oba" : ""}">${tplAvatarHtml}</span>
                         <span class="mobile-contact-body">
                           <span class="mobile-contact-title">${esc(tpl.name)}</span>

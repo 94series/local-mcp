@@ -18426,15 +18426,23 @@ html[data-embed-shell="desktop"] .filter-bar {
     background: transparent;
     padding: 8px 10px 8px 9px;
     cursor: pointer;
+    user-select: none;
     transition: background-color 110ms linear, border-color 110ms linear;
   }
 
-  .cockpit-shell[data-mobile-tab="contacts"] [data-tab-panel="contacts"] .mobile-contact-row.is-split {
+  .cockpit-shell[data-mobile-tab="contacts"] [data-tab-panel="contacts"] .mobile-contact-row.is-split,
+  .cockpit-shell[data-mobile-tab="contacts"] [data-tab-panel="contacts"] .mobile-contact-row.is-static {
     padding: 6px 10px 6px 9px;
+    cursor: pointer;
   }
 
   .cockpit-shell[data-mobile-tab="contacts"] [data-tab-panel="contacts"] .mobile-contact-row:hover {
     background: var(--elevated);
+  }
+
+  .cockpit-shell[data-mobile-tab="contacts"] [data-tab-panel="contacts"] .mobile-contact-row:focus-visible {
+    outline: 1px solid var(--gold);
+    outline-offset: -1px;
   }
 
   .cockpit-shell[data-mobile-tab="contacts"] [data-tab-panel="contacts"] .mobile-contact-row.is-selected {
@@ -18459,12 +18467,18 @@ html[data-embed-shell="desktop"] .filter-bar {
 
   .cockpit-shell[data-mobile-tab="contacts"] [data-tab-panel="contacts"] .mobile-contact-row .mobile-contact-main-btn {
     width: 100%;
+    min-height: 40px;
     padding: 2px 0;
   }
 
   .cockpit-shell[data-mobile-tab="contacts"] [data-tab-panel="contacts"] .mobile-contact-avatar {
     width: 32px;
     height: 32px;
+  }
+
+  .cockpit-shell[data-mobile-tab="contacts"] [data-tab-panel="contacts"] .mobile-contact-avatar,
+  .cockpit-shell[data-mobile-tab="contacts"] [data-tab-panel="contacts"] .mobile-contact-body {
+    pointer-events: auto;
   }
 
   .cockpit-shell[data-mobile-tab="contacts"] [data-tab-panel="contacts"] .mobile-contact-row.is-active {
@@ -19021,6 +19035,46 @@ html[data-embed-shell="desktop"] .filter-bar {
 
 .session-item.is-bot-pinned {
   border-color: color-mix(in srgb, var(--gold) 28%, var(--border));
+}
+
+.session-item.is-bot-in-project {
+  border-left: 3px solid color-mix(in srgb, var(--gold) 55%, transparent);
+  background: color-mix(in srgb, var(--gold-soft) 35%, transparent);
+}
+
+.session-item.is-bot-in-project.is-selected {
+  border-left-color: var(--gold);
+  background: var(--gold-soft);
+}
+
+.detail-bot-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.draft-bot-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.draft-bot-desc {
+  max-width: 420px;
+  font-size: 13px;
+  color: var(--muted);
+  text-align: center;
+  line-height: 1.5;
+}
+
+.mobile-contact-row[role="button"] {
+  cursor: pointer;
+}
+
+.mobile-contact-row .mobile-contact-main-btn {
+  min-height: 40px;
 }
 
 .bot-engine-row {

@@ -65,11 +65,12 @@ test("minimal bot UI, engine config copy, top pinning, agent bot_create/dispatch
     dispatch: async (args) => {
       dispatchedCalls.push(args);
       const sessionId = args.targetId && args.targetId !== "codex" ? args.targetId : `sess-${dispatchedCalls.length}`;
-      const reply = `BotAck(${sessionId}): received "${String(args.message || "").slice(-60)}" in ${args.cwd}`;
+      const promptText = String(args.prompt || args.message || "");
+      const reply = `BotAck(${sessionId}): received "${promptText.slice(-60)}" in ${args.cwd}`;
       const list = sessionTurns.get(sessionId) || [];
       list.push(
-        { kind: "user", text: String(args.message || "") },
-        { kind: "assistant", text: reply }
+        { kind: "user", seq: list.length + 1, text: promptText },
+        { kind: "assistant", seq: list.length + 2, text: reply }
       );
       sessionTurns.set(sessionId, list);
       return {
@@ -151,7 +152,9 @@ test("minimal bot UI, engine config copy, top pinning, agent bot_create/dispatch
           id: sessionKey,
           engine: "codex",
           sessionId: sid,
+          cwd: projA,
           status: "ready",
+          canReply: true,
           timeline: sessionTurns.get(sid),
         },
       };
@@ -274,24 +277,92 @@ test("minimal bot UI, engine config copy, top pinning, agent bot_create/dispatch
   await page.locator('#bot-manager-modal [data-action="close-modals"]').first().click();
   await page.locator("#bot-manager-modal").waitFor({ state: "detached" });
 
-  // Verify Bot is pinned #1 in Contacts AND Messages list
+  // Verify Bot is #1 in Contacts and clicking avatar, name, or row selects it and shows profile card
+  const evidenceDir = process.env.LMCP_EVIDENCE_DIR || "";
+  if (evidenceDir) mkdirSync(evidenceDir, { recursive: true });
   const firstContactKey = await page.locator('[data-tab-panel="contacts"] [data-contact-key]').first().getAttribute("data-contact-key");
   assert.equal(firstContactKey, `bot:${manualBot.botId}`);
+  const engineRow = page.locator('[data-tab-panel="contacts"] [data-contact-key="engine:codex"]');
+  await engineRow.locator(".mobile-contact-avatar").click();
+  await page.locator('[data-contact-detail-key="engine:codex"]').waitFor();
+  const botRow = page.locator(`[data-tab-panel="contacts"] [data-contact-key="bot:${manualBot.botId}"]`);
+  await botRow.locator(".mobile-contact-title").click();
+  await page.locator(`[data-contact-detail-key="bot:${manualBot.botId}"]`).waitFor();
+  // Also click blank area on row after switching away
+  await engineRow.click();
+  await page.locator('[data-contact-detail-key="engine:codex"]').waitFor();
+  const box = await botRow.boundingBox();
+  assert.ok(box && box.width > 120 && box.height > 30);
+  await page.mouse.click(box.x + box.width - 12, box.y + box.height / 2);
+  await page.locator(`[data-contact-detail-key="bot:${manualBot.botId}"]`).waitFor();
+  if (evidenceDir) await page.screenshot({ path: path.join(evidenceDir, "01-contacts-profile-card.png") });
 
-  await page.locator('[data-action="mobile-switch-tab"][data-mobile-tab="messages"]').first().click();
-  await page.locator('[data-pinned-bots="1"] [data-bot-pin-row="1"]').first().waitFor({ timeout: 5000 });
-  const firstSessionItem = await page.locator("#session-list-region .session-item").first().getAttribute("data-bot-id");
-  assert.equal(firstSessionItem, manualBot.botId);
+  // Click "发消息" in profile card -> directly enters chat page with composer focused, NO modal popup!
+  await page.locator(`[data-contact-detail-key="bot:${manualBot.botId}"] [data-action="chat-bot"]`).click();
+  await page.locator("#composer-input").waitFor({ timeout: 5000 });
+  assert.equal(await page.locator("#bot-manager-modal").count(), 0);
+  assert.equal(await page.locator("#bot-chat-form").count(), 0);
+  await page.waitForFunction(() => document.activeElement?.id === "composer-input", { timeout: 5000 });
+  if (evidenceDir) await page.screenshot({ path: path.join(evidenceDir, "02-direct-bot-chat-focused.png") });
 
-  // Dispatch task to manual Bot via UI chat modal and verify reply
-  await page.locator('[data-pinned-bots="1"] [data-bot-pin-row="1"]').first().click();
-  await page.locator("#bot-chat-form").waitFor();
-  await page.locator("#bot-chat-input").fill("Run manual task");
+  // Send a message right in the main chat pane and verify reply lands in #timeline-region
+  await page.locator("#composer-input").fill("Run manual task");
   const sessionReq = page.waitForResponse((r) => r.url().endsWith(`/api/ui/bots/${manualBot.botId}/session`) && r.request().method() === "POST");
-  await page.locator('#bot-chat-form button[type="submit"]').click();
+  await page.locator('#composer-form button[type="submit"]').click();
   await sessionReq;
-  await page.locator("#bot-chat-history").getByText(/BotAck\(/).waitFor();
-  await page.locator('#bot-manager-modal [data-action="close-modals"]').first().click();
+  await page.locator("#timeline-region").getByText(/BotAck\(/).waitFor({ timeout: 8000 });
+  if (evidenceDir) await page.screenshot({ path: path.join(evidenceDir, "03-bot-chat-reply.png") });
+
+  // Verify Bot is grouped INSIDE its own project section (projA) at position #1 BEFORE ordinary sessions
+  // Seed an ordinary session in projA via UI route override so we prove Bot sorts ABOVE ordinary sessions
+  const normProjA = projA.replaceAll("\\", "/").toLowerCase();
+  const injectOrdinaryAlpha = async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    const ordinary = {
+      id: "codex:ordinary-alpha-1",
+      engine: "codex",
+      sessionId: "ordinary-alpha-1",
+      cwd: projA,
+      projectKey: normProjA,
+      projectPath: projA,
+      projectName: "proj-alpha",
+      title: "Ordinary Alpha Session",
+      preview: "Regular chat in proj-alpha",
+      status: "ready",
+      canReply: true,
+      updatedAt: new Date().toISOString(),
+    };
+    const existing = Array.isArray(body.sessions) ? body.sessions.filter((s) => s?.id !== ordinary.id) : [];
+    body.sessions = [...existing, ordinary];
+    body.stats = {
+      ...(body.stats || {}),
+      totalCount: body.sessions.length,
+      projectGroups: [
+        { key: normProjA, path: projA, name: "proj-alpha", isUngrouped: false, totalCount: body.sessions.length, runningCount: 0, waitingCount: 0, activeCount: 0 },
+      ],
+    };
+    await route.fulfill({ response: res, json: body });
+  };
+  await page.route("**/api/ui/bootstrap?*", injectOrdinaryAlpha);
+  await page.route("**/api/ui/sessions?*", async (route) => {
+    const u = new URL(route.request().url());
+    if (u.searchParams.has("detail")) return route.continue();
+    return injectOrdinaryAlpha(route);
+  });
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.locator('[data-action="mobile-switch-tab"][data-mobile-tab="messages"]').first().click();
+  const projSection = page.locator(".project-section").filter({ hasText: "proj-alpha" }).first();
+  await projSection.waitFor({ timeout: 5000 });
+  const projItems = projSection.locator(".project-section-body .session-item");
+  await projItems.nth(1).waitFor({ timeout: 5000 });
+  assert.equal(await projItems.nth(0).getAttribute("data-bot-id"), manualBot.botId);
+  assert.equal(await projItems.nth(1).getAttribute("data-id"), "codex:ordinary-alpha-1");
+  // Re-open the bound bot session directly from project group and confirm header shows bot name + composer ready
+  await projItems.nth(0).click();
+  await page.locator("#composer-input").waitFor({ timeout: 5000 });
+  assert.match(await page.locator("#detail-header-region .detail-title").innerText(), /Manual UI Bot/);
+  if (evidenceDir) await page.screenshot({ path: path.join(evidenceDir, "04-bot-first-in-project-group.png") });
 
   // 2. Agent self-registration via MCP bot_create + agent_dispatch -> reply
   const agentCreateCall = await registry.callTool(

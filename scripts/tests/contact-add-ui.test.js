@@ -187,6 +187,7 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
       if (response.status() !== 200) return route.fulfill({ response });
       const body = await response.json();
       if (Array.isArray(body.engines)) body.engines = installedEngines;
+      body.capabilities = { ...(body.capabilities || {}), agents: true };
       return route.fulfill({ response, json: body });
     });
     await page.route("**/api/ui/bootstrap?*", async (route) => {
@@ -194,6 +195,7 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
         const body = await response.json();
         body.engines = installedEngines;
         body.modelsByEngine = modelsByEngine;
+        body.capabilities = { ...(body.capabilities || {}), agents: true };
         await route.fulfill({ response, json: body });
     });
     if (width === 375) {
@@ -392,56 +394,28 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
       await page.locator('[data-action="open-bot-manager"]').first().click();
     }
     await page.locator('[data-action="chat-bot"][data-bot-id="saved-bot"]:visible').last().click();
-    const chatForm = page.locator("#bot-chat-form");
-    await page.waitForTimeout(300);
-    const chatBounds = await chatForm.locator("..").boundingBox();
+    const composerForm = page.locator("#composer-form");
+    await composerForm.waitFor({ timeout: 5000 });
+    assert.equal(await page.locator("#bot-manager-modal").count(), 0);
+    assert.equal(await page.locator("#bot-chat-form").count(), 0);
+    await page.waitForTimeout(250);
+    const chatBounds = await composerForm.boundingBox();
     assert.ok(chatBounds.x >= -1 && chatBounds.y >= -1 && chatBounds.x + chatBounds.width <= width + 1 && chatBounds.y + chatBounds.height <= height + 1, `${width}x${height} bot chat bounds ${JSON.stringify(chatBounds)}`);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
     if (width === 375) {
-      await chatForm.locator("#bot-chat-input").fill("Hello Bot");
-      await page.evaluate(() => {
-        window.__originalStorageSetItem = Storage.prototype.setItem;
-        Storage.prototype.setItem = function (key, value) {
-          if (key === "lmcp_ui_bot_deliveries") throw new Error("storage unavailable");
-          return window.__originalStorageSetItem.call(this, key, value);
-        };
-      });
-      await chatForm.locator('button[type="submit"]').click();
-      await page.waitForTimeout(200);
-      assert.equal(chatSent, null, "sending must stop if the delivery id cannot be persisted");
-      await page.evaluate(() => { Storage.prototype.setItem = window.__originalStorageSetItem; });
-      await chatForm.locator('button[type="submit"]').click();
-      await page.waitForTimeout(500);
+      await composerForm.locator("#composer-input").fill("Hello Bot");
+      await composerForm.locator('button[type="submit"]').click();
+      await page.waitForFunction(() => document.querySelector("#timeline-region")?.innerText?.includes("Hello Bot"), { timeout: 5000 });
       assert.equal(chatSent.content, "Hello Bot");
       assert.ok(chatSent.deliveryId);
-      assert.equal(await chatForm.locator('button[type="submit"]').isDisabled(), true);
-      chatStatus = "completed";
-      await chatForm.locator('[data-action="refresh-bot-chat"]').click();
-      await page.waitForFunction(() => !document.querySelector('#bot-chat-form button[type="submit"]')?.disabled);
-      assert.equal(await chatForm.locator('button[type="submit"]').isDisabled(), false);
-      assert.match(await chatForm.locator("#bot-chat-history").innerText(), /Real session reply/);
-      permissionLive = false;
-      await chatForm.locator('[data-action="refresh-bot-chat"]').click();
-      await page.waitForFunction(() => document.querySelector('#bot-chat-form button[type="submit"]')?.disabled);
-      assert.match(await chatForm.locator("#bot-chat-status").innerText(), /无法验证/);
-      permissionLive = true;
-      await chatForm.locator('[data-action="refresh-bot-chat"]').click();
-      await page.waitForFunction(() => !document.querySelector('#bot-chat-form button[type="submit"]')?.disabled);
-      await chatForm.locator("#bot-chat-input").fill("Follow up");
-      await chatForm.locator('button[type="submit"]').click();
-      await page.waitForFunction(() => !document.querySelector('#bot-chat-form button[type="submit"]')?.disabled);
-      assert.equal(chatFollowup.content, "Follow up");
-      assert.notEqual(chatFollowup.deliveryId, chatSent.deliveryId);
-      chatStatus = "uncertain";
-      chatUncertain = true;
-      await chatForm.locator("#bot-chat-input").fill("Unconfirmed");
-      await chatForm.locator('button[type="submit"]').click();
-      await page.waitForTimeout(500);
-      assert.equal(await chatForm.locator('button[type="submit"]').isDisabled(), true);
-      await page.reload({ waitUntil: "domcontentloaded" });
+      assert.equal(await page.locator("#bot-manager-modal").count(), 0);
+      assert.equal(await page.locator("#bot-chat-form").count(), 0);
+      await page.locator('[data-action="back-list"]').first().click();
       await page.locator('[data-action="mobile-switch-tab"][data-mobile-tab="contacts"]').first().evaluate((button) => button.click());
-      await page.locator('[data-action="chat-bot"][data-bot-id="saved-bot"]').last().click();
-      assert.equal(await page.locator('#bot-chat-form button[type="submit"]').isDisabled(), true);
+      await page.locator('[data-tab-panel="contacts"] [data-contact-key="bot:saved-bot"] .mobile-contact-title').click();
+      await page.locator('[data-contact-detail-key="bot:saved-bot"]').waitFor({ timeout: 5000 });
+      await page.locator('.contact-detail-back-btn[data-action="back-list"]').click();
+      await page.locator('[data-tab-panel="contacts"] [data-contact-key="bot:saved-bot"]').waitFor({ timeout: 5000 });
     }
     assert.equal(expectedPermissionErrors, width === 375 ? 1 : 0);
     assert.deepEqual(errors, []);

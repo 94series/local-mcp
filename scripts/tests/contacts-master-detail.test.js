@@ -111,4 +111,25 @@ test("renderDesktopContactDetailMarkup renders clean profile cards for each cont
   });
   assert.match(emptyHtml, /is-empty/);
   assert.match(emptyHtml, /data-action="toggle-pc-sidebar"/);
+
+  const mobileBackHtml = renderDesktopContactDetailMarkup({
+    ...SAMPLE_PROPS,
+    selectedContactKey: "bot:bot_local",
+    showBackButton: true,
+  });
+  assert.match(mobileBackHtml, /contact-detail-back-btn/);
+  assert.match(mobileBackHtml, /data-action="back-list"/);
+});
+
+test("renderMobileContactsTabMarkup keeps disabled bot, external bot, and template rows selectable", () => {
+  const html = renderMobileContactsTabMarkup({
+    ...SAMPLE_PROPS,
+    bots: [
+      { botId: "bot_off", name: "OfflineBot", defaultEngine: "codex", enabled: false },
+      { botId: "bot_ext", name: "Outside", runtimeKind: "external", description: "Remote bot" },
+    ],
+  });
+  assert.match(html, /data-contact-key="bot:bot_off"><button type="button" class="mobile-contact-main-btn" data-action="select-contact" data-bot-id="bot_off">/);
+  assert.match(html, /role="button" tabindex="0" class="mobile-contact-row is-split" data-contact-key="bot:bot_ext"/);
+  assert.match(html, /role="button" tabindex="0" class="mobile-contact-row is-static" data-contact-key="tpl:tpl_1"/);
 });
