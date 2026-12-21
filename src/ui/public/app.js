@@ -4203,11 +4203,18 @@ function clearEngineLaunchPoll(engine) {
   }
 }
 
-function applyEnginesUpdateFromServer(nextEngines, { silentToast = false } = {}) {
+function applyEnginesUpdateFromServer(nextEngines, { silentToast = false, deviceId = "" } = {}) {
   if (!Array.isArray(nextEngines)) return false;
   const prevSig = buildEnginesSignature(state.engines);
   const nextSig = buildEnginesSignature(nextEngines);
   state.engines = nextEngines;
+  const targetDev = String(deviceId || hostUiDeviceId() || "").trim();
+  if (targetDev && state.peerContextById instanceof Map) {
+    const cachedCtx = state.peerContextById.get(targetDev);
+    if (cachedCtx && typeof cachedCtx === "object") {
+      cachedCtx.engines = nextEngines;
+    }
+  }
   const rc = roomCopy();
   const newlyReady = [];
   for (const eng of Array.from(state.launchingEngines)) {
@@ -11534,13 +11541,17 @@ function getActiveWorkspaceProjectContextKey() {
     ? null
     : state.activeDetail || findSessionByIdAndDevice(state.selectedId, state.selectedDeviceId) || null;
   const cwd = (state.activeRoomId && state.activeRoomDetail?.room?.cwd) || detail?.cwd || state.allowedRoots[0] || "";
+  const rawProjectKey =
+    detail?.rawProjectKey ||
+    (detail?.projectKey ? parseDeviceProjectKey(detail.projectKey).rawKey : "") ||
+    "";
   const baseKey = resolveWorkspaceContextKey({
     cwd,
-    projectKey: detail?.projectKey || "",
+    projectKey: rawProjectKey,
     projectName: detail?.projectName || "",
   });
   const devId = state.activeRoomId ? hostUiDeviceId() : activeDetailDeviceId();
-  return devId && baseKey && !baseKey.startsWith(`${devId}${DEVICE_KEY_SEP}`)
+  return isRemoteDeviceId(devId) && baseKey && !baseKey.startsWith(`${devId}${DEVICE_KEY_SEP}`)
     ? `${devId}${DEVICE_KEY_SEP}${baseKey}`
     : baseKey;
 }
@@ -25369,11 +25380,13 @@ async function refreshWebPeers({ silent = true, renderAfter = true } = {}) {
       const wasOnHost = !state.activeDeviceId || (prevHostId && state.activeDeviceId === prevHostId);
       state.hostDeviceId = norm.selfId;
       if (prevHostId && prevHostId !== norm.selfId) {
-        if (state.devicePayloadById.has(prevHostId) && !state.devicePayloadById.has(norm.selfId)) {
-          state.devicePayloadById.set(norm.selfId, state.devicePayloadById.get(prevHostId));
-          state.devicePayloadById.delete(prevHostId);
-        } else if (state.devicePayloadById.has(prevHostId) && state.devicePayloadById.has(norm.selfId)) {
-          state.devicePayloadById.delete(prevHostId);
+        if (state.devicePayloadById instanceof Map) {
+          if (state.devicePayloadById.has(prevHostId) && !state.devicePayloadById.has(norm.selfId)) {
+            state.devicePayloadById.set(norm.selfId, state.devicePayloadById.get(prevHostId));
+            state.devicePayloadById.delete(prevHostId);
+          } else if (state.devicePayloadById.has(prevHostId) && state.devicePayloadById.has(norm.selfId)) {
+            state.devicePayloadById.delete(prevHostId);
+          }
         }
         if (state.selectedDeviceId === prevHostId) {
           state.selectedDeviceId = norm.selfId;
@@ -25415,13 +25428,16 @@ async function refreshWebPeers({ silent = true, renderAfter = true } = {}) {
       state.activeDeviceId !== state.hostDeviceId &&
       !norm.devices.some((d) => d.deviceId === state.activeDeviceId)
     ) {
-      state.deviceFilters = state.deviceFilters.filter((id) => norm.devices.some((d) => d.deviceId === id));
+      if (Array.isArray(state.deviceFilters)) {
+        state.deviceFilters = state.deviceFilters.filter((id) => norm.devices.some((d) => d.deviceId === id));
+      }
       state.activeDeviceId = state.hostDeviceId;
       if (state.selectedDeviceId && !norm.devices.some((d) => d.deviceId === state.selectedDeviceId)) {
         state.selectedDeviceId = state.hostDeviceId;
       }
     }
-    if (state.devicePayloadById.size > 0) {
+    const hasDevicePayloads = state.devicePayloadById instanceof Map && state.devicePayloadById.size > 0;
+    if (hasDevicePayloads && typeof recomputeAggregatedSessions === "function") {
       recomputeAggregatedSessions({ syncStatus: false });
     }
 
@@ -25430,12 +25446,12 @@ async function refreshWebPeers({ silent = true, renderAfter = true } = {}) {
         render({ skipHistorySync: true });
       } else {
         patchDeviceSwitcherOnly();
-        if (state.devicePayloadById.size > 0 || state.mobileTab === "contacts" || state.mobileTab === "me") {
+        if (hasDevicePayloads || state.mobileTab === "contacts" || state.mobileTab === "me") {
           patchSessionListOnly({ force: true });
         }
       }
     }
-    if (hadRemoteOwnPeers && state.authenticated) {
+    if (hadRemoteOwnPeers && state.authenticated && typeof refreshAggregatedPeerSessions === "function") {
       void refreshAggregatedPeerSessions({ background: true, patchAfter: !state.booting });
     }
     schedulePersistBootSnapshot();

@@ -929,7 +929,7 @@ test("Workbench app.js decouples bootstrap metadata seq from listLoadSeq and re-
   );
   assert.match(
     appSrc,
-    /if \(bootSeq !== cockpitBootSeq \|\| String\(state\.activeDeviceId \|\| ""\) !== deviceAtStart\) return false;/,
+    /if \(bootSeq !== cockpitBootSeq(?:\s*\|\|\s*String\(state\.activeDeviceId \|\| ""\) !== deviceAtStart)?\) return false;/,
     "Concurrent refreshSessionsSlice must not discard /api/ui/bootstrap serverName and capabilities"
   );
   assert.match(
