@@ -19,6 +19,7 @@ import {
   isCloudflaredClientCancelNoise,
   isCloudflaredProxyCancelBurstEvent,
   isCloudflaredFakeIpLog,
+  stripLeadingIsoTimestamps,
   classifyLogLineLevel,
   probeLoopbackHttpHealth,
   readLastNonEmptyLogLine,
@@ -696,13 +697,49 @@ test("TUN watchdog preserves hairpin loopback skip without burst, self-heals on 
   });
   t.after(() => mgr.dispose());
 
-  // Verify readLogsPage downgrades isolated cancel lines in tunnelLogPath
+  // Verify readLogsPage downgrades isolated cancel lines in tunnelLogPath and strips duplicate timestamps in message
   await writeFile(mgr.tunnelLogPath, `${cancelPair1}\n${cancelPair2}\n${realErr}\n`, "utf8");
   const parsedLogs = mgr.readLogs("tunnel", 20);
   assert.equal(parsedLogs.length, 3);
   assert.equal(parsedLogs[0].level, "info");
   assert.equal(parsedLogs[1].level, "info");
   assert.equal(parsedLogs[2].level, "error");
+  assert.equal(parsedLogs[0].time, "2026-12-18T04:56:51.288Z");
+  assert.equal(parsedLogs[0].raw, cancelPair1);
+  assert.equal(parsedLogs[0].message.startsWith("ERR "), true, "readLogs must strip duplicate leading ISO timestamps from message");
+  assert.equal(
+    stripLeadingIsoTimestamps(cancelPair2),
+    'ERR failed to proxy HTTP: Incoming request ended abruptly: context canceled'
+  );
+  assert.equal(
+    stripLeadingIsoTimestamps("2026-12-21T02:28:50Z INF Registered tunnel connection connIndex=0"),
+    "INF Registered tunnel connection connIndex=0"
+  );
+
+  // Verify pipeChildLogs suppresses cancel noise from disk/events while keeping onLine and avoiding duplicate timestamps
+  const pipedEvents = [];
+  const seenByHook = [];
+  const pipeLogFile = path.join(dir, "pipe-tunnel.log");
+  const fakeOut = new PassThrough();
+  const fakeErr = new PassThrough();
+  const prevGen = mgr.generation;
+  mgr.on("log-line", (ev) => pipedEvents.push(ev));
+  mgr.pipeChildLogs("tunnel", prevGen, { stdout: fakeOut, stderr: fakeErr }, pipeLogFile, (line) => {
+    seenByHook.push(line);
+  });
+  fakeErr.write(`${cancelPair1.slice(25)}\n`);
+  fakeErr.write(`${cancelPair2.slice(25)}\n`);
+  fakeErr.write("2026-12-21T02:28:51Z ERR real tunnel failure\n");
+  fakeOut.write("plain stdout message\n");
+  fakeOut.end();
+  fakeErr.end();
+  await delay(80);
+  const pipeDiskLines = (await readFile(pipeLogFile, "utf8")).trim().split(/\r?\n/);
+  assert.equal(seenByHook.length, 4, "onLine must still receive every line including cancel noise for Watchdog");
+  assert.equal(pipeDiskLines.length, 2, "pipeChildLogs must suppress client cancel noise from disk");
+  assert.equal(pipeDiskLines[0], "2026-12-21T02:28:51Z ERR real tunnel failure", "pipeChildLogs must not duplicate existing ISO timestamp");
+  assert.match(pipeDiskLines[1], /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+Z plain stdout message$/);
+  assert.equal(pipedEvents.length, 2, "pipeChildLogs must suppress client cancel noise from log-line events");
 
   const makeFakeChild = () => {
     const child = new EventEmitter();
