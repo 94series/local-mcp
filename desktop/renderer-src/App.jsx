@@ -9401,13 +9401,17 @@ export default function App() {
                           <span className="min-w-0 truncate font-mono text-[13.5px] text-muted-foreground select-text">
                             {row.value}
                           </span>
-                          <div className="grid shrink-0 grid-flow-col auto-cols-[minmax(64px,auto)] items-center gap-0.5">
+                          <div className="grid w-[262px] shrink-0 grid-cols-[128px_128px] items-center gap-1.5">
                             {row.onAction && (
                               <Button
                                 type="button"
                                 variant="outline"
                                 size="xs"
-                                className="w-full min-w-[64px] gap-0.5 px-1.5"
+                                className={
+                                  row.copyText
+                                    ? "w-[128px] gap-1 px-2"
+                                    : "col-start-2 w-[128px] gap-1 px-2"
+                                }
                                 title={row.actionTitle}
                                 onClick={row.onAction}
                               >
@@ -9425,7 +9429,7 @@ export default function App() {
                                 type="button"
                                 variant="outline"
                                 size="xs"
-                                className="w-full min-w-[64px] px-1.5"
+                                className="w-[128px] px-2"
                                 onClick={async () => {
                                   await api.invoke("copyText", { text: row.copyText });
                                   pushToast(row.copyToast);
