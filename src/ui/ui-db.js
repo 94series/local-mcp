@@ -60,6 +60,27 @@ function getSqliteSync() {
   return cachedSqliteModule;
 }
 
+export const PROJECT_GROUP_SORT_HALF_LIFE_DAYS = 7;
+
+export function computeProjectGroupScore(group, nowMs = Date.now()) {
+  const totalCount = Math.max(0, Number(group?.totalCount) || 0);
+  const lastActiveMs = Number(group?.lastActiveMs) || 0;
+  if (totalCount <= 0 || lastActiveMs <= 0) return 0;
+  const ageDays = Math.max(0, (nowMs - lastActiveMs) / DAY_MS);
+  const recencyDecay = Math.pow(0.5, ageDays / PROJECT_GROUP_SORT_HALF_LIFE_DAYS);
+  const volumeWeight = Math.log2(1 + totalCount);
+  return volumeWeight * recencyDecay;
+}
+
+export function compareProjectGroups(a, b, nowMs = Date.now()) {
+  if (a.isUngrouped !== b.isUngrouped) return a.isUngrouped ? 1 : -1;
+  if ((a.activeCount > 0) !== (b.activeCount > 0)) return a.activeCount > 0 ? -1 : 1;
+  const scoreDiff = computeProjectGroupScore(b, nowMs) - computeProjectGroupScore(a, nowMs);
+  if (Math.abs(scoreDiff) > 1e-9) return scoreDiff;
+  if (b.lastActiveMs !== a.lastActiveMs) return b.lastActiveMs - a.lastActiveMs;
+  return b.totalCount - a.totalCount;
+}
+
 export function parseSessionFilterValues(raw, { splitComma = false } = {}) {
   const list = Array.isArray(raw) ? raw : raw !== undefined && raw !== null ? [raw] : [];
   const out = [];
@@ -2041,12 +2062,7 @@ export function openUiDb(dbPath) {
           lastActiveMs: Number(g.last_active_ms || 0),
         };
       })
-      .sort((a, b) => {
-        if (a.isUngrouped !== b.isUngrouped) return a.isUngrouped ? 1 : -1;
-        if ((a.activeCount > 0) !== (b.activeCount > 0)) return a.activeCount > 0 ? -1 : 1;
-        if (b.lastActiveMs !== a.lastActiveMs) return b.lastActiveMs - a.lastActiveMs;
-        return b.totalCount - a.totalCount;
-      });
+      .sort((a, b) => compareProjectGroups(a, b, nowMs));
 
     const matchParts = [...whereParts];
     const matchParams = [...params];

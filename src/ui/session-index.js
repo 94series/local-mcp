@@ -8,7 +8,7 @@ import {
   stripExtendedPathPrefix,
 } from "../agents/project-grouping.js";
 import { convertCodexHistoryItems } from "./tool-normalizer.js";
-import { parseSessionFilterValues } from "./ui-db.js";
+import { compareProjectGroups, parseSessionFilterValues } from "./ui-db.js";
 import { extractAttachmentsFromTextMetadata, summarizeTitle } from "./sessions/io-cache.js";
 
 const DAY_MS = 86_400_000;
@@ -770,12 +770,7 @@ export function paginateSessionsIndex(
     g.items.push(s);
   }
 
-  const sortedGroups = Array.from(groupMap.values()).sort((a, b) => {
-    if (a.isUngrouped !== b.isUngrouped) return a.isUngrouped ? 1 : -1;
-    if ((a.activeCount > 0) !== (b.activeCount > 0)) return a.activeCount > 0 ? -1 : 1;
-    if (b.lastActiveMs !== a.lastActiveMs) return b.lastActiveMs - a.lastActiveMs;
-    return b.totalCount - a.totalCount;
-  });
+  const sortedGroups = Array.from(groupMap.values()).sort((a, b) => compareProjectGroups(a, b, nowMs));
 
   // Apply explicit projectFilter(s) if set (supports single or multi-select)
   const projList = parseSessionFilterValues(projectFilters ?? projectFilter, { splitComma: false });

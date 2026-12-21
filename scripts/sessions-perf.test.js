@@ -3117,3 +3117,90 @@ test("codex live quota: wham/usage overrides stale rollout, app-server fallback 
   assert.equal(rlCalls, 2, "manual forceRefresh must bypass breaker and retry");
   assert.equal(forcedOv.engines.find((e) => e.engine === "codex")?.buckets?.[0]?.remainingPercent, 39);
 });
+
+test("project groups sort by weighted session count and recency identically across memory and sqlite", async (t) => {
+  const { paginateSessionsIndex } = await import("../src/ui/session-index.js");
+  const { openUiDb, compareProjectGroups, computeProjectGroupScore } = await import("../src/ui/ui-db.js");
+
+  const DAY_MS = 86_400_000;
+  const now = Date.parse("2026-12-22T00:00:00.000Z");
+  const makeSessions = (projKey, projName, count, ageDays, status = "ready") => {
+    const mtimeMs = now - ageDays * DAY_MS;
+    return Array.from({ length: count }, (_, i) => ({
+      id: `codex:${projName}-${i}`,
+      engine: "codex",
+      sessionId: `${projName}-${i}`,
+      title: `${projName} ${i}`,
+      cwd: projKey,
+      projectKey: projKey,
+      projectName: projName,
+      projectPath: projKey,
+      status: i === 0 ? status : "ready",
+      mtimeMs,
+      updatedAt: new Date(mtimeMs).toISOString(),
+    }));
+  };
+
+  const projects = [
+    { key: "/repo/active-main", name: "active-main", path: "/repo/active-main" },
+    { key: "/repo/active-new", name: "active-new", path: "/repo/active-new" },
+    { key: "/repo/probe-1d", name: "probe-1d", path: "/repo/probe-1d" },
+    { key: "/repo/official-site", name: "official-site", path: "/repo/official-site" },
+    { key: "/repo/creator", name: "creator", path: "/repo/creator" },
+    { key: "/repo/stale-huge", name: "stale-huge", path: "/repo/stale-huge" },
+    { key: "/repo/fresh-1", name: "fresh-1", path: "/repo/fresh-1" },
+  ];
+
+  const sessions = [
+    ...makeSessions("/repo/active-main", "active-main", 50, 0.2, "running"),
+    ...makeSessions("/repo/active-new", "active-new", 1, 0.1, "waiting"),
+    ...makeSessions("/repo/probe-1d", "probe-1d", 1, 1),
+    ...makeSessions("/repo/official-site", "official-site", 6, 3),
+    ...makeSessions("/repo/creator", "creator", 200, 1),
+    ...makeSessions("/repo/stale-huge", "stale-huge", 600, 30),
+    ...makeSessions("/repo/fresh-1", "fresh-1", 1, 0),
+    {
+      id: "codex:ungrouped-0",
+      engine: "codex",
+      sessionId: "ungrouped-0",
+      title: "ungrouped 0",
+      cwd: "",
+      projectKey: "",
+      projectName: "",
+      projectPath: "",
+      status: "ready",
+      mtimeMs: now,
+      updatedAt: new Date(now).toISOString(),
+    },
+  ];
+
+  const memPage = paginateSessionsIndex(sessions, projects, { view: "projects", nowMs: now });
+  const memOrder = memPage.stats.projectGroups.map((g) => (g.isUngrouped ? "__ungrouped__" : g.name));
+
+  // Verify expected weighted order:
+  // active groups first (active-main > active-new), then creator (200@1d) > official-site (6@3d) > fresh-1 (1@0d) > probe-1d (1@1d) > stale-huge (600@30d) > ungrouped
+  const expected = ["active-main", "active-new", "creator", "official-site", "fresh-1", "probe-1d", "stale-huge", "__ungrouped__"];
+  assert.deepEqual(memOrder, expected);
+
+  // Score sanity checks
+  assert.ok(
+    computeProjectGroupScore({ totalCount: 6, lastActiveMs: now - 3 * DAY_MS }, now) >
+      computeProjectGroupScore({ totalCount: 1, lastActiveMs: now - 1 * DAY_MS }, now),
+    "6-session project from 3d ago must outrank 1-session probe from 1d ago"
+  );
+  assert.ok(
+    computeProjectGroupScore({ totalCount: 1, lastActiveMs: now }, now) >
+      computeProjectGroupScore({ totalCount: 600, lastActiveMs: now - 30 * DAY_MS }, now),
+    "fresh project today must outrank dormant 600-session repo from 30d ago"
+  );
+  assert.ok(compareProjectGroups({ isUngrouped: false, activeCount: 0, totalCount: 1, lastActiveMs: now }, { isUngrouped: true, activeCount: 5, totalCount: 999, lastActiveMs: now }, now) < 0);
+
+  // SQLite ui-db path must match memory order identically
+  const dir = await realpath(await temporary(t));
+  const db = openUiDb(path.join(dir, "ui-cache.sqlite"));
+  t.after(() => db.close());
+  db.upsertSessions(sessions);
+  const dbPage = db.querySessions({ view: "projects", projects, nowMs: now });
+  const dbOrder = dbPage.stats.projectGroups.map((g) => (g.isUngrouped ? "__ungrouped__" : g.name));
+  assert.deepEqual(dbOrder, expected);
+});
