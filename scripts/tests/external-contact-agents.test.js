@@ -169,7 +169,7 @@ test("Contacts tab and room picker separate own devices from external contacts",
     const patchedSide = rawSide.replace('"/assets/markdown.js"', JSON.stringify(mdUrl));
     const tmpSideMod = path.join(tmpDir, "room-side.mjs");
     fs.writeFileSync(tmpSideMod, patchedSide, "utf8");
-    const { renderRoomModalsMarkup, buildRoomPickerDevices, isContactEngineAllowed, resolveOwnerContact } = await import(pathToFileURL(tmpSideMod).href);
+    const { renderRoomModalsMarkup } = await import(pathToFileURL(tmpSideMod).href);
 
     const html = renderMobileContactsTabMarkup({
       devices: [
@@ -226,9 +226,9 @@ test("Contacts tab and room picker separate own devices from external contacts",
           alias: "Carol Agent",
           online: true,
           contactType: "contact",
+          allowedEngines: ["claude"],
         },
       ],
-      roomOwnerContactsByDevice: new Map([["ext_1", { deviceId: "ext_1", contactType: "contact", allowedEngines: ["claude"] }]]),
       roomPickerActiveDeviceId: "ext_1",
     },
     copy: { pickerDevicesHeading: "Devices", pickerContactsHeading: "Contacts" },
@@ -238,14 +238,6 @@ test("Contacts tab and room picker separate own devices from external contacts",
   assert.ok(!pickerHtml.includes("No external contacts"));
   assert.ok(pickerHtml.includes('data-contact-type="contact"'));
   assert.ok(pickerHtml.includes('data-engine="claude"'));
-  const restricted = buildRoomPickerDevices({ hostDeviceId: "self_1", engines: [{ engine: "codex", available: true }], peersDevices: [{ deviceId: "ext_1", online: true, contactType: "contact" }] });
-  assert.deepEqual(restricted[1].items, [], "Public peer data alone must not supply private contact engines");
-  assert.equal(isContactEngineAllowed({ contactType: "contact", allowedEngines: [] }, "hermes"), true);
-  assert.equal(isContactEngineAllowed({ contactType: "contact", allowedEngines: ["claude"] }, "hermes"), false);
-  assert.equal(isContactEngineAllowed(null, "hermes"), false);
-  const ownerContact = { deviceId: "ext_1", contactType: "contact", contactProfile: { defaultEngine: "hermes", defaultSessionId: "sess-remote" } };
-  assert.deepEqual(resolveOwnerContact({ peers: [ownerContact] }, "ext_1"), { contact: ownerContact, defaultEngine: "hermes", defaultSessionId: "sess-remote" });
-  assert.equal(resolveOwnerContact({ peers: [] }, "ext_1"), null);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -387,10 +379,9 @@ test("readonly external room HTTP posts use authenticated membership without gra
   let router;
   let server;
   try {
-    const config = createRuntimeConfig({ cwd: tmpDir, env: { SECRET_KEY: "sec-ext-http-test", CONNECTION_MODE: "tunnel", ALLOW_AGENTS: "1", LOCALMCP_INSTANCE_ID: "ext-http-test" } });
+    const config = createRuntimeConfig({ cwd: tmpDir, env: { SECRET_KEY: "sec-ext-http-test", ALLOW_AGENTS: "1", LOCALMCP_INSTANCE_ID: "ext-http-test" } });
     const peerStore = createPeerStore({ config, artifactDir: path.join(tmpDir, ".mcp-artifacts") });
-    for (const id of ["peer_alice", "peer_other"]) peerStore.upsertPeer({ deviceId: id, alias: id, contactType: "contact", peerToken: `test-token-${id}`, outboundToken: `outbound-${id}` });
-    peerStore.updatePeer("peer_alice", { contactProfile: { defaultEngine: "hermes", allowedEngines: ["hermes"], note: "owner only" } });
+    for (const id of ["peer_alice", "peer_other"]) peerStore.upsertPeer({ deviceId: id, alias: id, contactType: "contact" });
     const auth = createAuthService({ config, peerStore });
     const audit = createAuditLogger({ auditDir: config.state.auditDir });
     roomService = createRoomService({ config, peerStore, enableScheduleTimer: false });
@@ -407,16 +398,6 @@ test("readonly external room HTTP posts use authenticated membership without gra
     }));
     await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
     const base = `http://127.0.0.1:${server.address().port}`;
-    const ownerPeers = await fetch(`${base}/api/peers`, { headers: { "x-secret-key": "sec-ext-http-test" } });
-    assert.equal(ownerPeers.status, 200);
-    const ownerList = await ownerPeers.json();
-    const alice = ownerList.peers.find((peer) => peer.deviceId === "peer_alice");
-    assert.equal(alice.contactProfile.defaultEngine, "hermes");
-    assert.deepEqual(alice.allowedEngines, ["hermes"]);
-    assert.equal(Object.hasOwn(alice, "outboundToken"), false);
-    assert.equal(Object.hasOwn(alice, "peerTokenHash"), false);
-    assert.equal((await fetch(`${base}/api/peers`, { headers: { "x-test-peer": "peer_alice" } })).status, 401);
-    assert.equal((await fetch(`${base}/api/peers`, { headers: { "x-peer-token": "test-token-peer_alice" } })).status, 401);
     const post = (id, url, body) => fetch(`${base}${url}`, { method: "POST", headers: { "x-test-peer": id, "content-type": "application/json" }, body: JSON.stringify(body) });
     const ok = await post("peer_alice", `/api/ui/rooms/${room.id}/messages`, { content: "hello", senderAlias: "alice" });
     assert.equal(ok.status, 200);

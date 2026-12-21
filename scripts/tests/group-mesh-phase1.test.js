@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
+import { runInNewContext } from "node:vm";
 
 import { createAgentHub } from "../../src/agents/hub.js";
 import { createAuditLogger } from "../../src/core/audit.js";
@@ -1754,6 +1755,76 @@ with sync_playwright() as p:
   assert.ok(String(pyRes.stdout || "").includes("GROUP_MESH_7VP_OK"));
 });
 
+test("Group Picker ignores late peer snapshots and rechecks remote engines before submission", async () => {
+  const source = readFileSync(path.join(process.cwd(), "src", "ui", "public", "app.js"), "utf8");
+  const extract = (start, end) => {
+    const from = source.indexOf(start);
+    const to = source.indexOf(end, from + start.length);
+    assert.ok(from >= 0 && to > from, `Missing application function: ${start}`);
+    return source.slice(from, to);
+  };
+  const refreshSource = extract("function normalizePeerDevicesPayload(data) {", "async function loadWebPeersMgmtState(");
+  const validateSource = extract("async function roomPickerSelectionsStillValid(items) {", "async function ensureRoomDeviceProjectsLoaded(");
+  const makePeer = (extra = {}) => ({ deviceId: "remote", online: true, permission: "full", contactType: "device", ownerAccess: true, ...extra });
+  const pending = [];
+  const state = {
+    hostDeviceId: "host", activeDeviceId: "host", peersDevices: [makePeer()],
+    roomEnginesByDevice: new Map([["remote", { status: "ready", engines: [{ engine: "hermes", available: true }] }]]),
+    roomPickerSelected: new Map([["remote::hermes", { deviceId: "remote", engine: "hermes" }]]),
+    roomModal: "create-room", activeRoomId: "",
+  };
+  const sandbox = {
+    state, Map, cockpitBootSeq: 1, webPeersEpoch: 1, webPeersRequestSeq: 0, initialBootstrapInFlight: false,
+    resolveApiOrigin: () => "test-origin", schedulePersistBootSnapshot: () => {},
+    unifiedFetch: () => new Promise((resolve) => pending.push(resolve)),
+    resolveRoomSelfDeviceId: () => "host", apiFetch: () => {},
+  };
+  runInNewContext(`${refreshSource}\nthis.refreshPeers = refreshWebPeers;`, sandbox);
+  const payload = (peer) => ({ ok: true, json: async () => ({ ok: true, self: { deviceId: "host" }, devices: [peer] }) });
+  for (const changed of [makePeer({ online: false, status: "offline" }), makePeer({ permission: "readonly", ownerAccess: false })]) {
+    state.peersDevices = [makePeer()];
+    state.roomEnginesByDevice = new Map([["remote", { status: "ready", engines: [{ engine: "hermes", available: true }] }]]);
+    const older = sandbox.refreshPeers({ renderAfter: false });
+    const newer = sandbox.refreshPeers({ renderAfter: false });
+    const resolveOlder = pending.shift();
+    const resolveNewer = pending.shift();
+    resolveNewer(payload(changed));
+    assert.equal(await newer, true);
+    resolveOlder(payload(makePeer()));
+    assert.equal(await older, false, "An older response cannot overwrite a newer refresh");
+    assert.equal(state.peersDevices.find((peer) => peer.deviceId === "remote").permission, changed.permission);
+    assert.equal(state.peersDevices.find((peer) => peer.deviceId === "remote").online, changed.online);
+    assert.equal(state.roomEnginesByDevice.has("remote"), false, "Changed peer invalidates the cached engines");
+  }
+  sandbox.refreshWebPeers = async () => true;
+  runInNewContext(`${validateSource}\nthis.validateSelection = roomPickerSelectionsStillValid;`, sandbox);
+  const selected = [{ deviceId: "remote", contactType: "device", engine: "hermes" }];
+  const reset = () => {
+    state.peersDevices = [makePeer()];
+    state.roomEnginesByDevice = new Map([["remote", { status: "ready", engines: [{ engine: "hermes", available: true }] }]]);
+  };
+  reset();
+  sandbox.loadPeerEngineViews = async () => [];
+  assert.equal(await sandbox.validateSelection(selected), false, "An engine removed after picker load is rejected");
+  reset();
+  sandbox.loadPeerEngineViews = async () => [{ engine: "hermes", available: true }];
+  assert.equal(await sandbox.validateSelection(selected), true);
+  reset();
+  let finish;
+  let markStarted;
+  const started = new Promise((resolve) => { markStarted = resolve; });
+  sandbox.loadPeerEngineViews = () => {
+    markStarted();
+    return new Promise((resolve) => { finish = resolve; });
+  };
+  const checking = sandbox.validateSelection(selected);
+  await started;
+  state.peersDevices = [makePeer({ online: false })];
+  state.roomEnginesByDevice.delete("remote");
+  finish([{ engine: "hermes", available: true }]);
+  assert.equal(await checking, false, "A device going offline during the fresh check is rejected");
+});
+
 test("Group Picker uses each peer's engines and preserves cross-device selections", async () => {
   const modPath = path.join(process.cwd(), "src", "ui", "public", "room-side-module.js");
   const mdPath = path.join(process.cwd(), "src", "ui", "public", "markdown.js");
@@ -1837,6 +1908,11 @@ test("Group Picker uses each peer's engines and preserves cross-device selection
   assert.equal(missing[1].items.length, 0, "Missing remote engines must not fall back to local engines");
   const unavailable = mod.buildRoomPickerDevices({ ...baseState, peersDevices: [baseState.peersDevices[0], { ...baseState.peersDevices[1], engines: [{ engine: "hermes", available: false }] }] });
   assert.equal(unavailable[1].items.length, 0, "Unavailable remote engines cannot be selected");
+  const existingContact = mod.buildRoomPickerDevices({
+    ...baseState,
+    peersDevices: [baseState.peersDevices[0], { deviceId: "contact-1", contactType: "contact", online: true, status: "online", engines: [] }],
+  });
+  assert.deepEqual(existingContact[1].items.map((item) => item.engine), ["codex", "claude"], "Existing external contact fallback remains unchanged");
   const activeRemote = mod.buildRoomPickerDevices({
     ...baseState,
     activeDeviceId: "dev-mac",

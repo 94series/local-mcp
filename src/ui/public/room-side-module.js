@@ -49,6 +49,15 @@ function stripDeviceWrapper(rawLabel) {
   return match && match[1].trim() ? match[1].trim() : text;
 }
 
+const COMMON_FALLBACK_ENGINES = [
+  { engine: "codex", available: true },
+  { engine: "claude", available: true },
+  { engine: "antigravity", available: true },
+  { engine: "gemini", available: true },
+  { engine: "opencode", available: true },
+  { engine: "cursor", available: true },
+];
+
 function isPeerDeviceOnline(d) {
   return Boolean(
     d &&
@@ -95,25 +104,10 @@ export async function loadPeerEngineViews(deviceId, fetchApi) {
     }));
 }
 
-export function isContactEngineAllowed(contact, engine) {
-  if (!contact || contact.contactType !== "contact") return false;
-  const configured = contact.allowedEngines || contact.contactProfile?.allowedEngines || [];
-  return Array.isArray(configured) && (!configured.length || configured.includes(engine));
-}
-
-export function resolveOwnerContact(ownerPeers, deviceId) {
-  const contact = Array.isArray(ownerPeers?.peers)
-    ? ownerPeers.peers.find((item) => item?.deviceId === deviceId && item.contactType === "contact") : null;
-  if (!contact) return null;
-  return {
-    contact,
-    defaultEngine: String(contact.contactProfile?.defaultEngine || contact.allowedEngines?.[0] || "").trim(),
-    defaultSessionId: String(contact.contactProfile?.defaultSessionId || "").trim(),
-  };
-}
-
 export function buildRoomPickerDevices(state, engineLabel = (e) => e) {
   const allEngines = Array.isArray(state?.engines) ? state.engines : [];
+  const contactInstalled = allEngines.filter((e) => e && e.engine && Boolean(e.available || e.cliReady || e.running));
+  const contactFallback = contactInstalled.length ? contactInstalled : COMMON_FALLBACK_ENGINES;
   const rawDevices = Array.isArray(state?.peersDevices) ? state.peersDevices : [];
   const selfDevice = rawDevices.find((d) => d && d.isSelf) || null;
   const selfId = selfDevice?.deviceId || state?.hostDeviceId || state?.deviceId || "local";
@@ -143,7 +137,7 @@ export function buildRoomPickerDevices(state, engineLabel = (e) => e) {
         contactType: dev.contactType === "contact" ? "contact" : "device",
         engine: eng.engine,
         engineName: engineLabel(eng.engine),
-        models: dev.isSelf && activeId === selfId ? resolveMemberModelOptions(state?.modelsByEngine, eng.engine) : [],
+        models: dev.contactType === "contact" || (dev.isSelf && activeId === selfId) ? resolveMemberModelOptions(state?.modelsByEngine, eng.engine) : [],
       })),
     };
   };
@@ -164,15 +158,21 @@ export function buildRoomPickerDevices(state, engineLabel = (e) => e) {
     const remoteState = state?.roomEnginesByDevice instanceof Map ? state.roomEnginesByDevice.get(d.deviceId) : null;
     let engs = online ? normalizeDeviceEngines(remoteState?.engines ?? d.engines) : [];
     if (online && cType === "contact") {
-      const ownerContact = state?.roomOwnerContactsByDevice instanceof Map ? state.roomOwnerContactsByDevice.get(d.deviceId) : null;
-      const allowed = Array.isArray(ownerContact?.allowedEngines) && ownerContact.allowedEngines.length > 0
-        ? ownerContact.allowedEngines
-        : Array.isArray(ownerContact?.contactProfile?.allowedEngines) && ownerContact.contactProfile.allowedEngines.length > 0
-        ? ownerContact.contactProfile.allowedEngines
-        : ownerContact?.contactProfile?.defaultEngine
-        ? [ownerContact.contactProfile.defaultEngine]
+      const raw = Array.isArray(d.engines) ? d.engines.map((e) => typeof e === "string" ? { engine: e.trim(), available: true } : e).filter((e) => e?.engine) : [];
+      const usable = raw.filter((e) => Boolean(e.available || e.cliReady || e.running));
+      engs = usable.length ? usable : raw.length ? raw : contactFallback;
+      const allowed = Array.isArray(d.allowedEngines) && d.allowedEngines.length > 0
+        ? d.allowedEngines
+        : Array.isArray(d.contactProfile?.allowedEngines) && d.contactProfile.allowedEngines.length > 0
+        ? d.contactProfile.allowedEngines
+        : d.contactProfile?.defaultEngine
+        ? [d.contactProfile.defaultEngine]
         : [];
-      engs = allowed.map((engine) => ({ engine }));
+      if (allowed.length > 0) {
+        const allowSet = new Set(allowed.map((x) => String(x || "").trim().toLowerCase()));
+        const filtered = engs.filter((e) => allowSet.has(String(e.engine || "").toLowerCase()));
+        engs = filtered.length > 0 ? filtered : allowed.map((eng) => ({ engine: eng }));
+      }
     }
     return mapDevice(
       {
