@@ -37,6 +37,7 @@ import {
 import { applyPatchOperations } from "./apply-patch.js";
 
 const MAX_LINE_READ_FILE_BYTES = 16 * 1024 * 1024;
+const MAX_BATCH_READ_RESPONSE_BYTES = 1024 * 1024;
 const MAX_STAT_HASH_BYTES = 50 * 1024 * 1024;
 const MAX_TRANSFER_CHUNK_BYTES = 1048576;
 const MAX_DOWNLOAD_BYTES = 200 * 1024 * 1024;
@@ -284,11 +285,12 @@ export function createFilesystemTools({ config, auth }) {
     {
       name: "read_file",
       title: "Read file",
-      description: "Read file by line or byte range.",
+      description: "Read file/batch by line or byte; batch checks UTF-8; base64 ignores lines; 1 MiB cap excludes RPC.",
       inputSchema: {
         type: "object",
         properties: {
-          path: { type: "string", minLength: 1 },
+          path: { type: "string", minLength: 1, description: "One path; xor paths." },
+          paths: { type: "array", minItems: 1, maxItems: 20, items: { type: "string", minLength: 1, maxLength: 4096 }, description: "1-20 paths; xor path." },
           encoding: { type: "string", enum: ["utf8", "base64"] },
           maxBytes: { type: "integer", minimum: 1, maximum: 1048576 },
           offset: { type: "integer", minimum: 0 },
@@ -299,13 +301,77 @@ export function createFilesystemTools({ config, auth }) {
           maxLines: { type: "integer", minimum: 1, maximum: 2000 },
           withLineNumbers: { type: "boolean" },
         },
-        required: ["path"],
         additionalProperties: false,
       },
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false, idempotentHint: true },
       _meta: toolMeta("Reading local file", "Local file read"),
-      async handler(args, { authContext }) {
+      handler: async function readFileHandler(args, { authContext, captureRawBytes, strictBatchUtf8 = false } = {}) {
         auth.requireReadAuth(authContext);
+        const hasPath = Object.hasOwn(args, "path");
+        const hasPaths = Object.hasOwn(args, "paths");
+        if (hasPath === hasPaths) throw new Error("Specify exactly one of path or paths.");
+        if (hasPaths) {
+          if (!Array.isArray(args.paths) || args.paths.length < 1 || args.paths.length > 20 ||
+              args.paths.some((p) => typeof p !== "string" || p.length < 1 || p.length > 4096)) {
+            throw new Error("paths must contain 1 to 20 valid paths.");
+          }
+          const results = args.paths.map((_, index) => ({ index, ok: false, code: "BATCH_LIMIT" }));
+          const payload = { results, responseLimitBytes: MAX_BATCH_READ_RESPONSE_BYTES, responseLimitScope: "tool_result_json" };
+          const render = () => okResult(JSON.stringify(payload), payload);
+          const resultSize = () => Buffer.byteLength(JSON.stringify(render()), "utf8");
+          const { paths: _paths, ...fileArgs } = args;
+          for (let index = 0; index < args.paths.length; index += 1) {
+            try {
+              let rawBytes;
+              const full = await readFileHandler({ ...fileArgs, path: args.paths[index] }, { authContext, strictBatchUtf8: true, captureRawBytes: (bytes) => { rawBytes = bytes; } });
+              const original = full.structuredContent;
+              if (original.encoding === "utf8" && rawBytes) {
+                try { new TextDecoder("utf-8", { fatal: true }).decode(rawBytes); }
+                catch { const error = new Error("Invalid UTF-8 bytes."); error.code = "BATCH_UTF8_INVALID"; throw error; }
+              }
+              results[index] = { index, ok: true, file: original, limitedByBatchBudget: false };
+              if (resultSize() <= MAX_BATCH_READ_RESPONSE_BYTES) continue;
+              if (!Object.hasOwn(original, "byteOffset")) {
+                results[index] = { index, ok: false, code: "BATCH_LIMIT", reason: "USE_SMALLER_RANGE_OR_BYTE_OFFSET" };
+                if (resultSize() > MAX_BATCH_READ_RESPONSE_BYTES) results[index] = { index, ok: false, code: "BATCH_LIMIT" };
+                continue;
+              }
+              if (!rawBytes) {
+                results[index] = { index, ok: false, code: "BATCH_LIMIT" };
+                continue;
+              }
+              const encoded = original.encoding === "base64";
+              const makePartial = (length) => {
+                let end = length;
+                if (!encoded) while (end > 0 && end < rawBytes.length && (rawBytes[end] & 0xc0) === 0x80) end -= 1;
+                const nextOffset = original.byteOffset + end;
+                const eof = nextOffset >= original.size;
+                return { index, ok: true, file: { ...original, content: rawBytes.subarray(0, end).toString(encoded ? "base64" : "utf8"), bytesRead: end, nextOffset, eof, truncated: !eof }, limitedByBatchBudget: end < rawBytes.length };
+              };
+              let low = 0;
+              let high = rawBytes.length;
+              while (low < high) {
+                const mid = Math.ceil((low + high) / 2);
+                results[index] = makePartial(mid);
+                if (resultSize() <= MAX_BATCH_READ_RESPONSE_BYTES) low = mid;
+                else high = mid - 1;
+              }
+              const partial = makePartial(low);
+              if (partial.file.bytesRead < 1) {
+                results[index] = { index, ok: false, code: "BATCH_LIMIT" };
+                continue;
+              }
+              results[index] = partial;
+              if (resultSize() > MAX_BATCH_READ_RESPONSE_BYTES) results[index] = { index, ok: false, code: "BATCH_LIMIT" };
+            } catch (error) {
+              results[index] = error?.code === "BATCH_UTF8_INVALID"
+                ? { index, ok: false, code: "UTF8_BYTES_INVALID", retryEncoding: "base64", byteOffset: Math.max(0, Number(args.byteOffset) || 0) }
+                : { index, ok: false, code: "READ_FAILED" };
+              if (resultSize() > MAX_BATCH_READ_RESPONSE_BYTES) results[index] = { index, ok: false, code: "BATCH_LIMIT" };
+            }
+          }
+          return render();
+        }
         if (!args.path || typeof args.path !== "string") {
           throw new Error("path is required.");
         }
@@ -338,7 +404,15 @@ export function createFilesystemTools({ config, auth }) {
               `File size (${info.size} bytes) exceeds line-range read limit (${MAX_LINE_READ_FILE_BYTES} bytes). Use byteOffset or transfer_file read_chunk instead.`
             );
           }
-          const raw = await readFile(filePath, "utf8");
+          let raw;
+          if (strictBatchUtf8) {
+            const bytes = await readFile(filePath);
+            try { new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
+            catch { const error = new Error("Invalid UTF-8 bytes."); error.code = "BATCH_UTF8_INVALID"; throw error; }
+            raw = bytes.toString("utf8");
+          } else {
+            raw = await readFile(filePath, "utf8");
+          }
           const normalized = raw.replace(/\r\n/g, "\n");
           const allLines = normalized === "" ? [] : normalized.split("\n");
           if (allLines.length > 0 && normalized.endsWith("\n")) allLines.pop();
@@ -452,6 +526,7 @@ export function createFilesystemTools({ config, auth }) {
         } finally {
           await handle.close();
         }
+        if (typeof captureRawBytes === "function") captureRawBytes(buf);
         const content = buf.toString(encoding);
         const nextOffset = byteOffset + buf.length;
         const eof = nextOffset >= info.size;
@@ -472,7 +547,7 @@ export function createFilesystemTools({ config, auth }) {
     {
       name: "write_file",
       title: "Write file",
-      description: "Create, overwrite (default mode), or append UTF-8/base64 file.",
+      description: "Write/append UTF-8/base64 file.",
       inputSchema: {
         type: "object",
         properties: {
@@ -524,7 +599,7 @@ export function createFilesystemTools({ config, auth }) {
     {
       name: "edit_file",
       title: "Edit file (partial replace)",
-      description: "Edit UTF-8 file via old_string/new_string, edits[], or startLine/endLine+content.",
+      description: "Edit UTF-8 file by string, edits[], or lines.",
       inputSchema: {
         type: "object",
         properties: {
@@ -1150,15 +1225,15 @@ export function createFilesystemTools({ config, auth }) {
       inputSchema: {
         type: "object",
         properties: {
-          path: { type: "string", description: "Root dir (default: safe root)" },
-          pattern: { type: "string", description: "Name/glob (space=AND, |=OR, *)" },
+          path: { type: "string", description: "Root dir" },
+          pattern: { type: "string", description: "Name/glob (space=AND,|=OR)" },
           keywords: {
             type: "array",
             items: { type: "string" },
-            description: "Name keywords (AND)",
+            description: "Name (AND)",
           },
-          content: { type: "string", description: "Body text scan" },
-          query: { type: "string", description: "Alias of content" },
+          content: { type: "string", description: "Body text" },
+          query: { type: "string", description: "content alias" },
           isRegex: { type: "boolean" },
           caseSensitive: { type: "boolean" },
           includeHidden: { type: "boolean" },
@@ -1172,14 +1247,14 @@ export function createFilesystemTools({ config, auth }) {
           extensions: {
             type: "array",
             items: { type: "string" },
-            description: "No dot (* = all)",
+            description: "No dot (*=all)",
           },
           fileType: { type: "string", enum: ["file", "dir", "any"] },
           modifiedAfter: { type: "string" },
           modifiedBefore: { type: "string" },
           createdAfter: { type: "string" },
           createdBefore: { type: "string" },
-          maxDepth: { type: "integer", minimum: 1, description: "Walk defaults to 12; increase to search deeper" },
+          maxDepth: { type: "integer", minimum: 1, description: "Default 12" },
           sortBy: { type: "string", enum: ["relevance", "mtime", "ctime", "size", "name"] },
           sortOrder: { type: "string", enum: ["asc", "desc"] },
         },

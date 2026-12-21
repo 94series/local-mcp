@@ -62,7 +62,7 @@ export function createAgentTools({ config, auth, agentHub, getAgentHub = null, e
     {
       name: "agent_list",
       title: "List agents",
-      description: "List or full-text search engines, projects, sessions, and tasks.",
+      description: "List/search engines, projects, sessions, tasks.",
       inputSchema: {
         type: "object",
         properties: {
@@ -201,7 +201,7 @@ export function createAgentTools({ config, auth, agentHub, getAgentHub = null, e
     {
       name: "agent_dispatch",
       title: "Dispatch task to an agent",
-      description: "Dispatch task to agent/engine; returns sessionUrl.",
+      description: "Dispatch task; returns sessionUrl.",
       inputSchema: {
         type: "object",
         properties: {

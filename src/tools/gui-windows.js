@@ -59,7 +59,7 @@ export function createWindowsGuiTools({ config, auth }) {
     {
       name: "get_cursor_position",
       title: "Get cursor position",
-      description: "Get Windows cursor coordinates.",
+      description: "Get cursor coordinates.",
       inputSchema: {
         type: "object",
         properties: { control_pin: { type: "string" } },
@@ -84,7 +84,7 @@ export function createWindowsGuiTools({ config, auth }) {
     {
       name: "move_mouse",
       title: "Move mouse",
-      description: "Move Windows cursor to (x, y).",
+      description: "Move cursor to (x, y).",
       inputSchema: {
         type: "object",
         properties: {
@@ -110,7 +110,7 @@ export function createWindowsGuiTools({ config, auth }) {
     {
       name: "mouse_click",
       title: "Mouse click",
-      description: "Click Windows screen coordinates (x, y).",
+      description: "Click (x, y) on Windows.",
       inputSchema: {
         type: "object",
         properties: {
@@ -174,7 +174,7 @@ for ($i = 0; $i -lt [int]$env:LMCP_CLICKS; $i++) {
     {
       name: "press_keys",
       title: "Press keys",
-      description: "Send key chord to active Windows window (such as ['CTRL','L']).",
+      description: "Send key chord (like CTRL+L).",
       inputSchema: {
         type: "object",
         properties: {
@@ -218,7 +218,7 @@ foreach ($c in $codes) { [LocalMcpKeyboard]::keybd_event($c, 0, 2, [UIntPtr]::Ze
     {
       name: "type_text",
       title: "Type text",
-      description: "Paste UTF-8 text into active Windows app.",
+      description: "Paste UTF-8 text into active app.",
       inputSchema: {
         type: "object",
         properties: {

@@ -857,7 +857,7 @@ export function createSystemTools({
     {
       name: "computer_status",
       title: "Computer status",
-      description: "Host status, roots, capabilities, GUIDE, and skills.",
+      description: "Host status, roots, caps, GUIDE, skills.",
       inputSchema: {
         type: "object",
         properties: {
@@ -952,7 +952,7 @@ export function createSystemTools({
     {
       name: "localmcp_info",
       title: "LocalMCP Info",
-      description: "Info, URLs, stats, issue report, or updates/reload.",
+      description: "Info, URLs, stats, issues, update/reload.",
       inputSchema: {
         type: "object",
         properties: {
@@ -1527,7 +1527,7 @@ $bitmap.Dispose()
     {
       name: "run_powershell",
       title: "Run PowerShell",
-      description: "Run UTF-8 PowerShell script on Windows in allowed roots.",
+      description: "Run UTF-8 PowerShell in allowed roots.",
       inputSchema: {
         type: "object",
         properties: {
