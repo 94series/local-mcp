@@ -284,7 +284,7 @@ export function createFilesystemTools({ config, auth }) {
     {
       name: "read_file",
       title: "Read file",
-      description: "Read file by 1-based startLine/endLine (or offset/limit) or raw byteOffset/maxBytes.",
+      description: "Read file by line or byte range.",
       inputSchema: {
         type: "object",
         properties: {
@@ -524,7 +524,7 @@ export function createFilesystemTools({ config, auth }) {
     {
       name: "edit_file",
       title: "Edit file (partial replace)",
-      description: "Edit UTF-8 file via mutually-exclusive old_string/new_string, edits[], or 1-based startLine/endLine + content.",
+      description: "Edit UTF-8 file via old_string/new_string, edits[], or startLine/endLine+content.",
       inputSchema: {
         type: "object",
         properties: {
@@ -731,7 +731,7 @@ export function createFilesystemTools({ config, auth }) {
     {
       name: "transfer_file",
       title: "Transfer and manage files",
-      description: "Stat (default), chunk I/O, copy/move, delete, or URL download/upload.",
+      description: "Stat, chunk I/O, copy/move, delete, or URL transfer.",
       inputSchema: {
         type: "object",
         properties: {
@@ -1146,7 +1146,7 @@ export function createFilesystemTools({ config, auth }) {
     {
       name: "search_files",
       title: "Search files and content",
-      description: "Indexed filename/path search (pattern/keywords); pass content for file-body scan.",
+      description: "Search filenames or bodies (pass content).",
       inputSchema: {
         type: "object",
         properties: {

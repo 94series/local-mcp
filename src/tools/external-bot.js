@@ -56,7 +56,7 @@ export function createExternalBotTools({ getExternalAuthority, projectBotReply, 
 
 export function createOwnerBotTool({ getExternalBotAdapter, config }) {
   return {
-    name: "bot_create", description: "Create a bot using JSON config such as {\"requestId\":\"id\",\"transports\":[{\"type\":\"signal_poll\"}]}.",
+    name: "bot_create", description: "Create external bot from JSON config.",
     inputSchema: { type: "object", properties: { config: { type: "string", maxLength: 32768 } }, required: ["config"], additionalProperties: false },
     async handler(args, { authContext }) {
       if (!["secret-key", "local"].includes(authContext?.kind) || typeof getExternalBotAdapter !== "function") throw new Error("Owner authorization required.");
