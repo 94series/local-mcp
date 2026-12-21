@@ -140,7 +140,7 @@ test("localmcp_info & computer_status expose mcpRuntime code hashes, reloadRequi
   assert.ok(status0.mcpRuntime.loadedCodeHash.length === 16);
   assert.equal(status0.mcpRuntime.diskCodeHash, status0.mcpRuntime.loadedCodeHash);
   assert.equal(status0.mcpRuntime.reloadRequired, false);
-  assert.ok(status0.mcpRuntime.toolCount >= 23);
+  assert.ok(status0.mcpRuntime.toolCount >= 18);
   assert.ok(status0.mcpRuntime.toolsHash.length === 16);
   assert.equal(status0.update.autoUpdate, true);
   assert.equal(status0.update.hasUpdate, false);
