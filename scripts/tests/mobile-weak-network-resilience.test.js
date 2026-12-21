@@ -565,7 +565,7 @@ test("Playwright E2E: streaming 6s+2s self-heal, WS 5.5s handshake SSE fallback,
             supportsPush: true,
             foregroundPush: true,
           }),
-          async pushMessage({ targetId, message }) {
+          async pushMessage({ targetId, message, taskId, store }) {
             sendDeliveredCount += 1;
             appendFileSync(
               tPath,
@@ -575,8 +575,23 @@ test("Playwright E2E: streaming 6s+2s self-heal, WS 5.5s handshake SSE fallback,
               ].join("\n") + "\n",
               "utf8"
             );
+            if (taskId && store) {
+              setImmediate(() => {
+                try {
+                  store.updateTask(taskId, {
+                    status: "completed",
+                    statusMessage: "Mock completed",
+                    result: { summary: `IDEMPOTENT_REPLY: ${message}`, sessionId: targetId },
+                  });
+                } catch {}
+              });
+            }
             return { delivered: true, transport: "agy_cli", sessionId: targetId };
           },
+          inspect: async (task) => ({
+            status: "completed",
+            result: { summary: "IDEMPOTENT_REPLY", sessionId: task.sessionId },
+          }),
         },
       ],
     ]),
