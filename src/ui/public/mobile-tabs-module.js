@@ -1302,9 +1302,127 @@ export function renderMobileAutomationTabMarkup({
   `;
 }
 
+export function renderPairedDevicesSectionMarkup({
+  devices = [],
+  activeDeviceId = "",
+  nativeMobileDeviceId = "",
+  isAndroid = false,
+  copy = {},
+  peersCopy = {},
+  wbCopy = {},
+  icons = {},
+} = {}) {
+  const list = Array.isArray(devices) ? devices : [];
+  const pCopy = peersCopy || {};
+  const c = copy || {};
+  const w = wbCopy || {};
+  const getLinkLbl = (dev) => {
+    if (!dev || dev.isSelf || dev.transportMode === "local") {
+      if (isAndroid) return pCopy.currentDeviceTag || "Active";
+      return pCopy.linkLocal || "Local";
+    }
+    if (dev.transportMode === "direct" || dev.directLan) return pCopy.linkDirect || "Direct";
+    return pCopy.linkRelay || "Relay";
+  };
+
+  return `
+    <div class="me-group-block" data-me-paired-devices="1">
+      <div class="me-net-section-title">${esc(pCopy.pairedDevicesSettingsRow || pCopy.pairedTitle || "Paired Devices")} · ${list.length}</div>
+      <div class="me-paired-devices-card">
+        <div class="me-paired-devices-list">
+          ${list
+            .map((dev) => {
+              const devName = formatCleanDeviceName(
+                dev.alias || dev.name || dev.hostname || dev.deviceId || "",
+                dev.deviceId || ""
+              );
+              const isOnline = Boolean(dev.isSelf || dev.online || dev.status === "online");
+              const linkLbl = getLinkLbl(dev);
+              const rttMs =
+                !dev.isSelf && isOnline && typeof dev.rttMs === "number" && Number.isFinite(dev.rttMs)
+                  ? dev.rttMs
+                  : null;
+              const savedId = dev.savedDeviceId || dev.deviceId || "";
+              const isActive = Boolean(
+                activeDeviceId && (dev.deviceId === activeDeviceId || (savedId && savedId === activeDeviceId))
+              );
+              const switchAction = dev.savedMobile ? "connect-switch-saved-device" : "select-peer-device";
+              const actionId = dev.savedMobile ? savedId : dev.deviceId;
+              const canManageTrust =
+                !dev.isSelf &&
+                dev.contactType !== "contact" &&
+                dev.permission !== "readonly" &&
+                (!dev.savedMobile || dev.peerMerged);
+              const trustText = dev.ownerAccess
+                ? c.connectOwnerRevoke || "Revoke key access"
+                : c.connectOwnerAllow || "Allow key access";
+              const canRemoveSaved = Boolean(
+                dev.savedMobile &&
+                  !isActive &&
+                  savedId !== nativeMobileDeviceId &&
+                  dev.deviceId !== nativeMobileDeviceId
+              );
+              const statusText = !isOnline
+                ? pCopy.statusReconnecting || "Waiting"
+                : rttMs !== null
+                  ? `${rttMs} ms`
+                  : !dev.isSelf
+                    ? pCopy.statusOnline || "Online"
+                    : "";
+              const iconKind = resolveDeviceIconKind(dev);
+              return `
+                <div class="me-paired-device-row${isActive ? " is-active" : ""}" data-paired-device-id="${esc(dev.deviceId || savedId)}">
+                  <button
+                    type="button"
+                    class="me-paired-device-main${isActive ? " is-active" : ""}"
+                    data-action="${switchAction}"
+                    data-device-id="${esc(actionId)}"
+                  >
+                    <span class="status-dot ${isOnline ? "is-online" : "is-reconnecting"}" aria-hidden="true"></span>
+                    <span class="me-paired-device-icon" data-device-icon-kind="${esc(iconKind)}" aria-hidden="true">${renderDeviceTypeIconSvg(dev, { icons })}</span>
+                    <span class="me-paired-device-body">
+                      <span class="me-paired-device-name" title="${esc(devName)}">${esc(devName)}</span>
+                      <span class="me-paired-device-meta">
+                        ${statusText ? `<span class="me-paired-device-status">${esc(statusText)}</span>` : ""}
+                        <span class="device-link-tag">${esc(linkLbl)}</span>
+                        ${!dev.isSelf && dev.permission === "readonly" ? `<span class="device-link-tag">${esc(pCopy.readonlyTag || "Read-only")}</span>` : ""}
+                      </span>
+                    </span>
+                  </button>
+                  <span class="me-paired-device-actions">
+                    ${
+                      canManageTrust
+                        ? `<button type="button" class="btn btn-icon btn-compact me-paired-device-ctrl${dev.ownerAccess ? " is-active" : ""}" data-action="peer-toggle-owner-access" data-device-id="${esc(dev.deviceId || "")}" data-enabled="${dev.ownerAccess ? "1" : "0"}" title="${esc(trustText)}" aria-label="${esc(trustText)}">${icons.shield || icons.lock || ""}</button>`
+                        : ""
+                    }
+                    ${
+                      canRemoveSaved
+                        ? `<button type="button" class="btn btn-icon btn-compact me-paired-device-ctrl" data-action="connect-remove-saved-device" data-device-id="${esc(savedId)}" title="${esc(w.removeBtn || "Remove")}" aria-label="${esc(w.removeBtn || "Remove")}">${icons.close || "×"}</button>`
+                        : ""
+                    }
+                  </span>
+                </div>
+              `;
+            })
+            .join("")}
+        </div>
+        <div class="me-paired-devices-foot">
+          <button type="button" class="btn btn-ghost me-paired-add-btn" data-action="open-peers-modal">
+            ${icons.plus || "+"}
+            <span>${esc(pCopy.addDeviceBtn || "Add Device")}</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 export function renderMobileMeTabMarkup({
   serverName = "LocalMCP",
   deviceId = "",
+  activeDeviceId = "",
+  nativeMobileDeviceId = "",
+  pairedDevices = [],
   policy = null,
   policyDraft = null,
   isAndroid = false,
@@ -1412,11 +1530,37 @@ export function renderMobileMeTabMarkup({
       : c.meUpToDate || "Up to date";
   const updateHref = upd?.updateInfo?.releaseUrl || "https://github.com/ssesweb/local-mcp/releases/latest";
 
+  const pairedDevicesSectionHtml = renderPairedDevicesSectionMarkup({
+    devices: pairedDevices,
+    activeDeviceId: activeDeviceId || deviceId,
+    nativeMobileDeviceId,
+    isAndroid,
+    copy: c,
+    peersCopy: wbCopy?.peers || {},
+    wbCopy,
+    icons,
+  });
+
+  if (sub === "devices") {
+    return `
+      <div class="mobile-tab-panel tg-settings-panel" data-tab-panel="me" data-me-subview="devices">
+        ${renderSettingsSubHeader(wbCopy?.peers?.pairedDevicesSettingsRow || wbCopy?.peers?.pairedTitle || "Paired Devices")}
+        ${pairedDevicesSectionHtml}
+      </div>
+    `;
+  }
+
   if (sub === "policy") {
     return `
       <div class="mobile-tab-panel tg-settings-panel" data-tab-panel="me" data-me-subview="policy">
         ${renderSettingsSubHeader(c.mePolicyTag || "Collab & Runtime")}
         <div class="tg-settings-list">
+          <button type="button" class="tg-settings-row" data-action="me-open-subview" data-me-subview="devices" data-me-parent="policy">
+            <span class="tg-settings-row-icon">${icons.monitor || icons.laptop || icons.sliders || ""}</span>
+            <span class="tg-settings-row-label">${esc(wbCopy?.peers?.pairedDevicesSettingsRow || wbCopy?.peers?.pairedTitle || "Paired Devices")}</span>
+            <span class="tg-settings-row-val">${esc(String(Math.max(1, Number(devicesCount || pairedDevices.length || 1))))}</span>
+            <span class="tg-settings-row-chev">${chev}</span>
+          </button>
           <button type="button" class="tg-settings-row" data-action="me-open-subview" data-me-subview="automation" data-me-parent="policy">
             <span class="tg-settings-row-icon">${icons.zap || icons.sliders || ""}</span>
             <span class="tg-settings-row-label">${esc(c.meAutomationRow || c.tabAutomation || "Automation")}</span>
@@ -1997,6 +2141,7 @@ export function renderMobileMeTabMarkup({
             </div>
           </div>
         </div>
+        ${pairedDevicesSectionHtml}
       </div>
     `;
   }
@@ -2043,7 +2188,12 @@ export function renderMobileMeTabMarkup({
           <span class="tg-settings-row-label">${esc(c.mePermsRow || permsLabel || "Permissions")}</span>
           <span class="tg-settings-row-chev">${chev}</span>
         </button>`
-            : ""
+            : `<button type="button" class="tg-settings-row" data-action="me-open-subview" data-me-subview="devices">
+          <span class="tg-settings-row-icon">${icons.monitor || icons.laptop || ""}</span>
+          <span class="tg-settings-row-label">${esc(wbCopy?.peers?.pairedDevicesSettingsRow || wbCopy?.peers?.pairedTitle || "Paired Devices")}</span>
+          <span class="tg-settings-row-val">${esc(String(Math.max(1, Number(devicesCount || pairedDevices.length || 1))))}</span>
+          <span class="tg-settings-row-chev">${chev}</span>
+        </button>`
         }
       </div>
 

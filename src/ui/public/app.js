@@ -205,6 +205,23 @@ import {
   resolveDeviceIconKind,
 } from "/assets/mobile-tabs-module.js";
 import { buildReportIssueUrl, buildSanitizedDiagnostics } from "/assets/about-feedback.js";
+import {
+  DEVICE_KEY_SEP,
+  PEER_AGGREGATION_TIMEOUT_MS,
+  compareProjectGroups,
+  fetchAggregatedPeerSessions,
+  makeDeviceProjectKey,
+  makeDeviceSessionKey,
+  mergeAggregatedDevicePayloads,
+  normalizeCanonicalPath,
+  parseDeviceProjectKey,
+  resolveDeviceDisplayMeta,
+  shouldShowMultiDeviceIndicators,
+  tagProjectGroupWithDevice,
+  tagProjectWithDevice,
+  tagSessionWithDevice,
+  toDeviceUiUrl,
+} from "/assets/multi-device-aggregator.js";
 
 let workspaceKitMod = null;
 let workspaceKitPromise = null;
@@ -855,8 +872,159 @@ function saveUserToggledGroups(map) {
   } catch {}
 }
 
+function hostUiDeviceId() {
+  return String(state.hostDeviceId || state.deviceId || "").trim();
+}
+
+function isRemoteDeviceId(deviceId) {
+  const clean = String(deviceId || "").trim();
+  const host = hostUiDeviceId();
+  return Boolean(clean && clean !== "local" && host && clean !== host);
+}
+
+function isAllDevicesSelected() {
+  return !Array.isArray(state.deviceFilters) || state.deviceFilters.length === 0;
+}
+
+function isMultiDeviceMode() {
+  return shouldShowMultiDeviceIndicators(getDeviceSwitcherDevices());
+}
+
+function getDeviceRecordById(deviceId) {
+  const clean = String(deviceId || "").trim();
+  if (!clean) return null;
+  const all = getDeviceSwitcherDevices();
+  return (
+    all.find((d) => d && (d.deviceId === clean || d.savedDeviceId === clean)) ||
+    (state.peersDevices || []).find((d) => d && d.deviceId === clean) ||
+    null
+  );
+}
+
+function getDeviceMetaById(deviceId) {
+  const clean = String(deviceId || hostUiDeviceId() || "").trim();
+  const host = hostUiDeviceId();
+  const rec = getDeviceRecordById(clean);
+  if (rec) {
+    return resolveDeviceDisplayMeta(rec, {
+      fallbackId: clean,
+      fallbackName: state.serverName || "LocalMCP",
+      formatName: formatCleanDeviceName,
+      resolveIconKind: resolveDeviceIconKind,
+    });
+  }
+  const isSelf = !clean || clean === host || clean === "local";
+  return resolveDeviceDisplayMeta(
+    {
+      deviceId: clean || host || "local",
+      alias: isSelf ? state.serverName || "LocalMCP" : clean,
+      isSelf,
+      online: isSelf,
+    },
+    {
+      fallbackId: clean || host || "local",
+      fallbackName: state.serverName || "LocalMCP",
+      formatName: formatCleanDeviceName,
+      resolveIconKind: resolveDeviceIconKind,
+    }
+  );
+}
+
+function resolveSessionDeviceId(sessionOrId = null) {
+  if (sessionOrId && typeof sessionOrId === "object") {
+    const explicit = String(sessionOrId.sourceDeviceId || sessionOrId.deviceId || "").trim();
+    if (explicit) return explicit;
+    if (sessionOrId.id) return resolveSessionDeviceId(sessionOrId.id);
+  }
+  const sid = String(sessionOrId || "").trim();
+  if (sid) {
+    if (isDraftSessionId(sid)) {
+      return String(state.createDeviceId || hostUiDeviceId() || "").trim();
+    }
+    if (state.activeDetail?.id === sid && state.activeDetail?.sourceDeviceId) {
+      return String(state.activeDetail.sourceDeviceId).trim();
+    }
+    if (state.selectedId === sid && state.selectedDeviceId) {
+      return String(state.selectedDeviceId).trim();
+    }
+    const selDev = String(state.selectedDeviceId || "").trim();
+    if (selDev) {
+      const exact = (state.sessions || []).find(
+        (s) => s && s.id === sid && String(s.sourceDeviceId || "").trim() === selDev
+      );
+      if (exact) return selDev;
+    }
+    const found = (state.sessions || []).find((s) => s && s.id === sid && s.sourceDeviceId);
+    if (found?.sourceDeviceId) return String(found.sourceDeviceId).trim();
+  }
+  return String(state.selectedDeviceId || state.activeDeviceId || hostUiDeviceId() || "").trim();
+}
+
+function activeDetailDeviceId() {
+  if (isDraftSessionDetail(state.activeDetail) || isDraftSessionId(state.selectedId)) {
+    return String(state.createDeviceId || hostUiDeviceId() || "").trim();
+  }
+  if (state.activeDetail?.sourceDeviceId) {
+    return String(state.activeDetail.sourceDeviceId).trim();
+  }
+  if (state.selectedDeviceId) {
+    return String(state.selectedDeviceId).trim();
+  }
+  if (state.deviceFilters.length === 1) {
+    return String(state.deviceFilters[0] || "").trim();
+  }
+  return String(state.activeDeviceId || hostUiDeviceId() || "").trim();
+}
+
 function activeUiDeviceId() {
-  return String(state.activeDeviceId || state.hostDeviceId || state.deviceId || "");
+  return String(activeDetailDeviceId() || state.activeDeviceId || state.hostDeviceId || state.deviceId || "");
+}
+
+function findSessionByIdAndDevice(id, deviceId = "") {
+  const sid = String(id || "").trim();
+  if (!sid) return null;
+  const targetDev = String(deviceId || "").trim();
+  if (targetDev) {
+    const exact = (state.sessions || []).find(
+      (s) => s && s.id === sid && String(s.sourceDeviceId || hostUiDeviceId()).trim() === targetDev
+    );
+    if (exact) return exact;
+  }
+  const activeDev = activeDetailDeviceId();
+  if (activeDev) {
+    const activeMatch = (state.sessions || []).find(
+      (s) => s && s.id === sid && String(s.sourceDeviceId || hostUiDeviceId()).trim() === activeDev
+    );
+    if (activeMatch) return activeMatch;
+  }
+  return (state.sessions || []).find((s) => s && s.id === sid) || null;
+}
+
+function getDeviceContext(deviceId = "") {
+  const devId = String(deviceId || hostUiDeviceId() || "").trim();
+  const host = hostUiDeviceId();
+  const cached = devId ? state.peerContextById.get(devId) : null;
+  if (cached) return cached;
+  if (!devId || devId === host || devId === "local") {
+    return {
+      engines: state.engines || [],
+      projects: (state.projects || []).filter((p) => !p?.sourceDeviceId || p.sourceDeviceId === host),
+      allowedRoots: state.allowedRoots || [],
+      capabilities: state.capabilities || {},
+      modelsByEngine: state.modelsByEngine || {},
+      permission: "",
+    };
+  }
+  const payloadEntry = state.devicePayloadById.get(devId);
+  const devRec = getDeviceRecordById(devId);
+  return {
+    engines: Array.isArray(payloadEntry?.payload?.engines) ? payloadEntry.payload.engines : [],
+    projects: Array.isArray(payloadEntry?.payload?.projects) ? payloadEntry.payload.projects : [],
+    allowedRoots: Array.isArray(payloadEntry?.payload?.allowedRoots) ? payloadEntry.payload.allowedRoots : [],
+    capabilities: payloadEntry?.payload?.capabilities || { agents: devRec?.permission !== "readonly" },
+    modelsByEngine: payloadEntry?.payload?.modelsByEngine || {},
+    permission: String(devRec?.permission || ""),
+  };
 }
 
 class DeviceScopedMap {
@@ -903,8 +1071,14 @@ const state = {
   deviceId: "",
   hostDeviceId: "",
   activeDeviceId: "",
+  selectedDeviceId: "",
+  createDeviceId: "",
   activeDeviceError: null,
   activePeerPermission: "",
+  deviceFilters: [],
+  devicePayloadById: new Map(),
+  degradedDevices: new Map(),
+  peerContextById: new Map(),
   peersDevices: [],
   peersSelf: null,
   peersLoaded: false,
@@ -1040,6 +1214,7 @@ const state = {
   editingSessionDraft: "",
   renamingSession: false,
   sessionMenuId: "",
+  sessionMenuDeviceId: "",
   sessionMenuCopyOpen: false,
   sessionMenuAnchorRect: null,
   sessionMenuOpenedAt: 0,
@@ -1391,33 +1566,58 @@ function hashTextFnv1a(str) {
   return `${(h >>> 0).toString(36)}:${s.length}`;
 }
 
-function getDetailCache(sessionId) {
-  if (!sessionId || !detailCache.has(sessionId)) return null;
-  const entry = detailCache.get(sessionId);
-  detailCache.delete(sessionId);
-  detailCache.set(sessionId, entry);
+function detailCacheKeyFor(sessionId, deviceId = "") {
+  const sid = String(sessionId || "").trim();
+  if (!sid) return "";
+  const dev = String(deviceId || resolveSessionDeviceId(sid) || activeUiDeviceId()).trim();
+  return dev ? makeDeviceSessionKey(dev, sid) : sid;
+}
+
+function getDetailCache(sessionId, deviceId = "") {
+  if (!sessionId) return null;
+  const dev = String(deviceId || "").trim();
+  const scopedKey = detailCacheKeyFor(sessionId, dev);
+  const key = detailCache.has(scopedKey)
+    ? scopedKey
+    : !dev && detailCache.has(sessionId)
+      ? sessionId
+      : "";
+  if (!key) return null;
+  const entry = detailCache.get(key);
+  detailCache.delete(key);
+  detailCache.set(key, entry);
   return entry;
 }
 
-function putDetailCache(sessionId, patch = {}) {
+function putDetailCache(sessionId, patch = {}, deviceId = "") {
   if (!sessionId) return null;
+  const resolvedDev = String(
+    deviceId || patch?.session?.sourceDeviceId || resolveSessionDeviceId(sessionId) || activeUiDeviceId()
+  ).trim();
+  const cacheKey = detailCacheKeyFor(sessionId, resolvedDev);
   const savedAnchor = getStoredReadingAnchor(getSafeSessionStorage(), readingAnchorMemMap, sessionId);
-  const prev = detailCache.get(sessionId) || {
+  const prev = detailCache.get(cacheKey) || {
     session: null,
     scrollTop: savedAnchor?.scrollTop ?? null,
     stickyBottom: savedAnchor ? savedAnchor.stickyBottom !== false : true,
     anchorKey: savedAnchor?.anchorKey || "",
     anchorOffset: savedAnchor?.anchorOffset || 0,
   };
+  const nextSession =
+    patch.session !== undefined
+      ? patch.session && resolvedDev && !patch.session.sourceDeviceId
+        ? tagSessionWithDevice(patch.session, getDeviceMetaById(resolvedDev))
+        : patch.session
+      : prev.session;
   const next = {
-    session: patch.session !== undefined ? patch.session : prev.session,
+    session: nextSession,
     scrollTop: patch.scrollTop !== undefined ? patch.scrollTop : prev.scrollTop,
     stickyBottom: patch.stickyBottom !== undefined ? patch.stickyBottom : prev.stickyBottom,
     anchorKey: patch.anchorKey !== undefined ? patch.anchorKey : prev.anchorKey,
     anchorOffset: patch.anchorOffset !== undefined ? patch.anchorOffset : prev.anchorOffset,
   };
-  detailCache.delete(sessionId);
-  detailCache.set(sessionId, next);
+  detailCache.delete(cacheKey);
+  detailCache.set(cacheKey, next);
   while (detailCache.size > MAX_DETAIL_CACHE) {
     const oldestKey = detailCache.keys().next().value;
     if (oldestKey) detailCache.delete(oldestKey);
@@ -3320,14 +3520,21 @@ function clearPendingDropIntake() {
 }
 
 function buildDraftSessionDetail() {
-  const launchable = (state.engines || []).filter((e) => e.available);
-  const chosenEngine = state.createEngine || launchable[0]?.engine || state.engines[0]?.engine || "codex";
-  const chosenMeta = (state.engines || []).find((e) => e.engine === chosenEngine) || null;
+  const targetDevId = state.createDeviceId || hostUiDeviceId() || "";
+  const ctx = getDeviceContext(targetDevId);
+  const devEngines = Array.isArray(ctx?.engines) && ctx.engines.length > 0 ? ctx.engines : state.engines || [];
+  const launchable = devEngines.filter((e) => e.available);
+  const chosenEngine = state.createEngine || launchable[0]?.engine || devEngines[0]?.engine || "codex";
+  const chosenMeta = devEngines.find((e) => e.engine === chosenEngine) || null;
   const chosenCwd = state.createCwd || "";
   const projName = chosenCwd ? String(chosenCwd).split(/[\\/]/).filter(Boolean).pop() || "" : "";
+  const devMeta = getDeviceMetaById(targetDevId);
   return {
     id: DRAFT_SESSION_ID,
     isDraft: true,
+    sourceDeviceId: devMeta.sourceDeviceId,
+    sourceDeviceName: devMeta.sourceDeviceName,
+    sourceDeviceType: devMeta.sourceDeviceType,
     engine: chosenEngine,
     transport: chosenMeta?.transport || "",
     acpSupported: Boolean(chosenMeta?.acpSupported),
@@ -3400,12 +3607,14 @@ function botProjectLabel(rawPath) {
 function matchBotProjectGroupKey(bot, groups = []) {
   const normBot = normalizeWorkspacePathKey(bot?.defaultCwd || "");
   if (!normBot) return "";
+  const hostId = hostUiDeviceId();
   let bestKey = "";
   let bestLen = -1;
   for (const g of Array.isArray(groups) ? groups : []) {
     if (!g || g.isUngrouped) continue;
-    const normPath = normalizeWorkspacePathKey(g.path || "");
-    const normKey = normalizeWorkspacePathKey(g.key || "");
+    if (hostId && g.sourceDeviceId && g.sourceDeviceId !== hostId) continue;
+    const normPath = normalizeWorkspacePathKey(g.rawPath || g.path || "");
+    const normKey = normalizeWorkspacePathKey(g.rawKey || g.key || "");
     if (normBot === normPath || normBot === normKey) return g.key;
     if (normPath && normBot.startsWith(`${normPath}/`) && normPath.length > bestLen) {
       bestKey = g.key;
@@ -3469,7 +3678,6 @@ function focusComposerInputSoon() {
 }
 
 async function openBotDirectChat(botId) {
-  if (isRemoteDeviceSelected()) return;
   const id = String(botId || "").trim();
   if (!id) return;
   let bot = findBotById(id);
@@ -3656,11 +3864,20 @@ async function submitBotDraftChat(botId, promptText) {
   }
 }
 
-function enterDraftNewSession({ projectPath = "", engine = "", initialText = "", initialFiles = null } = {}) {
-  resolveCreateModalDefaults(projectPath || "");
+function enterDraftNewSession({ projectPath = "", engine = "", deviceId = "", initialText = "", initialFiles = null } = {}) {
+  const resolvedTargetDev = String(
+    deviceId || (state.deviceFilters.length === 1 ? state.deviceFilters[0] : "") || hostUiDeviceId() || ""
+  ).trim();
+  state.createDeviceId = resolvedTargetDev;
+  resolveCreateModalDefaults(projectPath || "", { targetDeviceId: resolvedTargetDev });
+  if (resolvedTargetDev && isRemoteDeviceId(resolvedTargetDev)) {
+    void ensureDeviceContextLoaded(resolvedTargetDev);
+  }
+  const devCtx = getDeviceContext(resolvedTargetDev);
+  const devEngines = Array.isArray(devCtx?.engines) && devCtx.engines.length > 0 ? devCtx.engines : state.engines || [];
   if (engine) {
-    const launchable = (state.engines || []).filter((e) => e.available);
-    if (launchable.some((e) => e.engine === engine) || state.engines.some((e) => e.engine === engine)) {
+    const launchable = devEngines.filter((e) => e.available);
+    if (launchable.some((e) => e.engine === engine) || devEngines.some((e) => e.engine === engine)) {
       state.createEngine = engine;
       syncCreateModelSelection(engine, { resetFromSaved: true });
     }
@@ -4952,18 +5169,24 @@ const PEER_UI_BYPASS_PREFIXES = [
   "/api/ui/ws-ticket",
   "/api/ui/peers",
   "/api/ui/ping",
+  "/api/ui/bots",
+  "/api/ui/rooms",
+  "/api/ui/policy",
+  "/api/ui/file-shares",
+  "/api/ui/questions",
+  "/api/ui/public-shares",
 ];
 
 function isRemoteDeviceSelected() {
-  const active = String(state.activeDeviceId || "").trim();
-  const host = String(state.hostDeviceId || "").trim();
+  const active = activeDetailDeviceId();
+  const host = hostUiDeviceId();
   return Boolean(active && host && active !== host);
 }
 
 function getActiveDeviceRecord() {
   const list = Array.isArray(state.peersDevices) ? state.peersDevices : [];
   if (list.length === 0) return null;
-  const activeId = String(state.activeDeviceId || state.hostDeviceId || "").trim();
+  const activeId = String(activeDetailDeviceId() || state.activeDeviceId || state.hostDeviceId || "").trim();
   return list.find((d) => d.deviceId === activeId) || list.find((d) => d.isSelf) || list[0] || null;
 }
 
@@ -5000,24 +5223,15 @@ function getDeviceSwitcherDevices() {
   });
 }
 
+function toDeviceUiUrlForApp(deviceId, rawUrl) {
+  return toDeviceUiUrl(deviceId, rawUrl, {
+    hostDeviceId: hostUiDeviceId(),
+    bypassPrefixes: PEER_UI_BYPASS_PREFIXES,
+  });
+}
+
 function toActiveDeviceUiUrl(rawUrl) {
-  const input = String(rawUrl || "");
-  if (!input || !isRemoteDeviceSelected()) return input;
-  const peerId = encodeURIComponent(String(state.activeDeviceId).trim());
-  if (/^wss?:\/\//i.test(input)) {
-    try {
-      const u = new URL(input);
-      if (u.pathname === "/api/ui/ws") {
-        u.pathname = `/api/peers/${peerId}/ui/ws`;
-        return u.toString();
-      }
-    } catch {}
-    return input;
-  }
-  if (!input.startsWith("/api/ui/")) return input;
-  const pathOnly = input.split("?")[0];
-  if (PEER_UI_BYPASS_PREFIXES.includes(pathOnly)) return input;
-  return `/api/peers/${peerId}/ui${input.slice("/api/ui".length)}`;
+  return toDeviceUiUrlForApp(activeUiDeviceId(), rawUrl);
 }
 
 function renderPlatformSvgIcon(platform) {
@@ -5746,7 +5960,12 @@ function handoffSuccessNotice(target, boundary) {
 }
 
 async function apiFetch(url, options = {}) {
-  const targetUrl = options.bypassDeviceRewrite ? url : toActiveDeviceUiUrl(url);
+  const explicitDeviceId = options.deviceId !== undefined ? String(options.deviceId || "").trim() : "";
+  const targetUrl = options.bypassDeviceRewrite
+    ? url
+    : explicitDeviceId
+      ? toDeviceUiUrlForApp(explicitDeviceId, url)
+      : toActiveDeviceUiUrl(url);
   const t0 = nowPerfMs();
   const p2pRpc = resolveP2pRpcRequest(targetUrl, options);
   if (p2pRpc) {
@@ -5921,8 +6140,8 @@ function buildSessionUrl(session) {
   if (colonIdx > 0 && engine && normalizeDeepLinkEngine(rawId.slice(0, colonIdx)) === engine) {
     rawId = rawId.slice(colonIdx + 1).trim();
   }
-  const base =
-    !state.deviceId && session.deviceId ? `/remote/chat/${encodeURIComponent(session.deviceId)}` : defaultBase;
+  const sessDev = String(session.sourceDeviceId || session.deviceId || "").trim();
+  const base = sessDev ? `/remote/chat/${encodeURIComponent(sessDev)}` : defaultBase;
   if (!engine) {
     return rawId ? `${base}?session=${encodeURIComponent(rawId)}` : base;
   }
@@ -6893,7 +7112,13 @@ async function resetWorkbenchForNativeOriginSwitch(nextDeviceId = "", { hasPendi
 
   state.hostDeviceId = "";
   state.activeDeviceId = cleanId;
+  state.selectedDeviceId = "";
+  state.createDeviceId = "";
   state.deviceId = cleanId;
+  state.deviceFilters = [];
+  state.devicePayloadById = new Map();
+  state.degradedDevices = new Map();
+  state.peerContextById = new Map();
   state.peersDevices = [];
   state.roomEnginesByDevice = new Map();
   state.botList = [];
@@ -9259,9 +9484,20 @@ function scheduleInitialTopPrefetch() {
   }, 2500);
 }
 
-function buildSessionListQueryParams({ offset = 0, limit = 0, projectOverride = "" } = {}) {
+function buildSessionListQueryParams({ offset = 0, limit = 0, projectOverride = "", targetDeviceId = "" } = {}) {
   const params = new URLSearchParams();
-  const effProjects = projectOverride ? [projectOverride] : state.projectFilters;
+  const cleanTargetDev = String(targetDeviceId || "").trim();
+  const rawProjects = projectOverride ? [projectOverride] : state.projectFilters;
+  const effProjects = [];
+  for (const proj of rawProjects) {
+    if (!proj || proj === "all") continue;
+    const parsed = parseDeviceProjectKey(proj);
+    if (parsed.deviceId && cleanTargetDev && parsed.deviceId !== cleanTargetDev) continue;
+    const matchedProj = parsed.deviceId
+      ? (state.projects || []).find((p) => p?.projectKey === proj)
+      : null;
+    effProjects.push(matchedProj?.rawPath || parsed.rawKey || proj);
+  }
   const effectiveView =
     state.sessionView === "projects" && effProjects.length === 0 && !state.searchQuery.trim() ? "projects" : "recent";
   params.set("view", projectOverride ? "projects" : effectiveView);
@@ -9292,15 +9528,214 @@ function buildSessionListQueryParams({ offset = 0, limit = 0, projectOverride = 
 }
 
 function mergeSessionRecords(existingList, incomingList, { prepend = false } = {}) {
-  const byId = new Map();
+  const byKey = new Map();
+  const keyOf = (s) => {
+    if (!s?.id) return "";
+    if (s.compositeId) return s.compositeId;
+    const dev = String(s.sourceDeviceId || hostUiDeviceId() || "").trim();
+    return dev ? makeDeviceSessionKey(dev, s.id) : s.id;
+  };
   if (prepend) {
-    for (const s of incomingList) if (s?.id) byId.set(s.id, s);
-    for (const s of existingList) if (s?.id && !byId.has(s.id)) byId.set(s.id, s);
+    for (const s of incomingList) {
+      const k = keyOf(s);
+      if (k) byKey.set(k, s);
+    }
+    for (const s of existingList) {
+      const k = keyOf(s);
+      if (k && !byKey.has(k)) byKey.set(k, s);
+    }
   } else {
-    for (const s of existingList) if (s?.id) byId.set(s.id, s);
-    for (const s of incomingList) if (s?.id) byId.set(s.id, s);
+    for (const s of existingList) {
+      const k = keyOf(s);
+      if (k) byKey.set(k, s);
+    }
+    for (const s of incomingList) {
+      const k = keyOf(s);
+      if (k) byKey.set(k, s);
+    }
   }
-  return Array.from(byId.values());
+  return Array.from(byKey.values());
+}
+
+let peerAggregationSeq = 0;
+
+function recomputeAggregatedSessions({ syncStatus = true } = {}) {
+  const hostId = hostUiDeviceId();
+  const entries = [];
+  for (const [devId, entry] of state.devicePayloadById.entries()) {
+    if (!devId || !entry) continue;
+    const meta = getDeviceMetaById(devId);
+    entries.push({
+      deviceMeta: meta,
+      payload: entry.payload || {},
+      ok: entry.ok !== false,
+      code: entry.code || "",
+      error: entry.error || "",
+      timedOut: Boolean(entry.timedOut),
+    });
+  }
+  for (const [devId, deg] of state.degradedDevices.entries()) {
+    if (!devId || state.devicePayloadById.has(devId)) continue;
+    entries.push({
+      deviceMeta: getDeviceMetaById(devId),
+      payload: null,
+      ok: false,
+      code: deg?.code || "PEER_OFFLINE",
+      error: deg?.message || "",
+      timedOut: Boolean(deg?.timedOut),
+    });
+  }
+  const merged = mergeAggregatedDevicePayloads(entries, {
+    nowMs: Date.now(),
+    hostDeviceId: hostId,
+    deviceFilterIds: state.deviceFilters.length > 0 ? state.deviceFilters : null,
+  });
+  state.sessions = merged.sessions;
+  state.projects = merged.projects;
+  state.stats = merged.stats;
+  state.hasMore = merged.hasMore;
+  state.nextOffset = merged.sessions.length;
+  if (syncStatus) {
+    syncActiveDetailStatusFromList(state.sessions);
+  }
+  return merged;
+}
+
+async function ensureDeviceContextLoaded(deviceId) {
+  const devId = String(deviceId || "").trim();
+  const hostId = hostUiDeviceId();
+  if (!devId || devId === hostId || devId === "local") return getDeviceContext(hostId);
+  const existing = state.peerContextById.get(devId);
+  if (existing && Array.isArray(existing.engines) && existing.engines.length > 0) {
+    return existing;
+  }
+  try {
+    const res = await apiFetch("/api/ui/bootstrap?view=recent&limit=1", {
+      deviceId: devId,
+      timeoutMs: PEER_AGGREGATION_TIMEOUT_MS,
+    });
+    if (res.ok && res.data) {
+      const ctx = {
+        engines: Array.isArray(res.data.engines) ? res.data.engines : [],
+        projects: Array.isArray(res.data.projects) ? res.data.projects : [],
+        allowedRoots: Array.isArray(res.data.allowedRoots) ? res.data.allowedRoots : [],
+        capabilities: res.data.capabilities || {},
+        modelsByEngine: res.data.modelsByEngine || {},
+        permission: String(res.data.peerPermission || getDeviceRecordById(devId)?.permission || ""),
+      };
+      state.peerContextById.set(devId, ctx);
+      if (isDraftSessionDetail(state.activeDetail) && state.createDeviceId === devId) {
+        resolveCreateModalDefaults(state.createCwd || "", { targetDeviceId: devId });
+        render({ skipHistorySync: true });
+      }
+      return ctx;
+    }
+  } catch {}
+  return getDeviceContext(devId);
+}
+
+async function refreshAggregatedPeerSessions({
+  forceDeviceIds = null,
+  background = true,
+  patchAfter = true,
+} = {}) {
+  const hostId = hostUiDeviceId();
+  if (!state.authenticated) return [];
+  const allOwn = getDeviceSwitcherDevices();
+  const forceSet = Array.isArray(forceDeviceIds) && forceDeviceIds.length > 0 ? new Set(forceDeviceIds) : null;
+  const remotePeers = allOwn.filter((d) => {
+    if (!d || d.isSelf || d.contactType === "contact") return false;
+    const id = String(d.deviceId || "").trim();
+    if (!id || id === hostId) return false;
+    if (d.savedMobile && !d.peerMerged) return false;
+    if (forceSet && !forceSet.has(id)) return false;
+    return true;
+  });
+
+  const onlineTargets = [];
+  for (const peer of remotePeers) {
+    const pid = String(peer.deviceId || "").trim();
+    const isOnline = Boolean(peer.online || peer.status === "online");
+    if (!isOnline && !forceSet?.has(pid)) {
+      state.degradedDevices.set(pid, {
+        code: "PEER_OFFLINE",
+        message: "",
+        timedOut: false,
+        name: formatCleanDeviceName(peer.alias || peer.name || peer.hostname || pid, pid),
+      });
+      continue;
+    }
+    onlineTargets.push(peer);
+  }
+
+  if (onlineTargets.length === 0) {
+    if (patchAfter) {
+      patchDeviceSwitcherOnly();
+    }
+    return [];
+  }
+
+  const aggSeq = ++peerAggregationSeq;
+  const results = await fetchAggregatedPeerSessions({
+    peers: onlineTargets,
+    timeoutMs: PEER_AGGREGATION_TIMEOUT_MS,
+    fetchPeerSessions: async (peer, { signal }) => {
+      const pid = String(peer.deviceId || "").trim();
+      const params = buildSessionListQueryParams({ targetDeviceId: pid });
+      return apiFetch(`/api/ui/sessions?${params.toString()}`, {
+        deviceId: pid,
+        signal,
+        skipEndpointRace: true,
+      });
+    },
+    onPeerSettled: (res) => {
+      if (aggSeq !== peerAggregationSeq || !res?.peerId) return;
+      const pid = res.peerId;
+      const peerMeta = getDeviceMetaById(pid);
+      if (res.ok && res.payload) {
+        state.degradedDevices.delete(pid);
+        state.devicePayloadById.set(pid, {
+          deviceMeta: peerMeta,
+          payload: res.payload,
+          ok: true,
+          fetchedAt: Date.now(),
+        });
+        const prevCtx = state.peerContextById.get(pid) || {};
+        state.peerContextById.set(pid, {
+          ...prevCtx,
+          ...(Array.isArray(res.payload.engines) ? { engines: res.payload.engines } : {}),
+          ...(Array.isArray(res.payload.projects) ? { projects: res.payload.projects } : {}),
+          ...(res.payload.capabilities ? { capabilities: res.payload.capabilities } : {}),
+          ...(res.payload.allowedRoots ? { allowedRoots: res.payload.allowedRoots } : {}),
+        });
+        state.peersDevices = (state.peersDevices || []).map((d) =>
+          d.deviceId === pid ? { ...d, online: true, status: "online" } : d
+        );
+      } else {
+        state.degradedDevices.set(pid, {
+          code: res.code || (res.timedOut ? "PEER_TIMEOUT" : "PEER_OFFLINE"),
+          message: res.error || "",
+          timedOut: Boolean(res.timedOut),
+          name: peerMeta.sourceDeviceName || pid,
+        });
+        if (res.code === "PEER_OFFLINE" || res.code === "PEER_RECONNECTING" || res.code === "PEER_NO_ENDPOINT") {
+          state.peersDevices = (state.peersDevices || []).map((d) =>
+            d.deviceId === pid ? { ...d, online: false, status: "reconnecting" } : d
+          );
+        }
+      }
+      if (!background || !isLeftListRefreshFrozen()) {
+        recomputeAggregatedSessions();
+        if (patchAfter) {
+          patchDeviceSwitcherOnly();
+          patchSessionListOnly({ force: true });
+        }
+      } else {
+        state.pendingListPatch = true;
+      }
+    },
+  });
+  return results;
 }
 
 function syncCreateModelSelection(engine, { resetFromSaved = true } = {}) {
@@ -9386,8 +9821,19 @@ async function loadQuotaOverview({ refresh = false } = {}) {
   }
 }
 
-function resolveCreateModalDefaults(explicitProjectPath = "") {
-  const launchable = (state.engines || []).filter((e) => e.available);
+function resolveCreateModalDefaults(explicitProjectPath = "", { targetDeviceId = "" } = {}) {
+  const devId = String(targetDeviceId || state.createDeviceId || hostUiDeviceId() || "").trim();
+  const ctx = getDeviceContext(devId);
+  const devEngines = Array.isArray(ctx?.engines) && ctx.engines.length > 0 ? ctx.engines : state.engines || [];
+  const devProjects = Array.isArray(ctx?.projects) && ctx.projects.length > 0
+    ? ctx.projects
+    : (state.projects || []).filter((p) => !devId || !p?.sourceDeviceId || p.sourceDeviceId === devId);
+  const devRoots = Array.isArray(ctx?.allowedRoots) && ctx.allowedRoots.length > 0
+    ? ctx.allowedRoots
+    : !isRemoteDeviceId(devId)
+      ? state.allowedRoots || []
+      : [];
+  const launchable = devEngines.filter((e) => e.available);
   const isLaunchable = (eng) => Boolean(eng && launchable.some((e) => e.engine === eng));
 
   const prefEng = !isAllEnginesSelected() ? state.engineFilters[0] : "";
@@ -9396,7 +9842,7 @@ function resolveCreateModalDefaults(explicitProjectPath = "") {
   } else if (isLaunchable(state.activeDetail?.engine)) {
     state.createEngine = state.activeDetail.engine;
   } else if (!isLaunchable(state.createEngine)) {
-    state.createEngine = launchable[0]?.engine || state.engines[0]?.engine || "codex";
+    state.createEngine = launchable[0]?.engine || devEngines[0]?.engine || "codex";
   }
 
   const pickNonRoot = (list) =>
@@ -9405,16 +9851,22 @@ function resolveCreateModalDefaults(explicitProjectPath = "") {
       return clean && !/^[a-zA-Z]:$/.test(clean) && clean !== "/";
     });
 
-  const prefProj = !isAllProjectsSelected() ? state.projectFilters[0] : "";
+  const prefProjRaw = !isAllProjectsSelected() ? state.projectFilters[0] : "";
+  const prefProjParsed = parseDeviceProjectKey(prefProjRaw);
+  const prefProj =
+    prefProjRaw && (!prefProjParsed.deviceId || !devId || prefProjParsed.deviceId === devId)
+      ? (devProjects.find((p) => p?.projectKey === prefProjRaw)?.rawPath || prefProjParsed.rawKey || prefProjRaw)
+      : "";
+  const activeDetailMatchesDev = !devId || resolveSessionDeviceId(state.activeDetail) === devId;
   if (explicitProjectPath && explicitProjectPath !== "all" && explicitProjectPath !== "__ungrouped__") {
     state.createCwd = explicitProjectPath;
   } else if (prefProj && prefProj !== "all" && prefProj !== "__ungrouped__") {
     state.createCwd = prefProj;
-  } else if (state.activeDetail?.projectPath || state.activeDetail?.cwd) {
+  } else if (activeDetailMatchesDev && (state.activeDetail?.projectPath || state.activeDetail?.cwd)) {
     state.createCwd = state.activeDetail.projectPath || state.activeDetail.cwd;
-  } else if (!state.createCwd) {
-    const firstAllowedProj = (state.projects || []).find((p) => p.inAllowedRoots) || state.projects?.[0];
-    state.createCwd = firstAllowedProj?.path || pickNonRoot(state.allowedRoots) || state.allowedRoots[0] || "";
+  } else if (!state.createCwd || (isRemoteDeviceId(devId) && devProjects.length > 0 && !devProjects.some((p) => (p.rawPath || p.path) === state.createCwd))) {
+    const firstAllowedProj = devProjects.find((p) => p.inAllowedRoots) || devProjects[0];
+    state.createCwd = firstAllowedProj?.rawPath || firstAllowedProj?.path || pickNonRoot(devRoots) || devRoots[0] || "";
   }
   syncCreateModelSelection(state.createEngine, { resetFromSaved: true });
 }
@@ -9500,50 +9952,23 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
   }
   if (!boot) {
     try {
-      boot = await apiFetch(bootUrl);
+      boot = await apiFetch(bootUrl, { bypassDeviceRewrite: true });
     } catch {
       if (IS_DESKTOP_EMBED_SHELL) desktopBackendBootPending = true;
       return false;
     }
   }
   if (boot.status === 401) {
-    const expired = await verifyAndHandleHub401(null, boot.data, toActiveDeviceUiUrl(bootUrl), "bootstrap_401");
-    if (!expired && bootSeq === cockpitBootSeq && String(state.activeDeviceId || "") === deviceAtStart && isRemoteDeviceSelected()) {
-      state.activeDeviceError = {
-        code: String(boot.data?.code || "PEER_AUTH_FAILED"),
-        message: String(boot.data?.error || ""),
-      };
-      const activePeerMeta = getActiveDeviceRecord();
-      if (activePeerMeta) {
-        state.serverName = activePeerMeta.alias || activePeerMeta.name || activePeerMeta.hostname || state.activeDeviceId;
-      }
-    }
+    await verifyAndHandleHub401(null, boot.data, bootUrl, "bootstrap_401");
     return false;
   }
   if (!boot.ok) {
-    if (IS_DESKTOP_EMBED_SHELL && (boot.status === 503 || !isRemoteDeviceSelected())) {
+    if (IS_DESKTOP_EMBED_SHELL) {
       desktopBackendBootPending = true;
-    }
-    if (bootSeq === cockpitBootSeq && String(state.activeDeviceId || "") === deviceAtStart && isRemoteDeviceSelected()) {
-      const errCode = String(boot.data?.code || "").trim() || (boot.status === 503 ? "PEER_OFFLINE" : "PEER_ERROR");
-      if (errCode === "PEER_OFFLINE" || errCode === "PEER_RECONNECTING" || errCode === "PEER_NO_ENDPOINT") {
-        const activeId = String(state.activeDeviceId || "").trim();
-        state.peersDevices = (state.peersDevices || []).map((d) =>
-          d.deviceId === activeId ? { ...d, online: false, status: "reconnecting" } : d
-        );
-      }
-      state.activeDeviceError = {
-        code: errCode,
-        message: String(boot.data?.error || ""),
-      };
-      const activePeerMeta = getActiveDeviceRecord();
-      if (activePeerMeta) {
-        state.serverName = activePeerMeta.alias || activePeerMeta.name || activePeerMeta.hostname || state.activeDeviceId;
-      }
     }
     return false;
   }
-  if (bootSeq !== cockpitBootSeq || String(state.activeDeviceId || "") !== deviceAtStart) return false;
+  if (bootSeq !== cockpitBootSeq) return false;
   desktopBackendBootPending = false;
   state.serverVersion = String(boot.data?.version || "");
   if (typeof boot.data?.uiVersion === "string" && boot.data.uiVersion) {
@@ -9555,37 +9980,25 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
   state.activePeerPermission = String(boot.data?.peerPermission || "").trim();
   hydrateSkillsFromCache();
   void ensureSkillsLoaded({ force: true, background: true });
-  if (!isRemoteDeviceSelected()) {
-    const prevHostId = String(state.hostDeviceId || "").trim();
-    const nextHostId = String(boot.data.deviceId || state.hostDeviceId || "").trim();
-    state.hostDeviceId = nextHostId;
-    if ((!state.activeDeviceId || (prevHostId && state.activeDeviceId === prevHostId)) && nextHostId) {
-      state.activeDeviceId = nextHostId;
-    }
-    if (nextHostId && prevHostId && prevHostId !== nextHostId && Array.isArray(state.peersDevices)) {
-      state.peersDevices = state.peersDevices.map((d) =>
-        d.isSelf && d.deviceId === prevHostId ? { ...d, deviceId: nextHostId } : d
-      );
-    }
-  } else {
-    const activeId = String(state.activeDeviceId || "").trim();
-    state.peersDevices = (state.peersDevices || []).map((d) =>
-      d.deviceId === activeId
-        ? {
-            ...d,
-            online: true,
-            status: "online",
-            ...(state.activePeerPermission === "readonly" ? { permission: "readonly" } : {}),
-          }
-        : d
+  const prevHostId = String(state.hostDeviceId || "").trim();
+  const nextHostId = String(boot.data.deviceId || state.hostDeviceId || "").trim();
+  state.hostDeviceId = nextHostId;
+  if ((!state.activeDeviceId || (prevHostId && state.activeDeviceId === prevHostId)) && nextHostId) {
+    state.activeDeviceId = nextHostId;
+  }
+  if (!state.selectedDeviceId && nextHostId) {
+    state.selectedDeviceId = nextHostId;
+  }
+  if (!state.createDeviceId && nextHostId) {
+    state.createDeviceId = nextHostId;
+  }
+  if (nextHostId && prevHostId && prevHostId !== nextHostId && Array.isArray(state.peersDevices)) {
+    state.peersDevices = state.peersDevices.map((d) =>
+      d.isSelf && d.deviceId === prevHostId ? { ...d, deviceId: nextHostId } : d
     );
   }
-  const activePeerMeta = getActiveDeviceRecord();
-  state.serverName =
-    (isRemoteDeviceSelected() && (activePeerMeta?.alias || activePeerMeta?.name)) ||
-    boot.data.serverName ||
-    "";
-  if (boot.data.deviceId !== undefined) state.deviceId = boot.data.deviceId || state.activeDeviceId || "";
+  state.serverName = boot.data.serverName || state.serverName || "";
+  if (boot.data.deviceId !== undefined) state.deviceId = boot.data.deviceId || state.hostDeviceId || "";
   state.connectionMode = boot.data.connectionMode || "tunnel";
   state.isLoopback = typeof boot.data.isLoopback === "boolean" ? boot.data.isLoopback : null;
   if (typeof boot.data.linkRoute === "string") {
@@ -9648,15 +10061,40 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
     void loadAllRoomTriggersForAutomation();
   }
   if (seq === listLoadSeq || state.sessions.length === 0) {
-    state.stats = boot.data.stats || null;
-    state.hasMore = Boolean(boot.data.hasMore);
-    state.nextOffset = Number(boot.data.nextOffset ?? (boot.data.sessions || []).length);
-
-    const incoming = boot.data.sessions || [];
-    state.sessions = keepExtra && state.sessions.length > incoming.length
-      ? mergeSessionRecords(state.sessions, incoming, { prepend: true })
-      : incoming;
-    syncActiveDetailStatusFromList(state.sessions);
+    const hostId = hostUiDeviceId() || "local";
+    const hostMeta = getDeviceMetaById(hostId);
+    const prevHostEntry = state.devicePayloadById.get(hostId);
+    const incomingRaw = boot.data.sessions || [];
+    const nextHostSessions =
+      keepExtra && Array.isArray(prevHostEntry?.payload?.sessions) && prevHostEntry.payload.sessions.length > incomingRaw.length
+        ? mergeSessionRecords(prevHostEntry.payload.sessions, incomingRaw, { prepend: true })
+        : incomingRaw;
+    state.devicePayloadById.set(hostId, {
+      deviceMeta: hostMeta,
+      payload: {
+        sessions: nextHostSessions,
+        projects: Array.isArray(boot.data.projects) ? boot.data.projects : [],
+        stats: boot.data.stats || null,
+        hasMore: Boolean(boot.data.hasMore),
+        engines: boot.data.engines || [],
+        capabilities: boot.data.capabilities || {},
+        allowedRoots: boot.data.allowedRoots || [],
+      },
+      ok: true,
+      fetchedAt: Date.now(),
+    });
+    state.peerContextById.set(hostId, {
+      engines: boot.data.engines || [],
+      projects: Array.isArray(boot.data.projects) ? boot.data.projects : [],
+      allowedRoots: boot.data.allowedRoots || [],
+      capabilities: boot.data.capabilities || {},
+      modelsByEngine: boot.data.modelsByEngine || {},
+      permission: "",
+    });
+    recomputeAggregatedSessions();
+  }
+  if (state.peersLoaded) {
+    void refreshAggregatedPeerSessions({ background: true, patchAfter: true });
   }
 
   if (!state.createCwd || !state.createEngine) {
@@ -9678,13 +10116,16 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
     });
     if (coldDeepLinkTarget) {
       effectiveTargetId = coldDeepLinkTarget.targetId;
+      const routeDevId = String(routeRef?.deviceId || hostUiDeviceId() || "").trim();
       state.selectedId = effectiveTargetId;
+      state.selectedDeviceId = routeDevId;
+      if (routeDevId) state.activeDeviceId = routeDevId;
       state.mobileTab = "messages";
       state.meSubView = "";
       state.activeRoomId = "";
       state.activeRoomDetail = null;
       state.mobileDetailOpen = true;
-      syncSessionUrl(coldDeepLinkTarget.urlSession, { replace: true });
+      syncSessionUrl({ ...coldDeepLinkTarget.urlSession, sourceDeviceId: routeDevId }, { replace: true });
     }
   } else if (initial && state.pendingRoute && userChangedSelectionInFlight) {
     state.pendingRoute = null;
@@ -9699,6 +10140,7 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
     if (visible.length > 0) {
       effectiveTargetId = visible[0].id;
       state.selectedId = effectiveTargetId;
+      state.selectedDeviceId = resolveSessionDeviceId(visible[0]) || hostUiDeviceId();
       syncSessionUrl(visible[0], { replace: true });
     } else if (isTabletViewport()) {
       state.tabletDrawerOpen = true;
@@ -9706,28 +10148,35 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
   }
 
   if (effectiveTargetId) {
+    const effectiveTargetDev = state.selectedDeviceId || resolveSessionDeviceId(effectiveTargetId) || hostUiDeviceId();
     if (isDraftSessionId(effectiveTargetId)) {
       syncDraftActiveDetail();
     } else {
       const savedAnchor = getSessionReadingAnchor(effectiveTargetId);
       state.stickyBottom = savedAnchor ? savedAnchor.stickyBottom !== false : true;
       const inlined = coldDeepLinkTarget?.initialDetail || boot.data?.initialDetail || null;
-      if (inlined && inlined.id === effectiveTargetId) {
+      const inlinedMatchesHost = !isRemoteDeviceId(effectiveTargetDev);
+      if (inlined && inlined.id === effectiveTargetId && inlinedMatchesHost) {
+        const taggedInlined = tagSessionWithDevice(inlined, getDeviceMetaById(effectiveTargetDev));
         const prev =
-          state.activeDetail?.id === effectiveTargetId
+          state.activeDetail?.id === effectiveTargetId &&
+          resolveSessionDeviceId(state.activeDetail) === effectiveTargetDev
             ? state.activeDetail
-            : getDetailCache(effectiveTargetId)?.session || null;
-        const merged = mergeDetailPreservingPrefix(prev, inlined);
-        putDetailCache(effectiveTargetId, { session: merged });
+            : getDetailCache(effectiveTargetId, effectiveTargetDev)?.session || null;
+        const merged = mergeDetailPreservingPrefix(prev, taggedInlined);
+        putDetailCache(effectiveTargetId, { session: merged }, effectiveTargetDev);
         if (state.selectedId === effectiveTargetId) {
           state.activeDetail = merged;
         }
         clearColdDeepLinkRetry();
       } else {
         if (coldDeepLinkTarget && (!state.activeDetail || state.activeDetail.id !== effectiveTargetId)) {
-          state.activeDetail = getDetailCache(effectiveTargetId)?.session || coldDeepLinkTarget.seedSession;
+          state.activeDetail =
+            getDetailCache(effectiveTargetId, effectiveTargetDev)?.session ||
+            tagSessionWithDevice(coldDeepLinkTarget.seedSession, getDeviceMetaById(effectiveTargetDev));
         }
         await fetchSessionDetail(effectiveTargetId, {
+          deviceId: effectiveTargetDev,
           silent: keepExtra,
           preserveDeepLinkSeed: Boolean(coldDeepLinkTarget),
         });
@@ -9922,67 +10371,94 @@ async function refreshSessionsSlice({ skipPatch = false, background = false } = 
     }, 80);
   }
   try {
-    const params = buildSessionListQueryParams();
-    const queryStr = params.toString();
-    const fetchOpts =
-      background && lastSessionsListEtag && queryStr === lastSessionsListQuery
-        ? { headers: { "If-None-Match": lastSessionsListEtag } }
-        : {};
-    const res = await apiFetch(`/api/ui/sessions?${queryStr}`, fetchOpts);
-    if (!res.ok || seq !== listLoadSeq) return;
-    if (res.notModified) {
-      state.listLoading = false;
-      state.listFetching = false;
-      return;
+    const hostId = hostUiDeviceId() || "local";
+    const includeHost = isAllDevicesSelected() || state.deviceFilters.includes(hostId);
+    const peerTargets = isAllDevicesSelected()
+      ? null
+      : state.deviceFilters.filter((id) => id && id !== hostId);
+    const peerAggPromise =
+      state.peersLoaded && (peerTargets === null || peerTargets.length > 0)
+        ? refreshAggregatedPeerSessions({
+            forceDeviceIds: peerTargets,
+            background,
+            patchAfter: !skipPatch,
+          })
+        : Promise.resolve([]);
+
+    if (includeHost) {
+      const params = buildSessionListQueryParams({ targetDeviceId: hostId });
+      const queryStr = params.toString();
+      const fetchOpts = {
+        bypassDeviceRewrite: true,
+        ...(background && lastSessionsListEtag && queryStr === lastSessionsListQuery
+          ? { headers: { "If-None-Match": lastSessionsListEtag } }
+          : {}),
+      };
+      const res = await apiFetch(`/api/ui/sessions?${queryStr}`, fetchOpts);
+      if (!res.ok || seq !== listLoadSeq) {
+        await peerAggPromise;
+        return;
+      }
+      if (!res.notModified) {
+        lastSessionsListQuery = queryStr;
+        if (res.etag) lastSessionsListEtag = res.etag;
+        let metaChanged = false;
+        if (res.data?.capabilities && typeof res.data.capabilities === "object") {
+          const prevAgents = Boolean(state.capabilities?.agents);
+          const nextAgents = Boolean(res.data.capabilities.agents);
+          state.capabilities = res.data.capabilities;
+          if (prevAgents !== nextAgents) metaChanged = true;
+        }
+        if (typeof res.data?.serverName === "string" && res.data.serverName) {
+          if (state.serverName !== res.data.serverName) {
+            state.serverName = res.data.serverName;
+            metaChanged = true;
+          }
+        }
+        if (Array.isArray(res.data?.engines)) {
+          const enginesChanged = applyEnginesUpdateFromServer(res.data.engines);
+          if (enginesChanged) metaChanged = true;
+        }
+        const hostMeta = getDeviceMetaById(hostId);
+        state.devicePayloadById.set(hostId, {
+          deviceMeta: hostMeta,
+          payload: {
+            sessions: res.data.sessions || [],
+            projects: Array.isArray(res.data.projects) ? res.data.projects : state.peerContextById.get(hostId)?.projects || [],
+            stats: res.data.stats || null,
+            hasMore: Boolean(res.data.hasMore),
+            engines: Array.isArray(res.data.engines) ? res.data.engines : state.engines || [],
+            capabilities: res.data.capabilities || state.capabilities || {},
+            allowedRoots: state.allowedRoots || [],
+          },
+          ok: true,
+          fetchedAt: Date.now(),
+        });
+        if (background && isLeftListRefreshFrozen()) {
+          state.pendingListPatch = true;
+          if (metaChanged) {
+            patchShellRegionsAfterSWR({ syncHeaderMeta: true, timelineChanged: false, forceList: false });
+          }
+        } else {
+          state.pendingListSnapshot = null;
+          recomputeAggregatedSessions();
+          if (metaChanged) {
+            patchShellRegionsAfterSWR({ syncHeaderMeta: true, timelineChanged: false, forceList: !skipPatch && !background });
+          } else if (!skipPatch) {
+            patchSessionListOnly({ force: !background });
+          }
+        }
+      }
+    } else {
+      recomputeAggregatedSessions();
+      if (!skipPatch) {
+        patchSessionListOnly({ force: !background });
+      }
     }
-    lastSessionsListQuery = queryStr;
-    if (res.etag) lastSessionsListEtag = res.etag;
+
     state.listLoading = false;
     state.listFetching = false;
-    let metaChanged = false;
-    if (res.data?.capabilities && typeof res.data.capabilities === "object") {
-      const prevAgents = Boolean(state.capabilities?.agents);
-      const nextAgents = Boolean(res.data.capabilities.agents);
-      state.capabilities = res.data.capabilities;
-      if (prevAgents !== nextAgents) metaChanged = true;
-    }
-    if (!isRemoteDeviceSelected() && typeof res.data?.serverName === "string" && res.data.serverName) {
-      if (state.serverName !== res.data.serverName) {
-        state.serverName = res.data.serverName;
-        metaChanged = true;
-      }
-    }
-    if (Array.isArray(res.data?.engines)) {
-      const enginesChanged = applyEnginesUpdateFromServer(res.data.engines);
-      if (enginesChanged) metaChanged = true;
-    }
-    const incoming = {
-      sessions: res.data.sessions || [],
-      projects: Array.isArray(res.data.projects) ? res.data.projects : null,
-      stats: res.data.stats || null,
-      hasMore: Boolean(res.data.hasMore),
-      nextOffset: Number(res.data.nextOffset ?? (res.data.sessions || []).length),
-    };
-    if (background && isLeftListRefreshFrozen()) {
-      state.pendingListSnapshot = incoming;
-      state.pendingListPatch = true;
-      if (metaChanged) {
-        patchShellRegionsAfterSWR({ syncHeaderMeta: true, timelineChanged: false, forceList: false });
-      }
-      return;
-    }
-    state.pendingListSnapshot = null;
-    state.sessions = incoming.sessions;
-    syncActiveDetailStatusFromList(state.sessions);
-    if (incoming.projects) state.projects = incoming.projects;
-    if (incoming.stats) state.stats = incoming.stats;
-    state.hasMore = incoming.hasMore;
-    state.nextOffset = incoming.nextOffset;
-    if (metaChanged) {
-      patchShellRegionsAfterSWR({ syncHeaderMeta: true, timelineChanged: false, forceList: !skipPatch && !background });
-    } else if (!skipPatch) {
-      patchSessionListOnly({ force: !background });
-    }
+    await peerAggPromise;
     if (!background) scheduleWarmTopVisibleSession();
     schedulePersistBootSnapshot();
     return true;
@@ -10003,11 +10479,16 @@ function scheduleWarmTopVisibleSession() {
   warmTopSessionTimer = setTimeout(() => {
     warmTopSessionTimer = null;
     if (activeForegroundDetailFetch || state.batchMode) return;
-    const candidate = (state.sessions || []).find(
-      (s) => s?.id && s.id !== state.selectedId && !getDetailCache(s.id)?.session
-    );
+    const candidate = (state.sessions || []).find((s) => {
+      const sDev = resolveSessionDeviceId(s);
+      return (
+        s?.id &&
+        !(s.id === state.selectedId && sDev === activeDetailDeviceId()) &&
+        !getDetailCache(s.id, sDev)?.session
+      );
+    });
     if (candidate?.id) {
-      void prefetchSessionDetail(candidate.id);
+      void prefetchSessionDetail(candidate.id, resolveSessionDeviceId(candidate));
     }
   }, 350);
 }
@@ -10017,14 +10498,26 @@ async function loadMoreRecentSessions() {
   state.loadingMore = true;
   patchSessionListOnly({ force: true });
   try {
-    const params = buildSessionListQueryParams({ offset: state.nextOffset, limit: 20 });
-    const res = await apiFetch(`/api/ui/sessions?${params.toString()}`);
+    const targetDevId = state.deviceFilters.length === 1 ? state.deviceFilters[0] : hostUiDeviceId() || "local";
+    const devEntry = state.devicePayloadById.get(targetDevId);
+    const devOffset = Array.isArray(devEntry?.payload?.sessions) ? devEntry.payload.sessions.length : state.nextOffset;
+    const params = buildSessionListQueryParams({ offset: devOffset, limit: 20, targetDeviceId: targetDevId });
+    const res = await apiFetch(`/api/ui/sessions?${params.toString()}`, { deviceId: targetDevId });
     if (res.ok) {
       const more = res.data.sessions || [];
-      state.sessions = mergeSessionRecords(state.sessions, more);
-      state.hasMore = Boolean(res.data.hasMore);
-      state.nextOffset = Number(res.data.nextOffset ?? state.sessions.length);
-      if (res.data.stats) state.stats = res.data.stats;
+      const prevSessions = Array.isArray(devEntry?.payload?.sessions) ? devEntry.payload.sessions : [];
+      state.devicePayloadById.set(targetDevId, {
+        deviceMeta: getDeviceMetaById(targetDevId),
+        payload: {
+          ...(devEntry?.payload || {}),
+          sessions: mergeSessionRecords(prevSessions, more),
+          hasMore: Boolean(res.data.hasMore),
+          ...(res.data.stats ? { stats: res.data.stats } : {}),
+        },
+        ok: true,
+        fetchedAt: Date.now(),
+      });
+      recomputeAggregatedSessions();
     }
   } finally {
     state.loadingMore = false;
@@ -10034,6 +10527,10 @@ async function loadMoreRecentSessions() {
 
 async function loadMoreProjectSessions(projectKey, pageSize = 15) {
   if (!projectKey || state.loadingProjectKey === projectKey) return;
+  const grp = state.stats?.projectGroups?.find((g) => g.key === projectKey);
+  const parsedKey = parseDeviceProjectKey(projectKey);
+  const targetDevId = String(grp?.sourceDeviceId || parsedKey.deviceId || hostUiDeviceId() || "local").trim();
+  const rawProjectOverride = String(grp?.rawKey || grp?.rawPath || parsedKey.rawKey || projectKey).trim();
   const loadedInProj = state.sessions.filter((s) => (s.projectKey || "__ungrouped__") === projectKey);
   state.loadingProjectKey = projectKey;
   patchSessionListOnly({ force: true });
@@ -10041,17 +10538,29 @@ async function loadMoreProjectSessions(projectKey, pageSize = 15) {
     const params = buildSessionListQueryParams({
       offset: loadedInProj.length,
       limit: pageSize,
-      projectOverride: projectKey,
+      projectOverride: rawProjectOverride,
+      targetDeviceId: targetDevId,
     });
-    const res = await apiFetch(`/api/ui/sessions?${params.toString()}`);
+    const res = await apiFetch(`/api/ui/sessions?${params.toString()}`, { deviceId: targetDevId });
     if (res.ok) {
       const more = res.data.sessions || [];
-      state.sessions = mergeSessionRecords(state.sessions, more);
-      const grp = state.stats?.projectGroups?.find((g) => g.key === projectKey);
-      if (grp) {
+      const devEntry = state.devicePayloadById.get(targetDevId);
+      const prevSessions = Array.isArray(devEntry?.payload?.sessions) ? devEntry.payload.sessions : [];
+      state.devicePayloadById.set(targetDevId, {
+        deviceMeta: getDeviceMetaById(targetDevId),
+        payload: {
+          ...(devEntry?.payload || {}),
+          sessions: mergeSessionRecords(prevSessions, more),
+        },
+        ok: true,
+        fetchedAt: Date.now(),
+      });
+      recomputeAggregatedSessions();
+      const updatedGrp = state.stats?.projectGroups?.find((g) => g.key === projectKey);
+      if (updatedGrp) {
         const nextCount = state.sessions.filter((s) => (s.projectKey || "__ungrouped__") === projectKey).length;
-        grp.loadedCount = nextCount;
-        grp.hasMore = nextCount < grp.totalCount;
+        updatedGrp.loadedCount = nextCount;
+        updatedGrp.hasMore = nextCount < updatedGrp.totalCount;
       }
     }
   } finally {
@@ -10071,20 +10580,27 @@ function abortOlderLoad() {
 }
 
 async function fetchSessionDetail(sessionId, opts = {}) {
-  const deviceAtStart = activeUiDeviceId();
+  const explicitDev = typeof opts === "object" && opts.deviceId ? String(opts.deviceId).trim() : "";
+  const deviceAtStart = explicitDev || resolveSessionDeviceId(sessionId) || activeDetailDeviceId();
   const silent = typeof opts === "object" ? Boolean(opts.silent) : false;
   const forceFresh = typeof opts === "object" ? Boolean(opts.forceFresh) : false;
   const limit = typeof opts === "object" && opts.limit > 0 ? opts.limit : DEFAULT_DETAIL_LIMIT;
   if (!sessionId || isDraftSessionId(sessionId) || isBotDraftSessionId(sessionId)) return { unchanged: true };
 
   // Never let a silent background poll abort an active user-initiated foreground session load.
-  if (silent && !forceFresh && activeForegroundDetailFetch && activeForegroundDetailFetch.sessionId === sessionId) {
+  if (
+    silent &&
+    !forceFresh &&
+    activeForegroundDetailFetch &&
+    activeForegroundDetailFetch.sessionId === sessionId &&
+    activeForegroundDetailFetch.deviceId === deviceAtStart
+  ) {
     return { aborted: true, coalesced: true };
   }
 
   const seq = ++detailLoadSeq;
   if (!silent) {
-    activeForegroundDetailFetch = { sessionId, seq };
+    activeForegroundDetailFetch = { sessionId, deviceId: deviceAtStart, seq };
   }
   const clearForegroundMarker = () => {
     if (activeForegroundDetailFetch && activeForegroundDetailFetch.seq === seq) {
@@ -10092,10 +10608,13 @@ async function fetchSessionDetail(sessionId, opts = {}) {
     }
   };
 
+  const isTargetStillSelected = () =>
+    state.selectedId === sessionId && (!deviceAtStart || activeDetailDeviceId() === deviceAtStart);
+
   const scheduleDetailSkeleton = (isStillActive) => {
     clearTimeout(detailSkeletonTimer);
     detailSkeletonTimer = setTimeout(() => {
-      if (state.selectedId === sessionId && state.loadingDetailFor === sessionId && isStillActive()) {
+      if (isTargetStillSelected() && state.loadingDetailFor === sessionId && isStillActive()) {
         state.showDetailSkeleton = sessionId;
         const tl = document.getElementById("timeline-region");
         if (tl && state.activeDetail?.id === sessionId && !(state.activeDetail.timeline || []).length) {
@@ -10111,27 +10630,31 @@ async function fetchSessionDetail(sessionId, opts = {}) {
       try { detailAbort.abort(); } catch {}
       detailAbort = null;
     }
-    if (!silent && !getDetailCache(sessionId)?.session) {
+    if (!silent && !getDetailCache(sessionId, deviceAtStart)?.session) {
       state.loadingDetailFor = sessionId;
       scheduleDetailSkeleton(() => seq === detailLoadSeq);
       patchLoadingBarsOnly();
     }
     try {
       const prefetchedSession = await inflightPrefetchPromise;
-      if (seq === detailLoadSeq && prefetchedSession && state.selectedId === sessionId && activeUiDeviceId() === deviceAtStart) {
+      if (seq === detailLoadSeq && prefetchedSession && isTargetStillSelected()) {
         clearTimeout(detailSkeletonTimer);
         if (state.loadingDetailFor === sessionId) state.loadingDetailFor = "";
         if (state.showDetailSkeleton === sessionId) state.showDetailSkeleton = "";
         patchLoadingBarsOnly();
-        const prev = state.activeDetail?.id === sessionId ? state.activeDetail : null;
-        const merged = mergeDetailPreservingPrefix(prev, prefetchedSession);
-        putDetailCache(sessionId, { session: merged });
+        const taggedPrefetch = tagSessionWithDevice(prefetchedSession, getDeviceMetaById(deviceAtStart));
+        const prev =
+          state.activeDetail?.id === sessionId && resolveSessionDeviceId(state.activeDetail) === deviceAtStart
+            ? state.activeDetail
+            : null;
+        const merged = mergeDetailPreservingPrefix(prev, taggedPrefetch);
+        putDetailCache(sessionId, { session: merged }, deviceAtStart);
         state.activeDetail = merged;
         clearForegroundMarker();
         return { unchanged: false, session: merged };
       }
     } catch {}
-    if (activeUiDeviceId() !== deviceAtStart) {
+    if (!isTargetStillSelected()) {
       clearForegroundMarker();
       return { aborted: true };
     }
@@ -10144,12 +10667,14 @@ async function fetchSessionDetail(sessionId, opts = {}) {
   const ctl = new AbortController();
   detailAbort = ctl;
 
-  const cachedEntry = getDetailCache(sessionId);
+  const cachedEntry = getDetailCache(sessionId, deviceAtStart);
   const cachedIsSnapshotOnly = Boolean(cachedEntry?.session?._snapshotHydrated);
   const knownVersion =
     forceFresh || cachedIsSnapshotOnly
       ? ""
-      : (state.activeDetail?.id === sessionId && !state.activeDetail?._snapshotHydrated
+      : (state.activeDetail?.id === sessionId &&
+          resolveSessionDeviceId(state.activeDetail) === deviceAtStart &&
+          !state.activeDetail?._snapshotHydrated
           ? state.activeDetail.version
           : "") ||
         cachedEntry?.session?.version ||
@@ -10169,11 +10694,12 @@ async function fetchSessionDetail(sessionId, opts = {}) {
     );
     if (wantRawSegment) qs.set("rawSegment", "1");
     const fetchOpts = {
+      deviceId: deviceAtStart,
       signal: ctl.signal,
       ...(knownVersion && !wantRawSegment ? { headers: { "If-None-Match": `"${knownVersion}"` } } : {}),
     };
     const detail = await apiFetch(`/api/ui/sessions?${qs.toString()}`, fetchOpts);
-    if (ctl.signal.aborted || seq !== detailLoadSeq || activeUiDeviceId() !== deviceAtStart) return { aborted: true };
+    if (ctl.signal.aborted || seq !== detailLoadSeq || !isTargetStillSelected()) return { aborted: true };
     clearTimeout(detailSkeletonTimer);
     if (state.loadingDetailFor === sessionId) state.loadingDetailFor = "";
     if (state.showDetailSkeleton === sessionId) state.showDetailSkeleton = "";
@@ -10181,18 +10707,21 @@ async function fetchSessionDetail(sessionId, opts = {}) {
 
     if (detail.ok && (detail.notModified || detail.data?.unchanged)) {
       const tl = document.getElementById("timeline-region");
-      if (tl && state.selectedId === sessionId && tl.querySelector(".skel-timeline") && state.activeDetail) {
+      if (tl && isTargetStillSelected() && tl.querySelector(".skel-timeline") && state.activeDetail) {
         patchTimelineIncremental(tl, state.activeDetail, { forceTimeline: true });
       }
       return { unchanged: true };
     }
     if (detail.ok && detail.data.session) {
       mobileNotifGate.syncServerSessionSnapshot(detail.data.session);
+      const taggedSession = tagSessionWithDevice(detail.data.session, getDeviceMetaById(deviceAtStart));
       const prev =
-        state.activeDetail?.id === sessionId ? state.activeDetail : cachedEntry?.session || null;
-      const merged = mergeDetailPreservingPrefix(prev, detail.data.session);
-      putDetailCache(sessionId, { session: merged });
-      if (state.selectedId === sessionId) {
+        state.activeDetail?.id === sessionId && resolveSessionDeviceId(state.activeDetail) === deviceAtStart
+          ? state.activeDetail
+          : cachedEntry?.session || null;
+      const merged = mergeDetailPreservingPrefix(prev, taggedSession);
+      putDetailCache(sessionId, { session: merged }, deviceAtStart);
+      if (isTargetStillSelected()) {
         state.activeDetail = merged;
         clearColdDeepLinkRetry();
       }
@@ -10203,7 +10732,12 @@ async function fetchSessionDetail(sessionId, opts = {}) {
       (typeof opts === "object" && opts.preserveDeepLinkSeed) ||
         (state.activeDetail?.id === sessionId && state.activeDetail?._coldDeepLinkPending)
     );
-    if (detail.status === 404 && !preserveDeepLinkSeed && !state.sessions.some((s) => s.id === sessionId) && state.selectedId === sessionId) {
+    if (
+      detail.status === 404 &&
+      !preserveDeepLinkSeed &&
+      !findSessionByIdAndDevice(sessionId, deviceAtStart) &&
+      isTargetStillSelected()
+    ) {
       state.activeDetail = null;
     }
     return { unchanged: false };
@@ -10219,11 +10753,11 @@ async function fetchSessionDetail(sessionId, opts = {}) {
   }
 }
 
-async function prefetchSessionDetail(sessionId) {
-  const deviceId = activeUiDeviceId();
+async function prefetchSessionDetail(sessionId, explicitDeviceId = "") {
+  const deviceId = String(explicitDeviceId || resolveSessionDeviceId(sessionId) || activeUiDeviceId()).trim();
   const prefetchKey = sessionPrefetchKey(deviceId, sessionId);
-  if (!sessionId || !deviceId || getDetailCache(sessionId)?.session || inflightPrefetch.has(prefetchKey)) {
-    return getDetailCache(sessionId)?.session || null;
+  if (!sessionId || !deviceId || getDetailCache(sessionId, deviceId)?.session || inflightPrefetch.has(prefetchKey)) {
+    return getDetailCache(sessionId, deviceId)?.session || null;
   }
   const lastTry = prefetchCooldown.get(prefetchKey) || 0;
   if (Date.now() - lastTry < 10_000) return null;
@@ -10240,15 +10774,19 @@ async function prefetchSessionDetail(sessionId) {
       const res = await apiFetch(
         `/api/ui/sessions?detail=${encodeURIComponent(sessionId)}&limit=${DEFAULT_DETAIL_LIMIT}&prefetch=1`,
         {
+          deviceId,
           signal: ctl.signal,
         }
       );
-      if (activeUiDeviceId() !== deviceId || ctl.signal.aborted) return null;
-      if (res.ok && res.data?.session && !getDetailCache(sessionId)?.session) {
-        putDetailCache(sessionId, { session: res.data.session });
-        return res.data.session;
+      if (ctl.signal.aborted) return null;
+      if (res.ok && res.data?.session && !getDetailCache(sessionId, deviceId)?.session) {
+        const tagged = tagSessionWithDevice(res.data.session, getDeviceMetaById(deviceId));
+        putDetailCache(sessionId, { session: tagged }, deviceId);
+        return tagged;
       }
-      return res.ok ? res.data?.session || null : null;
+      return res.ok && res.data?.session
+        ? tagSessionWithDevice(res.data.session, getDeviceMetaById(deviceId))
+        : null;
     } catch {
       return null;
     } finally {
@@ -10521,12 +11059,20 @@ function patchDetailPaneOnly({ skipHistorySync = false } = {}) {
   };
 
   const listEl = document.getElementById("session-list-region");
+  const curSelectedDevId = activeDetailDeviceId();
   if (listEl) {
     for (const item of listEl.querySelectorAll(".session-item.is-selected")) {
-      if (item.dataset.id !== state.selectedId) item.classList.remove("is-selected");
+      const sameId = item.dataset.id === state.selectedId;
+      const sameDev = !curSelectedDevId || !item.dataset.deviceId || item.dataset.deviceId === curSelectedDevId;
+      if (!sameId || !sameDev) item.classList.remove("is-selected");
     }
     if (state.selectedId) {
-      const targetBtn = listEl.querySelector(`.session-item[data-id="${escapeAttrSelectorValue(state.selectedId)}"]`);
+      const devSel = curSelectedDevId
+        ? `.session-item[data-id="${escapeAttrSelectorValue(state.selectedId)}"][data-device-id="${escapeAttrSelectorValue(curSelectedDevId)}"]`
+        : "";
+      const targetBtn =
+        (devSel && listEl.querySelector(devSel)) ||
+        listEl.querySelector(`.session-item[data-id="${escapeAttrSelectorValue(state.selectedId)}"]`);
       if (targetBtn) targetBtn.classList.add("is-selected");
     }
     for (const roomItem of listEl.querySelectorAll(".room-item.is-selected")) {
@@ -10652,12 +11198,16 @@ function patchDetailPaneOnly({ skipHistorySync = false } = {}) {
     return;
   }
   const existingInner = existingTimeline?.querySelector(".timeline-inner");
+  const nextDetailDevId = state.activeDetail ? resolveSessionDeviceId(state.activeDetail) : "";
+  const mountedDetailDevId = String(detailPane.dataset.deviceId || "");
+  const sameMountedDevice = !nextDetailDevId || !mountedDetailDevId || mountedDetailDevId === nextDetailDevId;
   const sameMountedSession = Boolean(
     !state.activeRoomId &&
       state.activeDetail &&
       existingHeader &&
       existingTimeline &&
       !existingHeader.dataset.roomId &&
+      sameMountedDevice &&
       (existingInner?.dataset.sessionId === state.activeDetail.id ||
         detailPane.dataset.sessionId === state.activeDetail.id)
   );
@@ -10674,6 +11224,7 @@ function patchDetailPaneOnly({ skipHistorySync = false } = {}) {
   } else if (!sameRenderedDetail) {
     detailPane.innerHTML = renderDetailPaneMarkup();
     detailPane.dataset.sessionId = state.activeRoomId ? "" : state.activeDetail?.id || "";
+    detailPane.dataset.deviceId = state.activeRoomId ? "" : nextDetailDevId;
     detailPane.dataset.roomId = state.activeRoomId || "";
     patchLoadingBarsOnly();
     const composerEl = document.getElementById("composer-input") || document.getElementById("room-composer-input");
@@ -10704,18 +11255,26 @@ function patchDetailPaneOnly({ skipHistorySync = false } = {}) {
   }
 }
 
-async function selectSessionById(id) {
+async function selectSessionById(id, { deviceId = "" } = {}) {
   if (!id) return;
   stopBotDraftSessionPoll();
   clearColdDeepLinkRetry();
   cancelStickyBottomSettle();
   const prevSelectedId = state.selectedId;
-  const isFirstOrDifferentSession = Boolean(!prevSelectedId || prevSelectedId !== id || !state.openedSessions.has(id));
+  const prevSelectedDeviceId = activeDetailDeviceId();
+  const targetDeviceId = String(deviceId || resolveSessionDeviceId(id) || hostUiDeviceId()).trim();
+  const isDifferentDevice = Boolean(prevSelectedDeviceId && targetDeviceId && prevSelectedDeviceId !== targetDeviceId);
+  const isFirstOrDifferentSession = Boolean(
+    !prevSelectedId || prevSelectedId !== id || isDifferentDevice || !state.openedSessions.has(id)
+  );
   const listEl = document.getElementById("session-list-region");
   if (listEl && !state.mobileDetailOpen && isElementLaidOut(listEl)) {
     state.sessionListScrollTop = listEl.scrollTop || 0;
   }
-  if (prevSelectedId && prevSelectedId !== id) {
+  if ((prevSelectedId && prevSelectedId !== id) || isDifferentDevice) {
+    if (isDifferentDevice) {
+      abortAttachmentUploads();
+    }
     state.sending = state.inflightSendSessions.has(id);
     state.sendingSessionId = state.sending ? id : "";
     if (detailAbort) {
@@ -10744,6 +11303,10 @@ async function selectSessionById(id) {
   state.showDetailSkeleton = "";
 
   state.selectedId = id;
+  state.selectedDeviceId = targetDeviceId;
+  if (targetDeviceId) {
+    state.activeDeviceId = targetDeviceId;
+  }
   if (!state._keepingReturnToRoom) {
     state.returnToRoomId = "";
   }
@@ -10770,8 +11333,15 @@ async function selectSessionById(id) {
   state.rttPopoverOpen = false;
   state.rttPopoverOrigin = "";
   state.mobileDetailOpen = true;
+  if (targetDeviceId && isRemoteDeviceId(targetDeviceId)) {
+    const existingCtx = state.peerContextById.get(targetDeviceId);
+    if (!existingCtx?.allowedRoots?.length) {
+      void ensureDeviceContextLoaded(targetDeviceId);
+    }
+  }
   if (state.authenticated) {
     syncLiveSubscription();
+    syncPeerDetailLiveSocket();
   }
 
   const savedAnchor = isFirstOrDifferentSession ? null : getSessionReadingAnchor(id);
@@ -10779,7 +11349,7 @@ async function selectSessionById(id) {
     state.stickyBottom = true;
     persistSessionReadingAnchor(id, { stickyBottom: true, scrollTop: 0, anchorKey: "", anchorOffset: 0 });
   }
-  const cached = getDetailCache(id);
+  const cached = getDetailCache(id, targetDeviceId);
   if (cached?.session) {
     state.activeDetail = reconcileOptimisticWithServer(id, cached.session);
     state.stickyBottom = isFirstOrDifferentSession
@@ -10789,9 +11359,10 @@ async function selectSessionById(id) {
       : cached.stickyBottom !== false;
     syncSessionUrl(state.activeDetail);
     patchDetailPaneOnly();
-    if (state.rightPanelOpen) void syncRightPanelForSession();
-    const res = await fetchSessionDetail(id, { silent: true });
-    if (!res?.unchanged && !res?.aborted && state.selectedId === id) {
+    patchDeviceSwitcherOnly();
+    if (state.rightPanelOpen) void syncRightPanelForSession({ force: isDifferentDevice, reloadFiles: isDifferentDevice });
+    const res = await fetchSessionDetail(id, { silent: true, deviceId: targetDeviceId });
+    if (!res?.unchanged && !res?.aborted && state.selectedId === id && activeDetailDeviceId() === targetDeviceId) {
       patchLiveRegions({ timelineChanged: true });
       if (state.activeDetail) syncSessionUrl(state.activeDetail, { replace: true });
     }
@@ -10799,27 +11370,39 @@ async function selectSessionById(id) {
   }
 
   state.stickyBottom = isFirstOrDifferentSession ? true : savedAnchor ? savedAnchor.stickyBottom !== false : true;
-  const summaryMatch = state.sessions.find((s) => s.id === id);
-  const optimisticSeed = summaryMatch || {
-    id,
-    engine: id.includes(":") ? id.split(":")[0] : "",
-    title: UI_COPY.session.untitled,
-    status: "ready",
-    canReply: Boolean(state.capabilities?.agents),
-  };
+  const summaryMatch = findSessionByIdAndDevice(id, targetDeviceId);
+  const optimisticSeed = summaryMatch || tagSessionWithDevice(
+    {
+      id,
+      engine: id.includes(":") ? id.split(":")[0] : "",
+      title: UI_COPY.session.untitled,
+      status: "ready",
+      canReply: Boolean(getDeviceContext(targetDeviceId)?.capabilities?.agents ?? state.capabilities?.agents),
+    },
+    getDeviceMetaById(targetDeviceId)
+  );
   syncSessionUrl(optimisticSeed);
   state.loadingDetailFor = id;
   state.showDetailSkeleton = "";
-  if (!state.activeDetail || state.activeDetail.id !== id || (state.activeDetail.timeline || []).length === 0) {
+  if (
+    !state.activeDetail ||
+    state.activeDetail.id !== id ||
+    resolveSessionDeviceId(state.activeDetail) !== targetDeviceId ||
+    (state.activeDetail.timeline || []).length === 0
+  ) {
     state.activeDetail = reconcileOptimisticWithServer(id, {
       ...optimisticSeed,
-      timeline: state.activeDetail?.id === id ? state.activeDetail.timeline || [] : [],
+      timeline:
+        state.activeDetail?.id === id && resolveSessionDeviceId(state.activeDetail) === targetDeviceId
+          ? state.activeDetail.timeline || []
+          : [],
     });
   }
   patchDetailPaneOnly();
+  patchDeviceSwitcherOnly();
 
-  const res = await fetchSessionDetail(id);
-  if (state.selectedId !== id) return;
+  const res = await fetchSessionDetail(id, { deviceId: targetDeviceId });
+  if (state.selectedId !== id || activeDetailDeviceId() !== targetDeviceId) return;
   if (res?.aborted) {
     const tl = document.getElementById("timeline-region");
     if (tl && tl.querySelector(".skel-timeline") && state.loadingDetailFor !== id) {
@@ -10833,7 +11416,7 @@ async function selectSessionById(id) {
   if (state.activeDetail) syncSessionUrl(state.activeDetail, { replace: true });
   patchDetailPaneOnly();
   if (state.rightPanelOpen) {
-    void syncRightPanelForSession();
+    void syncRightPanelForSession({ force: isDifferentDevice, reloadFiles: isDifferentDevice });
   }
 }
 
@@ -10930,17 +11513,36 @@ async function ensureSkillsLoaded({ force = false, background = false } = {}) {
 }
 
 function getActiveWorkspaceCwd() {
-  return (state.activeRoomId && state.activeRoomDetail?.room?.cwd) || state.activeDetail?.cwd || state.allowedRoots[0] || "";
+  if (state.activeRoomId && state.activeRoomDetail?.room?.cwd) {
+    return state.activeRoomDetail.room.cwd;
+  }
+  if (state.activeDetail?.cwd) {
+    return state.activeDetail.cwd;
+  }
+  const activeDev = activeDetailDeviceId();
+  if (activeDev && isRemoteDeviceId(activeDev)) {
+    const ctx = getDeviceContext(activeDev);
+    const peerRoots = Array.isArray(ctx?.allowedRoots) ? ctx.allowedRoots : [];
+    const peerProjects = Array.isArray(ctx?.projects) ? ctx.projects : [];
+    return peerRoots[0] || peerProjects[0]?.rawPath || peerProjects[0]?.path || "";
+  }
+  return state.allowedRoots[0] || "";
 }
 
 function getActiveWorkspaceProjectContextKey() {
-  const detail = state.activeRoomId ? null : state.activeDetail || state.sessions.find((s) => s.id === state.selectedId) || null;
+  const detail = state.activeRoomId
+    ? null
+    : state.activeDetail || findSessionByIdAndDevice(state.selectedId, state.selectedDeviceId) || null;
   const cwd = (state.activeRoomId && state.activeRoomDetail?.room?.cwd) || detail?.cwd || state.allowedRoots[0] || "";
-  return resolveWorkspaceContextKey({
+  const baseKey = resolveWorkspaceContextKey({
     cwd,
     projectKey: detail?.projectKey || "",
     projectName: detail?.projectName || "",
   });
+  const devId = state.activeRoomId ? hostUiDeviceId() : activeDetailDeviceId();
+  return devId && baseKey && !baseKey.startsWith(`${devId}${DEVICE_KEY_SEP}`)
+    ? `${devId}${DEVICE_KEY_SEP}${baseKey}`
+    : baseKey;
 }
 
 function getRightTabScrollKey(tab = state.rightTab) {
@@ -11031,6 +11633,13 @@ function setSilentRefreshSpin(active) {
 }
 
 async function loadWorkspaceFiles(cwd, sub = "", { preserveScroll = false, silent = false } = {}) {
+  if (!cwd) {
+    const activeDev = activeDetailDeviceId();
+    if (activeDev && isRemoteDeviceId(activeDev)) {
+      await ensureDeviceContextLoaded(activeDev);
+      cwd = getActiveWorkspaceCwd();
+    }
+  }
   if (!cwd) {
     state.filesCwd = "";
     state.filesSub = "";
@@ -13429,28 +14038,35 @@ function buildCurrentSubscriptionPayload({ forceCatchup = false } = {}) {
   };
 }
 
-function buildWsStreamUrl() {
-  let wsOrigin = "";
+function resolveWsOriginForApp() {
   const apiBase = getMobileApiBaseUrl();
   if (apiBase) {
     try {
       const parsed = new URL(apiBase);
       const proto = parsed.protocol === "https:" ? "wss:" : "ws:";
-      wsOrigin = `${proto}//${parsed.host}`;
+      return `${proto}//${parsed.host}`;
     } catch {}
   }
-  if (!wsOrigin) {
-    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-    wsOrigin = `${proto}//${window.location.host}`;
-  }
+  const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+  return `${proto}//${window.location.host}`;
+}
+
+function buildWsStreamUrl({ deviceId = "" } = {}) {
+  const wsOrigin = resolveWsOriginForApp();
   const qs = new URLSearchParams();
   const sub = buildCurrentSubscriptionPayload();
-  if (sub.sessionId) qs.set("sessionId", sub.sessionId);
-  if (sub.sinceVersion) qs.set("version", sub.sinceVersion);
-  if (sub.terminalId) qs.set("terminalId", sub.terminalId);
-  if (sub.workspaceCwd) qs.set("workspaceCwd", sub.workspaceCwd);
+  const targetDev = String(deviceId || "").trim();
+  const isPeer = Boolean(targetDev && isRemoteDeviceId(targetDev));
+  const activeIsRemote = isRemoteDeviceId(activeDetailDeviceId());
+  if (isPeer || !activeIsRemote) {
+    if (sub.sessionId) qs.set("sessionId", sub.sessionId);
+    if (sub.sinceVersion) qs.set("version", sub.sinceVersion);
+    if (sub.terminalId) qs.set("terminalId", sub.terminalId);
+    if (sub.workspaceCwd) qs.set("workspaceCwd", sub.workspaceCwd);
+  }
   const suffix = qs.toString();
-  return toActiveDeviceUiUrl(`${wsOrigin}/api/ui/ws${suffix ? `?${suffix}` : ""}`);
+  const raw = `${wsOrigin}/api/ui/ws${suffix ? `?${suffix}` : ""}`;
+  return isPeer ? toDeviceUiUrlForApp(targetDev, raw) : raw;
 }
 
 function buildWsProtocols() {
@@ -13465,12 +14081,108 @@ function buildSseStreamUrl(clientId = "", wsTicket = "") {
   if (clientId) qs.set("clientId", clientId);
   if (wsTicket) qs.set("ticket", wsTicket);
   const sub = buildCurrentSubscriptionPayload();
-  if (sub.sessionId) qs.set("sessionId", sub.sessionId);
-  if (sub.sinceVersion) qs.set("version", sub.sinceVersion);
-  if (sub.terminalId) qs.set("terminalId", sub.terminalId);
-  if (sub.workspaceCwd) qs.set("workspaceCwd", sub.workspaceCwd);
+  if (!isRemoteDeviceId(activeDetailDeviceId())) {
+    if (sub.sessionId) qs.set("sessionId", sub.sessionId);
+    if (sub.sinceVersion) qs.set("version", sub.sinceVersion);
+    if (sub.terminalId) qs.set("terminalId", sub.terminalId);
+    if (sub.workspaceCwd) qs.set("workspaceCwd", sub.workspaceCwd);
+  }
   const suffix = qs.toString();
-  return resolveApiUrl(toActiveDeviceUiUrl(suffix ? `/api/ui/stream?${suffix}` : "/api/ui/stream"));
+  return resolveApiUrl(suffix ? `/api/ui/stream?${suffix}` : "/api/ui/stream");
+}
+
+let peerDetailWs = null;
+let peerDetailWsDeviceId = "";
+let peerDetailWsReconnectTimer = null;
+
+function closePeerDetailLiveSocket() {
+  clearTimeout(peerDetailWsReconnectTimer);
+  peerDetailWsReconnectTimer = null;
+  peerDetailWsDeviceId = "";
+  if (peerDetailWs) {
+    const oldWs = peerDetailWs;
+    peerDetailWs = null;
+    try {
+      oldWs.onopen = null;
+      oldWs.onmessage = null;
+      oldWs.onerror = null;
+      oldWs.onclose = null;
+      oldWs.close(1000);
+    } catch {}
+  }
+}
+
+function syncPeerDetailLiveSocket() {
+  if (!state.authenticated || !wsSupported || isLocalAppProtocolOrigin()) {
+    closePeerDetailLiveSocket();
+    return;
+  }
+  const targetDev = activeDetailDeviceId();
+  const hasOpenRemoteSession =
+    Boolean(targetDev && isRemoteDeviceId(targetDev)) &&
+    Boolean(state.selectedId && !isDraftSessionId(state.selectedId) && !isBotDraftSessionId(state.selectedId));
+  if (!hasOpenRemoteSession) {
+    closePeerDetailLiveSocket();
+    return;
+  }
+  const sub = buildCurrentSubscriptionPayload();
+  if (peerDetailWs && peerDetailWsDeviceId === targetDev) {
+    if (peerDetailWs.readyState === WebSocket.OPEN) {
+      try {
+        peerDetailWs.send(JSON.stringify({ type: "subscribe", ...sub }));
+      } catch {}
+    }
+    return;
+  }
+  closePeerDetailLiveSocket();
+  peerDetailWsDeviceId = targetDev;
+  try {
+    const wsProtocols = buildWsProtocols();
+    const url = buildWsStreamUrl({ deviceId: targetDev });
+    const ws = wsProtocols ? new WebSocket(url, wsProtocols) : new WebSocket(url);
+    peerDetailWs = ws;
+    ws.onopen = () => {
+      if (peerDetailWs !== ws) return;
+      try {
+        ws.send(JSON.stringify({ type: "subscribe", ...buildCurrentSubscriptionPayload() }));
+      } catch {}
+    };
+    ws.onmessage = (ev) => {
+      if (peerDetailWs !== ws) return;
+      let msg = null;
+      try {
+        msg = JSON.parse(String(ev.data || ""));
+      } catch {
+        return;
+      }
+      if (!msg || typeof msg !== "object") return;
+      if (msg.type === "session_delta") {
+        applySessionDelta(msg, { deviceId: targetDev });
+        return;
+      }
+      if (
+        (msg.type === "shell_output" || msg.type === "shell_exit" || msg.type === "shell_state") &&
+        activeDetailDeviceId() === targetDev
+      ) {
+        void handleLiveServerMessage(msg);
+      }
+    };
+    const onDown = () => {
+      if (peerDetailWs !== ws) return;
+      peerDetailWs = null;
+      clearTimeout(peerDetailWsReconnectTimer);
+      if (state.authenticated && activeDetailDeviceId() === targetDev && state.selectedId) {
+        peerDetailWsReconnectTimer = setTimeout(() => {
+          peerDetailWsReconnectTimer = null;
+          syncPeerDetailLiveSocket();
+        }, 2500);
+      }
+    };
+    ws.onerror = onDown;
+    ws.onclose = onDown;
+  } catch {
+    closePeerDetailLiveSocket();
+  }
 }
 
 if (typeof window !== "undefined") {
@@ -14063,15 +14775,21 @@ function applyOptimisticSendState(sid, promptText = "", sendData = null, rawPayl
   return optId;
 }
 
-function applySessionDelta(delta) {
+function applySessionDelta(delta, { deviceId = "" } = {}) {
   if (!delta || !delta.sessionId) return;
+  const deltaDeviceId = String(deviceId || hostUiDeviceId() || "").trim();
+  const matchesSelected =
+    delta.sessionId === state.selectedId &&
+    (!deltaDeviceId || !activeDetailDeviceId() || deltaDeviceId === activeDetailDeviceId());
   maybeEmitSessionDeltaNotification(delta);
   const deltaClientIds = collectDeltaClientMsgIds(delta);
-  if (deltaClientIds.length > 0) {
+  if (deltaClientIds.length > 0 && matchesSelected) {
     recordConfirmedClientMsgIds(delta.sessionId, deltaClientIds);
   }
-  if (delta.sessionId !== state.selectedId) {
-    const idx = state.sessions.findIndex((s) => s.id === delta.sessionId);
+  if (!matchesSelected) {
+    const idx = state.sessions.findIndex(
+      (s) => s.id === delta.sessionId && (!deltaDeviceId || resolveSessionDeviceId(s) === deltaDeviceId)
+    );
     if (idx >= 0) {
       const existing = state.sessions[idx];
       const nextSt = delta.status || existing.status;
@@ -14102,7 +14820,7 @@ function applySessionDelta(delta) {
   clearTimeout(postSendFallbackTimer);
   postSendFallbackTimer = null;
   const cur = state.activeDetail;
-  if (!cur || cur.id !== delta.sessionId) {
+  if (!cur || cur.id !== delta.sessionId || (deltaDeviceId && resolveSessionDeviceId(cur) !== deltaDeviceId)) {
     void syncVisibleCockpitState({ reason: "delta_init" });
     return;
   }
@@ -14198,17 +14916,19 @@ function applySessionDelta(delta) {
   };
   const updated = reconcileOptimisticWithServer(delta.sessionId, rawUpdated);
   state.activeDetail = updated;
-  putDetailCache(delta.sessionId, { session: updated });
+  putDetailCache(delta.sessionId, { session: updated }, deltaDeviceId);
   if (wasColdDeepLinkPending) {
     clearColdDeepLinkRetry();
-    void fetchSessionDetail(delta.sessionId, { silent: true, forceFresh: true }).then((res) => {
-      if (res?.session && state.selectedId === delta.sessionId) {
+    void fetchSessionDetail(delta.sessionId, { silent: true, forceFresh: true, deviceId: deltaDeviceId }).then((res) => {
+      if (res?.session && state.selectedId === delta.sessionId && activeDetailDeviceId() === deltaDeviceId) {
         patchLiveRegions({ timelineChanged: true });
       }
     });
   }
 
-  const listIdx = state.sessions.findIndex((s) => s.id === delta.sessionId);
+  const listIdx = state.sessions.findIndex(
+    (s) => s.id === delta.sessionId && (!deltaDeviceId || resolveSessionDeviceId(s) === deltaDeviceId)
+  );
   if (listIdx >= 0) {
     const existingListSess = state.sessions[listIdx];
     if (
@@ -14452,6 +15172,12 @@ function startLiveWatchdog() {
 
 function syncLiveSubscription({ forceCatchup = false } = {}) {
   if (!state.authenticated) return;
+  const activeDev = activeDetailDeviceId();
+  if (activeDev && isRemoteDeviceId(activeDev)) {
+    syncPeerDetailLiveSocket();
+    return;
+  }
+  closePeerDetailLiveSocket();
   const payload = buildCurrentSubscriptionPayload({ forceCatchup });
   const changed =
     forceCatchup ||
@@ -14607,20 +15333,20 @@ async function handleLiveServerMessage(msg) {
     return;
   }
   if (msg.type === "auth_revoked") {
-    if (!isRemoteDeviceSelected()) {
-      handleAuthExpired("auth_revoked");
-    }
+    handleAuthExpired("auth_revoked");
     return;
   }
   if (
-    (msg.type === "peer_paired" || msg.type === "peer_updated" || msg.type === "peer_revoked" || msg.type === "peer_link_state") &&
-    !isRemoteDeviceSelected()
+    msg.type === "peer_paired" ||
+    msg.type === "peer_updated" ||
+    msg.type === "peer_revoked" ||
+    msg.type === "peer_link_state"
   ) {
     void refreshWebPeers({ silent: true, renderAfter: true });
     return;
   }
   if (msg.type === "session_delta") {
-    applySessionDelta(msg);
+    applySessionDelta(msg, { deviceId: hostUiDeviceId() });
     return;
   }
   if (msg.type === "shell_output" || msg.type === "shell_exit" || msg.type === "shell_state") {
@@ -15571,6 +16297,7 @@ async function handleRoomComposerFiles(fileList, rid) {
 }
 
 function closeActiveSocketsOnly() {
+  closePeerDetailLiveSocket();
   clearTimeout(wsHandshakeTimer);
   wsHandshakeTimer = null;
   clearPendingWsPings();
@@ -15890,10 +16617,20 @@ function stopLiveTransport() {
 
 function matchSessionProjectFilter(s, pf) {
   if (pf === "__ungrouped__") return !s.projectKey;
-  const pfNorm = String(pf || "").replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
-  const sKey = String(s.projectKey || "").toLowerCase();
-  const sPath = String(s.projectPath || "").replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
-  const sCwd = String(s.cwd || "").replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
+  const parsed = parseDeviceProjectKey(pf);
+  if (parsed.deviceId) {
+    const sDev = resolveSessionDeviceId(s);
+    if (sDev && sDev !== parsed.deviceId) return false;
+    const targetNorm = normalizeCanonicalPath(parsed.rawKey);
+    const sRawKey = normalizeCanonicalPath(s.rawProjectKey || "");
+    const sPath = normalizeCanonicalPath(s.projectPath || "");
+    const sCwd = normalizeCanonicalPath(s.cwd || "");
+    return s.projectKey === pf || sRawKey === targetNorm || sPath === targetNorm || sCwd === targetNorm;
+  }
+  const pfNorm = normalizeCanonicalPath(pf);
+  const sKey = String(s.rawProjectKey || s.projectKey || "").toLowerCase();
+  const sPath = normalizeCanonicalPath(s.projectPath || "");
+  const sCwd = normalizeCanonicalPath(s.cwd || "");
   const sProj = String(s.projectName || "").toLowerCase();
   return sKey === pfNorm || sPath === pfNorm || sCwd === pfNorm || sProj === pfNorm;
 }
@@ -15945,12 +16682,14 @@ function getArchivedSessionsCount() {
 function getFilteredSessions({ includeHidden = false, archivedMode = "", pinSortMode = "auto" } = {}) {
   const qRaw = state.searchQuery.trim().toLowerCase();
   const qTokens = qRaw ? qRaw.split(/\s+/).filter(Boolean) : [];
+  const devSet = isAllDevicesSelected() ? null : new Set(state.deviceFilters);
   const engSet = isAllEnginesSelected() ? null : new Set(state.engineFilters);
   const projList = isAllProjectsSelected() ? null : state.projectFilters;
   const wantArchived = archivedMode ? archivedMode === "archived" : Boolean(state.showArchived);
 
   const matched = state.sessions.filter((s) => {
     if (!includeHidden && state.hiddenSessionIds.has(s.id)) return false;
+    if (devSet && !devSet.has(resolveSessionDeviceId(s))) return false;
     if (Boolean(s.archived) !== wantArchived) return false;
     if (!wantArchived) {
       if (state.statusFilter) {
@@ -16065,23 +16804,36 @@ function getSessionCountLabel() {
   return filteredTotal === totalCount ? String(totalCount) : `${filteredTotal}/${totalCount}`;
 }
 
-function getCreateProjectOptions() {
+function getCreateProjectOptions(deviceId = "") {
+  const targetDev = String(deviceId || state.createDeviceId || hostUiDeviceId() || "").trim();
+  const ctx = getDeviceContext(targetDev);
+  const rawProjects =
+    Array.isArray(ctx?.projects) && ctx.projects.length > 0
+      ? ctx.projects
+      : (state.projects || []).filter((p) => !targetDev || !p?.sourceDeviceId || p.sourceDeviceId === targetDev);
+  const rawRoots =
+    Array.isArray(ctx?.allowedRoots) && ctx.allowedRoots.length > 0
+      ? ctx.allowedRoots
+      : !isRemoteDeviceId(targetDev)
+        ? state.allowedRoots || []
+        : [];
   const opts = [];
   const seen = new Set();
-  for (const p of state.projects || []) {
-    if (!p?.path) continue;
-    const norm = String(p.path).replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
+  for (const p of rawProjects) {
+    const rawPath = p?.rawPath || p?.path;
+    if (!rawPath) continue;
+    const norm = String(rawPath).replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
     if (seen.has(norm)) continue;
     seen.add(norm);
     opts.push({
-      path: p.path,
-      name: p.name || shortPath(p.path),
-      sub: shortPath(p.path),
+      path: rawPath,
+      name: p.name || shortPath(rawPath),
+      sub: shortPath(rawPath),
       sessionCount: p.sessionCount || 0,
       branch: p.branch || "",
     });
   }
-  for (const r of state.allowedRoots || []) {
+  for (const r of rawRoots) {
     const clean = String(r || "").replace(/[\\/]+$/, "");
     if (!clean || /^[a-zA-Z]:$/.test(clean) || clean === "/") continue;
     const norm = clean.replaceAll("\\", "/").toLowerCase();
@@ -16095,8 +16847,8 @@ function getCreateProjectOptions() {
       branch: "",
     });
   }
-  if (opts.length === 0 && state.allowedRoots?.[0]) {
-    opts.push({ path: state.allowedRoots[0], name: state.allowedRoots[0], sub: "", sessionCount: 0, branch: "" });
+  if (opts.length === 0 && rawRoots?.[0]) {
+    opts.push({ path: rawRoots[0], name: rawRoots[0], sub: "", sessionCount: 0, branch: "" });
   }
   return opts;
 }
@@ -16172,7 +16924,9 @@ function renderComboListMarkup(kind) {
 
   if (kind === "project") {
     const totalAll = state.stats?.totalCount ?? state.sessions.length;
+    const showDevSub = isMultiDeviceMode();
     const allItem = {
+      key: "all",
       path: "all",
       name: UI_COPY.session.allProjects || "All Projects",
       sessionCount: totalAll,
@@ -16180,17 +16934,24 @@ function renderComboListMarkup(kind) {
     };
     const items = [
       allItem,
-      ...(state.projects || []).map((p) => ({
-        path: p.path,
-        name: p.name || shortPath(p.path),
-        sessionCount: p.sessionCount || 0,
-        sub: shortPath(p.path),
-      })),
+      ...(state.projects || []).map((p) => {
+        const rawPath = p.rawPath || p.path || "";
+        const projKey = p.projectKey || rawPath;
+        const devSuffix = showDevSub && p.sourceDeviceName ? `${p.sourceDeviceName} · ` : "";
+        return {
+          key: projKey,
+          path: rawPath,
+          name: p.name || shortPath(rawPath),
+          sessionCount: p.sessionCount || 0,
+          sub: `${devSuffix}${shortPath(rawPath)}`,
+        };
+      }),
     ].filter(
       (it) =>
         !q ||
         it.name.toLowerCase().includes(q) ||
-        String(it.path || "").toLowerCase().includes(q)
+        String(it.path || "").toLowerCase().includes(q) ||
+        String(it.sub || "").toLowerCase().includes(q)
     );
     if (items.length === 0) {
       return `<div class="combo-empty">${esc(wbCopy().noFilterMatch || "No matches")}</div>`;
@@ -16199,9 +16960,9 @@ function renderComboListMarkup(kind) {
     const projSet = new Set(state.projectFilters);
     return items
       .map((it) => {
-        const checked = it.path === "all" ? allSel : projSet.has(it.path);
+        const checked = it.key === "all" ? allSel : projSet.has(it.key) || projSet.has(it.path);
         return `
-          <button type="button" class="combo-item${checked ? " is-active" : ""}" data-action="filter-project" data-project="${esc(it.path)}">
+          <button type="button" class="combo-item${checked ? " is-active" : ""}" data-action="filter-project" data-project="${esc(it.key)}">
             <div class="combo-item-top">
               <span class="combo-item-left">
                 <span class="combo-check">${checked ? ICONS.check : ""}</span>
@@ -16217,10 +16978,13 @@ function renderComboListMarkup(kind) {
   }
 
   if (kind === "create-engine" || kind === "draft-engine") {
+    const draftDevId = state.createDeviceId || hostUiDeviceId() || "";
+    const devCtx = getDeviceContext(draftDevId);
+    const devEngines = Array.isArray(devCtx?.engines) && devCtx.engines.length > 0 ? devCtx.engines : state.engines || [];
     const allowedSet = new Set(getTargetAllowedEngines());
     const filterAllowed = (e) => allowedSet.size === 0 || allowedSet.has(String(e?.engine || "").toLowerCase());
-    const launchable = (state.engines || []).filter((e) => e.available && filterAllowed(e));
-    const stoppedLaunchable = (state.engines || []).filter((e) => !e.available && e.canLaunch && filterAllowed(e));
+    const launchable = devEngines.filter((e) => e.available && filterAllowed(e));
+    const stoppedLaunchable = devEngines.filter((e) => !e.available && e.canLaunch && filterAllowed(e));
     const matchQ = (e) =>
       !q || engineLabel(e.engine).toLowerCase().includes(q) || e.engine.toLowerCase().includes(q);
     const items = launchable.filter(matchQ);
@@ -16782,9 +17546,10 @@ function getProjectTriggerSummary() {
   }
   if (state.projectFilters.length === 1) {
     const pf = state.projectFilters[0];
-    const obj = (state.projects || []).find((p) => p.path === pf);
+    const obj = (state.projects || []).find((p) => p.projectKey === pf || p.path === pf || p.rawPath === pf);
+    const parsedPf = parseDeviceProjectKey(pf);
     return {
-      label: obj?.name || shortPath(pf),
+      label: obj?.name || shortPath(parsedPf.rawKey || pf),
       count: String(obj?.sessionCount || 0),
     };
   }
@@ -16895,12 +17660,18 @@ function hasExpandedProjectSections() {
 }
 
 function renderSessionItemMarkup(s, { inProjectGroup = false } = {}) {
-  const selected = s.id === state.selectedId;
+  const sDevId = resolveSessionDeviceId(s);
+  const sCompositeId = s.compositeId || makeDeviceSessionKey(sDevId, s.id);
+  const selected = s.id === state.selectedId && (!sDevId || !activeDetailDeviceId() || sDevId === activeDetailDeviceId());
   const checked = state.batchMode && state.selectedBatchIds.has(s.id);
   const stClass = `status-${esc(s.status || "ready")}`;
   const queueBadge = s.queuedCount > 0 ? ` · ${UI_COPY.session.queuedBadge} ${s.queuedCount}` : "";
   const hostBadge = s.hostLabel ? `<span class="worktree-pill" title="${esc(s.hostLabel)}">${esc(s.hostLabel)}</span>` : "";
   const wtBadge = s.worktreeName ? `<span class="worktree-pill" title="${esc(s.cwd || "")}">${esc(s.worktreeName)}</span>` : "";
+  const showDeviceBadge = isMultiDeviceMode() && !inProjectGroup && Boolean(s.sourceDeviceName);
+  const deviceSourceBadge = showDeviceBadge
+    ? `<span class="device-source-badge" data-device-id="${esc(sDevId)}" data-device-icon-kind="${esc(s.sourceDeviceType || "monitor")}" title="${esc(s.sourceDeviceName)}"><span class="device-source-badge-icon" aria-hidden="true">${renderDeviceTypeIconSvg({ iconKind: s.sourceDeviceType, deviceId: sDevId, alias: s.sourceDeviceName }, { icons: ICONS })}</span><span class="device-source-badge-name">${esc(s.sourceDeviceName)}</span></span>`
+    : "";
   const metaLeft = inProjectGroup
     ? s.worktreeName
       ? shortPath(s.cwd)
@@ -16940,7 +17711,7 @@ function renderSessionItemMarkup(s, { inProjectGroup = false } = {}) {
       })
     : renderEngineIconMarkup(s.engine, { size: 18 });
   return `
-    <div role="button" tabindex="0" class="session-item${selected ? " is-selected" : ""}${checked ? " is-batch-checked" : ""}${inProjectGroup ? " is-in-group" : ""}${isEditing ? " is-editing" : ""}${isPinned ? ` is-pinned is-pinned-${pinScope}` : ""}${menuOpen ? " is-menu-open" : ""}" data-action="select-session" data-id="${esc(s.id)}" data-session-key="${esc(s.id)}">
+    <div role="button" tabindex="0" class="session-item${selected ? " is-selected" : ""}${checked ? " is-batch-checked" : ""}${inProjectGroup ? " is-in-group" : ""}${isEditing ? " is-editing" : ""}${isPinned ? ` is-pinned is-pinned-${pinScope}` : ""}${menuOpen ? " is-menu-open" : ""}" data-action="select-session" data-id="${esc(s.id)}" data-session-key="${esc(s.id)}" data-device-id="${esc(sDevId)}" data-composite-id="${esc(sCompositeId)}">
       <div class="list-card-shell">
         <span class="session-avatar${linkedBot ? " is-oba" : ""}" aria-hidden="true">${sessionAvatarHtml}</span>
         <div class="list-card-main">
@@ -16963,7 +17734,7 @@ function renderSessionItemMarkup(s, { inProjectGroup = false } = {}) {
             <span class="session-item-top-right">
               ${
                 !state.batchMode && !isEditing
-                  ? `<button type="button" class="session-inline-action-btn${menuOpen ? " is-open" : ""}" data-action="toggle-session-menu" data-id="${esc(s.id)}" data-tip="${esc(UI_COPY.session.moreActions || "More actions")}" aria-label="${esc(UI_COPY.session.moreActions || "More actions")}" aria-haspopup="menu" aria-expanded="${menuOpen ? "true" : "false"}">${ICONS.moreHorizontal}</button>`
+                  ? `<button type="button" class="session-inline-action-btn${menuOpen ? " is-open" : ""}" data-action="toggle-session-menu" data-id="${esc(s.id)}" data-device-id="${esc(sDevId)}" data-tip="${esc(UI_COPY.session.moreActions || "More actions")}" aria-label="${esc(UI_COPY.session.moreActions || "More actions")}" aria-haspopup="menu" aria-expanded="${menuOpen ? "true" : "false"}">${ICONS.moreHorizontal}</button>`
                   : ""
               }
               <span class="status-pill is-icon-only ${stClass}${s.status === "waiting" && s.pendingQuestion ? " is-question" : ""}${s.queuedCount > 0 ? " has-queue" : ""}" data-tip="${esc(`${sessionStatusLabel(s)}${queueBadge}`)}" aria-label="${esc(`${sessionStatusLabel(s)}${queueBadge}`)}">
@@ -16976,6 +17747,7 @@ function renderSessionItemMarkup(s, { inProjectGroup = false } = {}) {
           <div class="session-meta-row">
             <span class="session-engine-wrap">
               <span class="session-engine">${renderEngineIconMarkup(s.engine, { size: 14 })}<span class="session-engine-label">${esc(engineLabel(s.engine))}</span></span>
+              ${deviceSourceBadge}
               ${hostBadge}
               ${wtBadge}
             </span>
@@ -17062,7 +17834,11 @@ function renderBotSidebarRowMarkup(bot, { inProjectGroup = false } = {}) {
 }
 
 function getFilteredSidebarBots({ onlyUnassigned = false, restrictToProjectFilters = false } = {}) {
-  if (state.listScope === "groups" || state.showArchived || isRemoteDeviceSelected()) return [];
+  const hostId = hostUiDeviceId();
+  const hostExcludedByDeviceFilter = Boolean(
+    !isAllDevicesSelected() && hostId && !state.deviceFilters.includes(hostId)
+  );
+  if (state.listScope === "groups" || state.showArchived || hostExcludedByDeviceFilter) return [];
   const rawBots = sortBotsByRecent(state.botList || []);
   if (rawBots.length === 0) return [];
   const qRaw = state.searchQuery.trim().toLowerCase();
@@ -17087,6 +17863,8 @@ function getFilteredSidebarBots({ onlyUnassigned = false, restrictToProjectFilte
 }
 
 function renderPinnedBotsSectionMarkup({ onlyUnassigned = false, restrictToProjectFilters = false } = {}) {
+  const hostId = hostUiDeviceId();
+  if (!isAllDevicesSelected() && hostId && !state.deviceFilters.includes(hostId)) return "";
   const bots = getFilteredSidebarBots({ onlyUnassigned, restrictToProjectFilters });
   const folders = Array.isArray(state.botFolders) ? state.botFolders : [];
   if (bots.length === 0 && folders.length === 0) return "";
@@ -17156,9 +17934,21 @@ function renderSessionListMarkup() {
       const netView = resolveNetworkTelemetryView();
       const isAndroid = isEmbeddedAndroidShell();
       const activeMobile = isAndroid ? readActiveMobileDevice() : null;
+      const connectActiveDeviceId =
+        state.deviceFilters.length === 1
+          ? state.deviceFilters[0]
+          : state.activeDeviceId || (isAndroid ? activeMobile?.deviceId : "") || state.deviceId || "";
+      const connectActiveMeta = getDeviceRecordById(connectActiveDeviceId);
+      const connectServerName =
+        connectActiveMeta && !connectActiveMeta.isSelf
+          ? formatCleanDeviceName(
+              connectActiveMeta.alias || connectActiveMeta.name || connectActiveMeta.hostname || connectActiveDeviceId,
+              connectActiveDeviceId
+            )
+          : state.serverName || activeMobile?.alias || "LocalMCP";
       return renderMobileConnectTabMarkup({
-        serverName: state.serverName || activeMobile?.alias || "LocalMCP",
-        deviceId: state.deviceId || activeMobile?.deviceId || "",
+        serverName: connectServerName,
+        deviceId: connectActiveDeviceId || state.deviceId || activeMobile?.deviceId || "",
         activeOrigin: isAndroid ? getMobileApiBaseUrl() || activeMobile?.origin || "" : resolveApiOrigin(),
         netTelemetryText: netView?.badgeText || "",
         netTone: netView?.tone || "muted",
@@ -17168,7 +17958,7 @@ function renderSessionListMarkup() {
         preferNativeApp: preferNativeAppState,
         savedDevices: isAndroid ? listSavedMobileDevices() : [],
         peerDevices: state.peersDevices || [],
-        activeDeviceId: state.activeDeviceId || (isAndroid ? activeMobile?.deviceId : "") || state.deviceId || "",
+        activeDeviceId: connectActiveDeviceId,
         lanPeers: state.connectLanPeers || [],
         addOpen: Boolean(state.connectAddOpen),
         manualOpen: Boolean(state.connectManualOpen),
@@ -17203,9 +17993,17 @@ function renderSessionListMarkup() {
       const isAndroid = isEmbeddedAndroidShell();
       const bridge = isAndroid ? getMobileBridge() : null;
       const appVer = bridge && typeof bridge.getAppVersion === "function" ? String(bridge.getAppVersion() || "").trim() : "";
+      const nativeMobileDeviceId = isAndroid ? String(readActiveMobileDevice()?.deviceId || "") : "";
+      const ownDevices = getDeviceSwitcherDevices();
       return renderMobileMeTabMarkup({
         serverName: state.serverName || "LocalMCP",
         deviceId: state.deviceId || "",
+        activeDeviceId:
+          state.deviceFilters.length === 1
+            ? state.deviceFilters[0]
+            : state.activeDeviceId || nativeMobileDeviceId || state.hostDeviceId || state.deviceId || "",
+        nativeMobileDeviceId,
+        pairedDevices: ownDevices,
         policy: state.globalPolicy,
         policyDraft: state.policyDraft,
         isAndroid,
@@ -17278,15 +18076,19 @@ function renderSessionListMarkup() {
   const pinnedBotsHtml = useProjectSections
     ? renderPinnedBotsSectionMarkup({ onlyUnassigned: true })
     : renderPinnedBotsSectionMarkup({ restrictToProjectFilters: !isAllProjectsSelected() });
-  const roomsHtml = renderRoomsListSectionMarkup({
-    rooms: state.rooms,
-    activeRoomId: state.activeRoomId,
-    scope: state.listScope,
-    searchQuery: state.searchQuery,
-    formatRelativeTime: formatCompactSidebarTime,
-    copy: roomCopy(),
-    icons: ICONS,
-  });
+    const hostId = hostUiDeviceId();
+    const hostExcludedByDevFilter = Boolean(!isAllDevicesSelected() && hostId && !state.deviceFilters.includes(hostId));
+    const roomsHtml = hostExcludedByDevFilter
+      ? ""
+      : renderRoomsListSectionMarkup({
+          rooms: state.rooms,
+          activeRoomId: state.activeRoomId,
+          scope: state.listScope,
+          searchQuery: state.searchQuery,
+          formatRelativeTime: formatCompactSidebarTime,
+          copy: roomCopy(),
+          icons: ICONS,
+        });
   if (state.listScope === "groups") {
     return roomsHtml;
   }
@@ -17296,12 +18098,18 @@ function renderSessionListMarkup() {
   const totalCount = state.stats?.totalCount ?? state.sessions.length;
   if (totalCount === 0 && state.sessions.length === 0 && !useProjectSections) {
     if (pinnedBotsHtml || roomsHtml) return pinnedBotsHtml + roomsHtml;
-    if (isRemoteDeviceSelected() && state.activeDeviceError) {
-      const dev = getActiveDeviceRecord();
-      const devName = dev?.alias || dev?.name || dev?.hostname || state.activeDeviceId || "";
+    const degradedFiltered = state.deviceFilters
+      .map((id) => ({ id, deg: state.degradedDevices.get(id), rec: getDeviceRecordById(id) }))
+      .find((entry) => entry.deg || (entry.rec && !entry.rec.isSelf && !entry.rec.online));
+    if (degradedFiltered) {
+      const dev = degradedFiltered.rec;
+      const devName = formatCleanDeviceName(
+        dev?.alias || dev?.name || dev?.hostname || degradedFiltered.deg?.name || degradedFiltered.id,
+        degradedFiltered.id
+      );
       const pCopy = wbCopy().peers || {};
       const errMsg =
-        state.activeDeviceError.code === "PEER_AUTH_FAILED"
+        degradedFiltered.deg?.code === "PEER_AUTH_FAILED"
           ? (pCopy.peerAuthFailedBanner || "\"{name}\" rejected hub forwarding credentials.").replace("{name}", devName)
           : (pCopy.peerOfflineBanner || pCopy.reconnectingBanner || "\"{name}\" is currently offline.").replace("{name}", devName);
       return `
@@ -17504,19 +18312,27 @@ function renderSessionListMarkup() {
               }</span>`
             : "";
 
+    const showProjectDeviceBadge = isMultiDeviceMode() && !g.isUngrouped && Boolean(g.sourceDeviceName);
+        const projectDeviceBadgeHtml = showProjectDeviceBadge
+          ? `<span class="project-device-badge" data-device-id="${esc(g.sourceDeviceId || "")}" data-device-icon-kind="${esc(g.sourceDeviceType || "monitor")}" title="${esc(g.sourceDeviceName)}"><span class="project-device-badge-icon" aria-hidden="true">${renderDeviceTypeIconSvg({ iconKind: g.sourceDeviceType, deviceId: g.sourceDeviceId, alias: g.sourceDeviceName }, { icons: ICONS })}</span><span class="project-device-badge-name">${esc(g.sourceDeviceName)}</span></span>`
+          : "";
+        const groupTargetDevId = g.sourceDeviceId || hostUiDeviceId();
+        const groupAgentsAllowed = Boolean(getDeviceContext(groupTargetDevId)?.capabilities?.agents ?? state.capabilities?.agents);
+
         return `
-          <section class="project-section${isOpen ? " is-open" : ""}" data-project-section-key="${esc(g.key)}">
+          <section class="project-section${isOpen ? " is-open" : ""}" data-project-section-key="${esc(g.key)}" data-device-id="${esc(g.sourceDeviceId || "")}">
             <div class="project-section-head">
               <button
                 type="button"
                 class="project-section-toggle"
                 data-action="toggle-project-section"
                 data-project-key="${esc(g.key)}"
-                title="${esc(g.path || label)}"
+                title="${esc(g.rawPath || g.path || label)}"
               >
                 <span class="project-section-chevron">${ICONS.chevronRight}</span>
                 <span class="project-section-folder" aria-hidden="true">${ICONS.folder}</span>
                 <span class="project-section-name">${esc(label)}</span>
+                ${projectDeviceBadgeHtml}
                 ${grpBadgesHtml}
                 ${
                   projectPinnedCount > 0
@@ -17526,12 +18342,13 @@ function renderSessionListMarkup() {
                 <span class="project-section-count">${effectiveTotal}</span>
               </button>
               ${
-                !g.isUngrouped && state.capabilities?.agents && g.path
+                !g.isUngrouped && groupAgentsAllowed && (g.rawPath || g.path)
                   ? `<button
                       type="button"
                       class="project-section-add"
                       data-action="open-create"
-                      data-project-path="${esc(g.path)}"
+                      data-project-path="${esc(g.rawPath || g.path)}"
+                      data-device-id="${esc(groupTargetDevId)}"
                       title="${esc(wbCopy().newInProject || "New session in project")}"
                       aria-label="${esc(wbCopy().newInProject || "New session in project")}"
                     >${ICONS.plus}</button>`
@@ -18021,10 +18838,14 @@ function renderTimelineMarkup(detail) {
   if (isDraftSessionDetail(detail)) {
     const wb = wbCopy();
     const rc = roomCopy();
-    const launchable = (state.engines || []).filter((e) => e.available);
-    const agentsAllowed = Boolean(state.capabilities?.agents);
+    const draftDevId = state.createDeviceId || hostUiDeviceId() || "";
+    const devCtx = getDeviceContext(draftDevId);
+    const devEngines = Array.isArray(devCtx?.engines) && devCtx.engines.length > 0 ? devCtx.engines : state.engines || [];
+    const launchable = devEngines.filter((e) => e.available);
+    const agentsAllowed = Boolean(devCtx?.capabilities?.agents ?? state.capabilities?.agents);
+    const draftDeviceSelectorHtml = renderDraftTargetDeviceSelectorMarkup();
     if (launchable.length === 0) {
-      const hints = (state.engines || []).filter((e) => e.issue && e.nextStep);
+      const hints = devEngines.filter((e) => e.issue && e.nextStep);
       const issueLabels = UI_COPY.createModal?.issueLabels || {};
       const hintsHtml = hints
         .map((e) => {
@@ -18052,12 +18873,13 @@ function renderTimelineMarkup(detail) {
         <div class="timeline-inner draft-session-stage" data-session-id="${esc(detail.id)}">
           <div class="draft-session-empty">
             <div class="auth-error">${esc(UI_COPY.createModal?.noEngineAvailable || "No available AI engine")}</div>
+            ${draftDeviceSelectorHtml}
             ${hintsHtml ? `<div class="engine-hint-stack">${hintsHtml}</div>` : ""}
           </div>
         </div>
       `;
     }
-    const chosenMeta = (state.engines || []).find((e) => e.engine === detail.engine) || null;
+    const chosenMeta = devEngines.find((e) => e.engine === detail.engine) || null;
     if (chosenMeta && !chosenMeta.available && chosenMeta.canLaunch) {
       const engName = engineLabel(chosenMeta.engine);
       const isLaunching = state.launchingEngines.has(chosenMeta.engine);
@@ -18077,6 +18899,7 @@ function renderTimelineMarkup(detail) {
                   : ""
               }
             </div>
+            ${draftDeviceSelectorHtml}
           </div>
         </div>
       `;
@@ -18087,6 +18910,7 @@ function renderTimelineMarkup(detail) {
           <div class="draft-session-mark" aria-hidden="true"></div>
           <div class="draft-session-title">${esc(wb.draftSessionTitle || UI_COPY.createModal?.title || "New Conversation")}</div>
           <div class="draft-session-hint">${esc(wb.draftSessionHint || "Pick engine & model below, attach or drop images, then send to start")}</div>
+          ${draftDeviceSelectorHtml}
         </div>
       </div>
     `;
@@ -20010,7 +20834,7 @@ function buildContactsRenderProps() {
     devices: state.peersDevices || [],
     engines: state.engines || [],
     bots: state.botList || [],
-    canManageBots: !isRemoteDeviceSelected(),
+    canManageBots: true,
     templates: state.botTemplates || [],
     rooms: state.rooms || [],
     activeDeviceId: state.activeDeviceId || state.deviceId || "",
@@ -24544,6 +25368,25 @@ async function refreshWebPeers({ silent = true, renderAfter = true } = {}) {
       const prevHostId = String(state.hostDeviceId || "").trim();
       const wasOnHost = !state.activeDeviceId || (prevHostId && state.activeDeviceId === prevHostId);
       state.hostDeviceId = norm.selfId;
+      if (prevHostId && prevHostId !== norm.selfId) {
+        if (state.devicePayloadById.has(prevHostId) && !state.devicePayloadById.has(norm.selfId)) {
+          state.devicePayloadById.set(norm.selfId, state.devicePayloadById.get(prevHostId));
+          state.devicePayloadById.delete(prevHostId);
+        } else if (state.devicePayloadById.has(prevHostId) && state.devicePayloadById.has(norm.selfId)) {
+          state.devicePayloadById.delete(prevHostId);
+        }
+        if (state.selectedDeviceId === prevHostId) {
+          state.selectedDeviceId = norm.selfId;
+        }
+        if (state.createDeviceId === prevHostId) {
+          state.createDeviceId = norm.selfId;
+        }
+        if (Array.isArray(state.deviceFilters) && state.deviceFilters.includes(prevHostId)) {
+          state.deviceFilters = Array.from(
+            new Set(state.deviceFilters.map((id) => (id === prevHostId ? norm.selfId : id)))
+          );
+        }
+      }
       if ((!state.activeDeviceId && !initialBootstrapInFlight) || (wasOnHost && state.activeDeviceId)) {
         state.activeDeviceId = norm.selfId;
       }
@@ -24565,14 +25408,21 @@ async function refreshWebPeers({ silent = true, renderAfter = true } = {}) {
     state.peersLoaded = true;
     state.peersIsTempTunnel = norm.isTemporaryTunnel;
 
+    const hadRemoteOwnPeers = norm.devices.some((d) => d && !d.isSelf && d.contactType !== "contact");
     if (
       state.activeDeviceId &&
       state.hostDeviceId &&
       state.activeDeviceId !== state.hostDeviceId &&
       !norm.devices.some((d) => d.deviceId === state.activeDeviceId)
     ) {
-      await switchActiveDevice(state.hostDeviceId, { preserveTab: true });
-      return true;
+      state.deviceFilters = state.deviceFilters.filter((id) => norm.devices.some((d) => d.deviceId === id));
+      state.activeDeviceId = state.hostDeviceId;
+      if (state.selectedDeviceId && !norm.devices.some((d) => d.deviceId === state.selectedDeviceId)) {
+        state.selectedDeviceId = state.hostDeviceId;
+      }
+    }
+    if (state.devicePayloadById.size > 0) {
+      recomputeAggregatedSessions({ syncStatus: false });
     }
 
     if (renderAfter && !state.booting) {
@@ -24580,10 +25430,13 @@ async function refreshWebPeers({ silent = true, renderAfter = true } = {}) {
         render({ skipHistorySync: true });
       } else {
         patchDeviceSwitcherOnly();
-        if (state.mobileTab === "contacts") {
+        if (state.devicePayloadById.size > 0 || state.mobileTab === "contacts" || state.mobileTab === "me") {
           patchSessionListOnly({ force: true });
         }
       }
+    }
+    if (hadRemoteOwnPeers && state.authenticated) {
+      void refreshAggregatedPeerSessions({ background: true, patchAfter: !state.booting });
     }
     schedulePersistBootSnapshot();
     return true;
@@ -24951,21 +25804,14 @@ async function switchActiveDevice(nextDeviceId, { preserveTab = false } = {}) {
   stopExternalContactCamera();
   const cleanId = String(nextDeviceId || "").trim();
   if (!cleanId) return;
-  const curId = String(state.activeDeviceId || state.hostDeviceId || "").trim();
+  const hostId = hostUiDeviceId();
+  const prevDevId = activeDetailDeviceId();
   state.deviceSelectorOpen = false;
   if (!preserveTab && state.mobileTab !== "messages") {
     state.mobileTab = "messages";
     state.meSubView = "";
   }
-  if (cleanId === curId && (state.sessions.length > 0 || state.activeDeviceError)) {
-    render({ skipHistorySync: true });
-    return;
-  }
 
-  abortAttachmentUploads();
-  activePrefetchCtl?.abort();
-  cockpitBootSeq += 1;
-  webPeersEpoch += 1;
   const targetMeta = (state.peersDevices || []).find((d) => d.deviceId === cleanId);
   const currentNativeOrigin = getMobileApiBaseUrl();
   if (
@@ -24982,114 +25828,35 @@ async function switchActiveDevice(nextDeviceId, { preserveTab = false } = {}) {
     }
   }
 
-  stopLiveTransport();
-  abortOlderLoad();
-  cockpitBootSeq += 1;
-  webPeersEpoch += 1;
-  listLoadSeq += 1;
-  detailLoadSeq += 1;
-  detailCache.clear();
-  roomDetailCache.clear();
-  markdownHtmlCache.clear();
-  wkDisposeMedia(state.openFile);
-
-  state.activeDeviceId = cleanId;
-  state.deviceId = cleanId;
-  state.roomEnginesByDevice = new Map();
-  state.activeDeviceError = null;
-  state.activePeerPermission = "";
-  state.selectedId = "";
-  state.activeDetail = null;
-  state.activeRoomId = "";
-  state.activeRoomDetail = null;
-  state.rooms = [];
-  state.botTemplates = [];
-  state.botList = [];
-  state.botManagerOpen = false;
-  state.botEditor = null;
-  state.botChat = null;
-  state.botPermissionState = null;
-  state.externalBotCreate = null;
-  state.externalBotCaps = null;
-  state.externalBotDetail = null;
-  stopExternalBotDetailPoll();
-  state.pendingQuestions = [];
-  state.pendingQuestionCount = 0;
-  state.pendingRoute = null;
-  state.mobileDetailOpen = false;
-  state.enteredDetailFromList = false;
-  state.sessions = [];
-  state.projects = [];
-  state.engines = [];
-  state.launchingEngines.clear();
-  state.stoppingEngines.clear();
-  for (const eng of Array.from(engineLaunchPollTimers.keys())) clearEngineLaunchPoll(eng);
-  state.skills = [];
-  state.skillsLoaded = false;
-  skillsInFlightPromise = null;
-  skillsInFlightKey = "";
-  state.quotaData = null;
-  state.engineFilters = [];
-  state.projectFilters = [];
-  syncLegacyFilterMirrors();
-  state.pagedSessions.clear();
-  state.anchoredProjectOrder = [];
-  state.filesProjectKey = "";
-  state.filesCwd = "";
-  state.filesSub = "";
-  state.filesEntries = [];
-  state.filesEntriesCwd = "";
-  state.filesEntriesSub = "";
-  state.openFile = null;
-  state.openFileHighlight = null;
-  state.fileEditing = false;
-  state.fileDraft = "";
-  state.diffCwd = "";
-  state.diffData = null;
-  state.diffError = "";
-  state.shells = [];
-  state.activeShellId = "";
-  state.shellChunksById.clear();
-  state.shellSeqById.clear();
-  state.shellCompletions = null;
-  state.createCwd = "";
-  state.createEngine = "";
-  const targetSnap = readBootSnapshotSync(getSafeLocalStorage(), {
-    activeDeviceId: cleanId,
-    hostDeviceId: state.hostDeviceId,
-  });
-  const targetSnapHit = targetSnap ? applyBootSnapshotToState(targetSnap, { routeDeviceId: cleanId }) : false;
-  state.listLoading = !targetSnapHit;
-
-  if (targetMeta && !targetSnapHit) {
-    state.serverName = targetMeta.alias || targetMeta.name || targetMeta.hostname || cleanId;
+  if (prevDevId && prevDevId !== cleanId) {
+    abortAttachmentUploads();
   }
+  state.activeDeviceId = cleanId;
+  state.deviceFilters = cleanId === hostId ? [] : [cleanId];
+  state.activeDeviceError = null;
+  state.activePeerPermission = String(targetMeta?.permission || "");
+  resetProjectOrderAnchor();
+
   const nextPath = `/remote/chat/${encodeURIComponent(cleanId)}`;
   try {
     window.history?.replaceState?.({ lmcpList: true }, "", `${nextPath}${window.location.search || ""}`);
   } catch {}
-  render({ skipHistorySync: true });
+
+  recomputeAggregatedSessions();
+  patchDeviceSwitcherOnly();
+  patchSessionListOnly({ force: true });
 
   const pCopy = wbCopy().peers || {};
   if (targetMeta) {
-    pushToast((pCopy.switchedToast || "Switched to {name}").replace("{name}", state.serverName || targetMeta.alias || targetMeta.name || cleanId));
+    const cleanName = formatCleanDeviceName(targetMeta.alias || targetMeta.name || targetMeta.hostname || cleanId, cleanId);
+    pushToast((pCopy.switchedToast || "Switched to {name}").replace("{name}", cleanName));
   }
 
-  const loaded = await loadCockpitData({ initial: true, targetId: state.selectedId });
-  state.listLoading = false;
-  if (loaded) {
-    patchShellRegionsAfterSWR({ syncHeaderMeta: true, timelineChanged: Boolean(state.activeDetail), forceList: true });
-    schedulePersistBootSnapshot({ immediate: true });
+  if (cleanId === hostId) {
+    await refreshSessionsSlice({ background: false });
   } else {
-    patchDeviceSwitcherOnly();
-    patchSessionListOnly({ force: true });
-    patchLoadingBarsOnly();
-  }
-  if (!isRemoteDeviceSelected() || (!state.activeDeviceError && targetMeta?.online !== false)) {
-    startLiveTransport();
-  }
-  if (state.rightPanelOpen) {
-    void syncRightPanelForSession({ force: true, reloadFiles: true });
+    await refreshAggregatedPeerSessions({ forceDeviceIds: [cleanId], background: false, patchAfter: true });
+    void ensureDeviceContextLoaded(cleanId);
   }
 }
 
@@ -25102,147 +25869,237 @@ function getPeerLinkLabel(dev, pCopy) {
   return pCopy.linkRelay || "Relay";
 }
 
-function renderDeviceSwitcherMarkup() {
+function renderFilterDevicesSectionMarkup() {
   const pCopy = wbCopy().peers || {};
   const devices = getDeviceSwitcherDevices();
-  const nativeMobileDeviceId = String(readActiveMobileDevice()?.deviceId || "");
-  const activeId = String(state.activeDeviceId || nativeMobileDeviceId || state.hostDeviceId || state.deviceId || "");
-  const activeDev = devices.find((d) => d.deviceId === activeId || d.savedDeviceId === activeId) || devices.find((d) => d.isSelf) || devices[0];
-  const activeName = formatCleanDeviceName(
-    activeDev?.alias || activeDev?.name || activeDev?.hostname || activeDev?.deviceId || state.serverName || "",
-    ""
-  );
-  const activeOnline = Boolean(activeDev?.isSelf || activeDev?.online || activeDev?.status === "online");
-  const activeLinkLabel = getPeerLinkLabel(activeDev, pCopy);
+  const allSelected = isAllDevicesSelected();
+  const selectedSet = new Set(state.deviceFilters);
+  const summaryLabel = allSelected
+    ? pCopy.allDevicesLabel || "All Devices"
+    : (pCopy.selectedDevicesTpl || "{count} selected").replace("{count}", String(state.deviceFilters.length));
 
   return `
-    <div class="device-switcher-wrap" data-combo-root="device-switcher">
-      <button
-        type="button"
-        id="device-switcher-trigger"
-        class="device-switcher-trigger${state.deviceSelectorOpen ? " is-open" : ""}"
-        data-action="toggle-device-switcher"
-        aria-label="${esc(pCopy.switcherAriaLabel || "Switch active device")}"
-        aria-expanded="${state.deviceSelectorOpen ? "true" : "false"}"
-        aria-haspopup="listbox"
-      >
-        <span class="device-switcher-left">
-          <span class="status-dot ${activeOnline ? "is-online" : "is-reconnecting"}" aria-hidden="true"></span>
-          <span class="device-switcher-icon" data-device-icon-kind="${esc(resolveDeviceIconKind(activeDev))}" aria-hidden="true">${renderDeviceTypeIconSvg(activeDev, { icons: ICONS })}</span>
-          <span class="device-switcher-name" title="${esc(activeName)}">${esc(activeName)}</span>
-        </span>
-        <span class="device-switcher-right">
-          <span class="device-link-tag">${esc(activeLinkLabel)}</span>
-          <span class="device-switcher-caret">${ICONS.chevronDown}</span>
-        </span>
-      </button>
-      ${
-        state.deviceSelectorOpen
-          ? `<div class="device-switcher-popover" id="device-switcher-popover" role="listbox" aria-label="${esc(pCopy.switcherAriaLabel || "Switch active device")}">
-              <div class="device-switcher-list">
-                ${devices
-                  .map((dev) => {
-                    const isActive = activeDev?.deviceId === dev.deviceId;
-                    const devName = formatCleanDeviceName(
-                      dev.alias || dev.name || dev.hostname || dev.deviceId || "",
-                      dev.deviceId || ""
-                    );
-                    const isOnline = Boolean(dev.isSelf || dev.online || dev.status === "online");
-                    const linkLbl = getPeerLinkLabel(dev, pCopy);
-                    const rttMs = !dev.isSelf && isOnline && typeof dev.rttMs === "number" && Number.isFinite(dev.rttMs) ? dev.rttMs : null;
-                    const savedId = dev.savedDeviceId || dev.deviceId || "";
-                    const switchAction = dev.savedMobile ? "connect-switch-saved-device" : "select-peer-device";
-                    const actionId = dev.savedMobile ? savedId : dev.deviceId;
-                    const canManageTrust = !dev.isSelf && dev.contactType !== "contact" && dev.permission !== "readonly" && (!dev.savedMobile || dev.peerMerged);
-                    const trustText = dev.ownerAccess ? roomCopy().connectOwnerRevoke || "Revoke key access" : roomCopy().connectOwnerAllow || "Allow key access";
-                    return `
-                      <div class="device-switcher-row">
-                      <button
-                        type="button"
-                        role="option"
-                        aria-selected="${isActive ? "true" : "false"}"
-                        class="device-switcher-option${isActive ? " is-active" : ""}"
-                        data-action="${switchAction}"
-                        data-device-id="${esc(actionId)}"
-                      >
-                        <span class="device-switcher-opt-main">
-                          <span class="status-dot ${isOnline ? "is-online" : "is-reconnecting"}" aria-hidden="true"></span>
-                          <span class="device-switcher-icon" data-device-icon-kind="${esc(resolveDeviceIconKind(dev))}" aria-hidden="true">${renderDeviceTypeIconSvg(dev, { icons: ICONS })}</span>
-                          <span class="device-switcher-name" title="${esc(devName)}">${esc(devName)}</span>
-                        </span>
-                        <span class="device-switcher-opt-meta">
-                          ${
-                            !isOnline
-                              ? `<span class="device-switcher-status-txt">${esc(pCopy.statusReconnecting || "Waiting")}</span>`
-                              : rttMs !== null
-                              ? `<span class="device-switcher-rtt">${esc(`${rttMs} ms`)}</span>`
-                              : !dev.isSelf
-                              ? `<span class="device-switcher-status-txt">${esc(pCopy.statusOnline || "Online")}</span>`
-                              : ""
-                          }
-                          <span class="device-link-tag">${esc(linkLbl)}</span>
-                          ${!dev.isSelf && dev.permission === "readonly" ? `<span class="device-link-tag">${esc(pCopy.readonlyTag || "Read-only")}</span>` : ""}
-                        </span>
-                      </button>
-                      ${canManageTrust ? `<button type="button" class="btn btn-icon btn-compact device-switcher-control" data-action="peer-toggle-owner-access" data-device-id="${esc(dev.deviceId || "")}" data-enabled="${dev.ownerAccess ? "1" : "0"}" title="${esc(trustText)}" aria-label="${esc(trustText)}">${ICONS.shield || ICONS.lock}</button>` : ""}
-                      ${dev.savedMobile && !isActive && savedId !== nativeMobileDeviceId && dev.deviceId !== nativeMobileDeviceId ? `<button type="button" class="btn btn-icon btn-compact device-switcher-control" data-action="connect-remove-saved-device" data-device-id="${esc(savedId)}" title="${esc(wbCopy().removeBtn || "Remove")}" aria-label="${esc(wbCopy().removeBtn || "Remove")}">${ICONS.close}</button>` : ""}
-                      </div>
-                    `;
-                  })
-                  .join("")}
-              </div>
-              <div class="device-switcher-footer">
-                <button type="button" id="device-switcher-add-btn" class="device-switcher-add-btn" data-action="open-peers-modal">
-                  ${ICONS.plus}
-                  <span>${esc(pCopy.addDeviceBtn || "Add Device")}</span>
-                </button>
-              </div>
-            </div>`
-          : ""
-      }
+    <div class="filter-device-section" id="filter-devices-region" data-filter-device-section="true">
+      <div class="filter-device-head">
+        <span class="filter-device-title">${esc(pCopy.deviceFilterLabel || "Devices")}</span>
+        <span class="filter-device-summary">${esc(summaryLabel)}</span>
+      </div>
+      <div class="filter-device-list" id="filter-device-list" role="listbox" aria-multiselectable="true" aria-label="${esc(pCopy.deviceFilterLabel || "Devices")}">
+        <button
+          type="button"
+          role="option"
+          aria-selected="${allSelected ? "true" : "false"}"
+          class="filter-device-option is-all${allSelected ? " is-active" : ""}"
+          data-action="filter-device"
+          data-device-id="all"
+        >
+          <span class="filter-device-opt-main">
+            <span class="combo-check">${allSelected ? ICONS.check : ""}</span>
+            <span class="filter-device-name">${esc(pCopy.allDevicesLabel || "All Devices")}</span>
+          </span>
+          <span class="filter-device-opt-meta">
+            <span class="filter-device-count">${devices.length}</span>
+          </span>
+        </button>
+        ${devices
+          .map((dev) => {
+            const devId = String(dev.deviceId || dev.savedDeviceId || "").trim();
+            const isSelected = selectedSet.has(devId);
+            const devName = formatCleanDeviceName(
+              dev.alias || dev.name || dev.hostname || devId || "",
+              devId || ""
+            );
+            const isOnline = Boolean(dev.isSelf || dev.online || dev.status === "online");
+            const linkLbl = getPeerLinkLabel(dev, pCopy);
+            const rttMs = !dev.isSelf && isOnline && typeof dev.rttMs === "number" && Number.isFinite(dev.rttMs) ? dev.rttMs : null;
+            const iconKind = resolveDeviceIconKind(dev);
+            const isNativeUnmerged = Boolean(dev.savedMobile && !dev.peerMerged);
+            const optAction = isNativeUnmerged ? "connect-switch-saved-device" : "filter-device";
+            const actionDevId = isNativeUnmerged ? dev.savedDeviceId || devId : devId;
+            return `
+              <button
+                type="button"
+                role="option"
+                aria-selected="${isSelected ? "true" : "false"}"
+                class="filter-device-option${isSelected ? " is-active" : ""}${!isOnline ? " is-offline" : ""}"
+                data-action="${optAction}"
+                data-device-id="${esc(actionDevId)}"
+              >
+                <span class="filter-device-opt-main">
+                  <span class="combo-check">${isSelected ? ICONS.check : ""}</span>
+                  <span class="status-dot ${isOnline ? "is-online" : "is-reconnecting"}" aria-hidden="true"></span>
+                  <span class="filter-device-icon" data-device-icon-kind="${esc(iconKind)}" aria-hidden="true">${renderDeviceTypeIconSvg(dev, { icons: ICONS })}</span>
+                  <span class="filter-device-name" title="${esc(devName)}">${esc(devName)}</span>
+                </span>
+                <span class="filter-device-opt-meta">
+                  ${
+                    !isOnline
+                      ? `<span class="device-switcher-status-txt">${esc(pCopy.statusReconnecting || "Waiting")}</span>`
+                      : rttMs !== null
+                      ? `<span class="device-switcher-rtt">${esc(`${rttMs} ms`)}</span>`
+                      : !dev.isSelf
+                      ? `<span class="device-switcher-status-txt">${esc(pCopy.statusOnline || "Online")}</span>`
+                      : ""
+                  }
+                  <span class="device-link-tag">${esc(linkLbl)}</span>
+                  ${!dev.isSelf && dev.permission === "readonly" ? `<span class="device-link-tag">${esc(pCopy.readonlyTag || "Read-only")}</span>` : ""}
+                </span>
+              </button>
+            `;
+          })
+          .join("")}
+      </div>
+      <div class="filter-device-footer">
+        <button type="button" id="filter-add-device-btn" class="filter-device-add-btn" data-action="open-peers-modal">
+          ${ICONS.plus}
+          <span>${esc(pCopy.addDeviceBtn || "Add Device")}</span>
+        </button>
+      </div>
     </div>
   `;
 }
 
+function renderDraftTargetDeviceSelectorMarkup() {
+  if (!isMultiDeviceMode()) return "";
+  const pCopy = wbCopy().peers || {};
+  const devices = getDeviceSwitcherDevices();
+  const targetId = String(state.createDeviceId || hostUiDeviceId() || devices[0]?.deviceId || "").trim();
+  return `
+    <div class="draft-device-picker" data-draft-device-selector="true">
+      <div class="draft-device-picker-label">${esc(pCopy.targetDeviceLabel || "Target Device")}</div>
+      <div class="draft-device-picker-list" role="radiogroup" aria-label="${esc(pCopy.targetDeviceLabel || "Target Device")}">
+        ${devices
+          .map((dev) => {
+            const devId = String(dev.deviceId || dev.savedDeviceId || "").trim();
+            const isSelected = devId === targetId;
+            const isOnline = Boolean(dev.isSelf || dev.online || dev.status === "online");
+            const isReadonly = !dev.isSelf && dev.permission === "readonly";
+            const devName = formatCleanDeviceName(dev.alias || dev.name || dev.hostname || devId, devId);
+            const iconKind = resolveDeviceIconKind(dev);
+            return `
+              <button
+                type="button"
+                role="radio"
+                aria-checked="${isSelected ? "true" : "false"}"
+                class="draft-device-chip${isSelected ? " is-active" : ""}${!isOnline || isReadonly ? " is-disabled" : ""}"
+                data-action="pick-create-device"
+                data-device-id="${esc(devId)}"
+                ${!isOnline || isReadonly ? "disabled" : ""}
+              >
+                <span class="status-dot ${isOnline ? "is-online" : "is-reconnecting"}" aria-hidden="true"></span>
+                <span class="draft-device-chip-icon" data-device-icon-kind="${esc(iconKind)}" aria-hidden="true">${renderDeviceTypeIconSvg(dev, { icons: ICONS })}</span>
+                <span class="draft-device-chip-name">${esc(devName)}</span>
+              </button>
+            `;
+          })
+          .join("")}
+      </div>
+    </div>
+  `;
+}
+
+function hasAnyNonDefaultFilters() {
+  return (
+    state.deviceFilters.length > 0 ||
+    state.engineFilters.length > 0 ||
+    state.projectFilters.length > 0 ||
+    Boolean(state.runningOnly) ||
+    Boolean(state.statusFilter) ||
+    state.sessionView !== "projects"
+  );
+}
+
+function patchFilterToggleButtonOnly() {
+  const btn = document.querySelector('[data-action="toggle-mobile-filters"]');
+  if (!btn) return;
+  const hasAny = hasAnyNonDefaultFilters();
+  const devCount = state.deviceFilters.length;
+  btn.classList.toggle("is-open", Boolean(state.mobileFilterExpanded));
+  btn.classList.toggle("is-active", Boolean(hasAny));
+  btn.classList.toggle("has-active-filter", Boolean(hasAny));
+  btn.setAttribute("aria-expanded", state.mobileFilterExpanded ? "true" : "false");
+  const badgeHtml =
+    devCount > 0
+      ? `<span class="filter-count-badge" data-filter-device-badge="1">${devCount}</span>`
+      : hasAny
+      ? `<span class="filter-active-dot" aria-hidden="true"></span>`
+      : "";
+  btn.innerHTML = `${ICONS.filter}${badgeHtml}`;
+}
+
 function patchDeviceSwitcherOnly() {
-  const slot = document.getElementById("device-switcher-slot");
-  if (slot) slot.innerHTML = renderDeviceSwitcherMarkup();
+  const devRegion = document.getElementById("filter-devices-region");
+  if (devRegion) {
+    devRegion.outerHTML = renderFilterDevicesSectionMarkup();
+  }
+  const combosRegion = document.getElementById("filter-combos-region");
+  if (combosRegion && state.mobileFilterExpanded) {
+    combosRegion.innerHTML = renderFilterCombosMarkup();
+  }
+  patchFilterToggleButtonOnly();
   const bannerSlot = document.getElementById("peer-status-banner-slot");
   if (bannerSlot) bannerSlot.innerHTML = renderActivePeerBannerMarkup();
+  if (state.mobileTab === "me" && (state.meSubView === "devices" || state.meSubView === "network")) {
+    patchSessionListOnly({ force: true });
+  }
 }
 
 function renderActivePeerBannerMarkup() {
-  if (!isRemoteDeviceSelected()) return "";
-  const dev = getActiveDeviceRecord();
   const pCopy = wbCopy().peers || {};
-  const devName = dev?.alias || dev?.name || dev?.hostname || state.activeDeviceId || "";
-  const errCode = String(state.activeDeviceError?.code || "");
-  if (errCode === "PEER_AUTH_FAILED") {
-    return `<div class="peer-status-banner is-reconnecting" role="status">${esc(
-      (pCopy.peerAuthFailedBanner || "\"{name}\" rejected hub forwarding credentials; please re-pair on desktop.").replace("{name}", devName)
-    )}</div>`;
+  const candidates = [];
+  if (state.deviceFilters.length > 0) {
+    for (const devId of state.deviceFilters) {
+      if (devId && isRemoteDeviceId(devId)) candidates.push(devId);
+    }
   }
-  if (
-    errCode === "PEER_OFFLINE" ||
-    errCode === "PEER_RECONNECTING" ||
-    errCode === "PEER_NO_ENDPOINT" ||
-    errCode === "PEER_NOT_FOUND" ||
-    (dev && !dev.isSelf && !dev.online)
-  ) {
-    return `<div class="peer-status-banner is-reconnecting" role="status">${esc(
-      (pCopy.peerOfflineBanner || pCopy.reconnectingBanner || "{name} is waiting to reconnect.").replace("{name}", devName)
-    )}</div>`;
+  const openDev = activeDetailDeviceId();
+  if (openDev && isRemoteDeviceId(openDev) && !candidates.includes(openDev)) {
+    candidates.push(openDev);
   }
-  const caps = state.capabilities || {};
-  const isReadonly =
-    state.activePeerPermission === "readonly" ||
-    (!state.activePeerPermission &&
-      ((dev && !dev.isSelf && dev.permission === "readonly") ||
-        (state.peersLoaded && caps.agents === false && caps.writes === false && caps.shell === false)));
-  if (isReadonly) {
-    return `<div class="peer-status-banner is-readonly" role="status">${esc(
-      pCopy.readonlyBanner || "Read-only access."
-    )}</div>`;
+  if (candidates.length === 0) return "";
+
+  for (const devId of candidates) {
+    const dev = getDeviceRecordById(devId);
+    const deg = state.degradedDevices.get(devId);
+    const devName = formatCleanDeviceName(
+      dev?.alias || dev?.name || dev?.hostname || deg?.name || devId,
+      devId
+    );
+    const errCode = String(deg?.code || (state.activeDeviceId === devId ? state.activeDeviceError?.code || "" : ""));
+    if (errCode === "PEER_AUTH_FAILED") {
+      return `<div class="peer-status-banner is-reconnecting" role="status">${esc(
+        (pCopy.peerAuthFailedBanner || "\"{name}\" rejected hub forwarding credentials; please re-pair on desktop.").replace("{name}", devName)
+      )}</div>`;
+    }
+    const isExplicitlyFiltered = state.deviceFilters.includes(devId);
+    if (
+      isExplicitlyFiltered &&
+      (errCode === "PEER_OFFLINE" ||
+        errCode === "PEER_RECONNECTING" ||
+        errCode === "PEER_NO_ENDPOINT" ||
+        errCode === "PEER_NOT_FOUND" ||
+        errCode === "PEER_TIMEOUT" ||
+        (dev && !dev.isSelf && !dev.online))
+    ) {
+      return `<div class="peer-status-banner is-reconnecting" role="status">${esc(
+        (pCopy.peerOfflineBanner || pCopy.reconnectingBanner || "{name} is waiting to reconnect.").replace("{name}", devName)
+      )}</div>`;
+    }
+  }
+
+  for (const devId of candidates) {
+    const dev = getDeviceRecordById(devId);
+    const ctx = state.peerContextById.get(devId);
+    const caps = ctx?.capabilities || {};
+    const isReadonly =
+      dev?.permission === "readonly" ||
+      ctx?.permission === "readonly" ||
+      (ctx && caps.agents === false && caps.writes === false && caps.shell === false);
+    if (isReadonly) {
+      return `<div class="peer-status-banner is-readonly" role="status">${esc(
+        pCopy.readonlyBanner || "Read-only access."
+      )}</div>`;
+    }
   }
   return "";
 }
@@ -27052,12 +27909,13 @@ function render({ skipHistorySync = false } = {}) {
     .join(" ");
 
   const wb = wbCopy();
-  const hasNonDefaultFilters =
-    state.engineFilters.length > 0 ||
-    state.projectFilters.length > 0 ||
-    Boolean(state.runningOnly) ||
-    Boolean(state.statusFilter) ||
-    state.sessionView !== "projects";
+  const hasNonDefaultFilters = hasAnyNonDefaultFilters();
+  const filterBadgeHtml =
+    state.deviceFilters.length > 0
+      ? `<span class="filter-count-badge" data-filter-device-badge="1">${state.deviceFilters.length}</span>`
+      : hasNonDefaultFilters
+      ? `<span class="filter-active-dot" aria-hidden="true"></span>`
+      : "";
   const sessionPaneMoreMarkup = `
     <div class="session-pane-more-wrap" data-combo-root="session-pane-more">
       <button
@@ -27188,7 +28046,6 @@ function render({ skipHistorySync = false } = {}) {
                     </div>`
                   : ""
               }
-              <div id="device-switcher-slot">${renderDeviceSwitcherMarkup()}</div>
               <div id="peer-status-banner-slot">${renderActivePeerBannerMarkup()}</div>
               <div class="filter-bar">
                 <div id="room-scope-slot">${renderRoomScopeBarMarkup({ scope: state.listScope, roomCount: state.rooms.length, copy: roomCopy(), icons: ICONS })}</div>
@@ -27222,11 +28079,12 @@ function render({ skipHistorySync = false } = {}) {
                       aria-expanded="${state.mobileFilterExpanded ? "true" : "false"}"
                     >
                       ${ICONS.filter}
-                      ${hasNonDefaultFilters ? `<span class="filter-active-dot" aria-hidden="true"></span>` : ""}
+                      ${filterBadgeHtml}
                     </button>
                     ${!IS_DESKTOP_EMBED_SHELL ? sessionPaneMoreMarkup : ""}
                   </div>
                   <div class="mobile-filter-drawer${state.mobileFilterExpanded ? " is-open" : ""}" id="mobile-filter-drawer" role="dialog" aria-label="${esc(wb.filterToggleLabel || "Filters")}">
+                    ${renderFilterDevicesSectionMarkup()}
                     <div id="filter-combos-region">
                       ${renderFilterCombosMarkup()}
                     </div>
@@ -27271,7 +28129,7 @@ function render({ skipHistorySync = false } = {}) {
 
         <div class="pane-resizer pane-resizer-left" data-resizer="left" role="separator" aria-orientation="vertical"></div>
 
-        <main class="detail-pane hg-stage${state.loadingDetailFor || state.loadingOlderFor ? " is-top-loading" : ""}" id="detail-pane-region" data-session-id="${esc(isContactsMasterDetailActive() || state.activeRoomId ? "" : state.activeDetail?.id || "")}" data-room-id="${esc(isContactsMasterDetailActive() ? "" : state.activeRoomId || "")}">
+        <main class="detail-pane hg-stage${state.loadingDetailFor || state.loadingOlderFor ? " is-top-loading" : ""}" id="detail-pane-region" data-session-id="${esc(isContactsMasterDetailActive() || state.activeRoomId ? "" : state.activeDetail?.id || "")}" data-device-id="${esc(isContactsMasterDetailActive() || state.activeRoomId || !state.activeDetail ? "" : resolveSessionDeviceId(state.activeDetail))}" data-room-id="${esc(isContactsMasterDetailActive() ? "" : state.activeRoomId || "")}">
           ${renderDetailPaneMarkup()}
         </main>
 
@@ -27496,13 +28354,14 @@ function render({ skipHistorySync = false } = {}) {
           }, 480);
           longPressState = { id: sid, startX, startY, timer: lpTimer };
         }
-        if (sid === state.selectedId || getDetailCache(sid)?.session) return;
+        const sDevId = rowBtn.dataset.deviceId || "";
+        if ((sid === state.selectedId && (!sDevId || sDevId === activeDetailDeviceId())) || getDetailCache(sid, sDevId)?.session) return;
         const timer = setTimeout(() => {
-          if (pointerPrefetchState && pointerPrefetchState.id === sid) {
-            void prefetchSessionDetail(sid);
+          if (pointerPrefetchState && pointerPrefetchState.id === sid && pointerPrefetchState.deviceId === sDevId) {
+            void prefetchSessionDetail(sid, sDevId);
           }
         }, 20);
-        pointerPrefetchState = { id: sid, startX, startY, timer };
+        pointerPrefetchState = { id: sid, deviceId: sDevId, startX, startY, timer };
       },
       { passive: true }
     );
@@ -27709,10 +28568,11 @@ document.addEventListener("pointerover", (e) => {
   const itemEl = e.target instanceof Element ? e.target.closest('[data-action="select-session"]') : null;
   if (!itemEl) return;
   const id = itemEl.dataset.id || "";
-  if (!id || id === state.selectedId || getDetailCache(id)?.session) return;
+  const devId = itemEl.dataset.deviceId || "";
+  if (!id || (id === state.selectedId && (!devId || devId === activeDetailDeviceId())) || getDetailCache(id, devId)?.session) return;
   clearTimeout(prefetchTimer);
   prefetchTimer = setTimeout(() => {
-    void prefetchSessionDetail(id);
+    void prefetchSessionDetail(id, devId);
   }, 120);
 });
 
@@ -27721,10 +28581,11 @@ document.addEventListener("focusin", (e) => {
   const itemEl = e.target instanceof Element ? e.target.closest('[data-action="select-session"]') : null;
   if (!itemEl) return;
   const id = itemEl.dataset.id || "";
-  if (!id || id === state.selectedId || getDetailCache(id)?.session) return;
+  const devId = itemEl.dataset.deviceId || "";
+  if (!id || (id === state.selectedId && (!devId || devId === activeDetailDeviceId())) || getDetailCache(id, devId)?.session) return;
   clearTimeout(prefetchTimer);
   prefetchTimer = setTimeout(() => {
-    void prefetchSessionDetail(id);
+    void prefetchSessionDetail(id, devId);
   }, 120);
 });
 
@@ -28007,11 +28868,13 @@ document.addEventListener("click", async (e) => {
 
   if (action === "me-open-subview") {
     const nextSub = String(actionEl.dataset.meSubview || "").trim();
-    if (!["policy", "general", "about", "language", "automation", "network", "temp-files"].includes(nextSub)) return;
+    if (!["policy", "general", "about", "language", "automation", "network", "temp-files", "devices"].includes(nextSub)) return;
     state.meParentView = String(actionEl.dataset.meParent || "").trim();
     state.meSubView = nextSub;
     patchSessionListOnly({ force: true });
-    if (nextSub === "automation") {
+    if (nextSub === "devices" || nextSub === "network") {
+      void refreshWebPeers({ silent: true, renderAfter: true });
+    } else if (nextSub === "automation") {
       void refreshPendingQuestions({ silent: true });
       void loadAllRoomTriggersForAutomation();
     } else if (nextSub === "temp-files") {
@@ -30206,9 +31069,11 @@ document.addEventListener("click", async (e) => {
     const drawer = document.getElementById("mobile-filter-drawer");
     if (drawer) {
       drawer.classList.toggle("is-open", Boolean(state.mobileFilterExpanded));
-      actionEl.classList.toggle("is-open", Boolean(state.mobileFilterExpanded));
-      actionEl.setAttribute("aria-expanded", state.mobileFilterExpanded ? "true" : "false");
       if (state.mobileFilterExpanded) {
+        const devRegion = document.getElementById("filter-devices-region");
+        if (devRegion) devRegion.outerHTML = renderFilterDevicesSectionMarkup();
+        const combosRegion = document.getElementById("filter-combos-region");
+        if (combosRegion) combosRegion.innerHTML = renderFilterCombosMarkup();
         const foldBtn = drawer.querySelector('[data-action="toggle-all-project-sections"]');
         if (foldBtn) {
           const canCollapse = hasExpandedProjectSections();
@@ -30219,16 +31084,57 @@ document.addEventListener("click", async (e) => {
           foldBtn.setAttribute("aria-label", label);
         }
       }
-      const hasAny =
-        state.engineFilters.length > 0 ||
-        state.projectFilters.length > 0 ||
-        Boolean(state.runningOnly) ||
-        Boolean(state.statusFilter) ||
-        state.sessionView !== "projects";
-      actionEl.classList.toggle("is-active", Boolean(hasAny));
-      actionEl.classList.toggle("has-active-filter", Boolean(hasAny));
+      patchFilterToggleButtonOnly();
     } else {
       render();
+    }
+    return;
+  }
+
+  if (action === "filter-device") {
+    const devId = String(actionEl.dataset.deviceId || "all").trim();
+    const hostId = hostUiDeviceId();
+    if (devId === "all") {
+      state.deviceFilters = [];
+      if (hostId) state.activeDeviceId = hostId;
+    } else {
+      const idx = state.deviceFilters.indexOf(devId);
+      const next = idx >= 0 ? state.deviceFilters.filter((x) => x !== devId) : [...state.deviceFilters, devId];
+      state.deviceFilters = next;
+      if (next.length === 1) {
+        state.activeDeviceId = next[0];
+      } else if (next.length === 0 && hostId) {
+        state.activeDeviceId = hostId;
+      }
+    }
+    resetProjectOrderAnchor();
+    recomputeAggregatedSessions();
+    patchDeviceSwitcherOnly();
+    patchSessionListOnly({ force: true });
+    if (devId !== "all" && state.deviceFilters.includes(devId) && isRemoteDeviceId(devId)) {
+      const rec = getDeviceRecordById(devId);
+      if (rec && rec.online !== false && !state.devicePayloadById.has(devId)) {
+        void refreshAggregatedPeerSessions({ forceDeviceIds: [devId], background: false, patchAfter: true });
+      }
+    }
+    clearTimeout(filterRefreshTimer);
+    filterRefreshTimer = setTimeout(() => {
+      void refreshSessionsSlice({ background: true });
+    }, 90);
+    return;
+  }
+
+  if (action === "pick-create-device") {
+    const nextDevId = String(actionEl.dataset.deviceId || "").trim();
+    if (!nextDevId || nextDevId === state.createDeviceId) return;
+    state.createDeviceId = nextDevId;
+    state.createCwd = "";
+    state.createEngine = "";
+    resolveCreateModalDefaults("", { targetDeviceId: nextDevId });
+    syncDraftActiveDetail();
+    render({ skipHistorySync: true });
+    if (isRemoteDeviceId(nextDevId)) {
+      void ensureDeviceContextLoaded(nextDevId);
     }
     return;
   }
@@ -32139,6 +33045,7 @@ document.addEventListener("click", async (e) => {
 
   if (action === "select-session") {
     const id = actionEl.dataset.id || "";
+    const devId = actionEl.dataset.deviceId || "";
     if (!id) return;
     if (state.suppressSessionClickId === id && Date.now() < state.suppressSessionClickUntil) {
       state.suppressSessionClickId = "";
@@ -32167,7 +33074,7 @@ document.addEventListener("click", async (e) => {
       return;
     }
 
-    await selectSessionById(id);
+    await selectSessionById(id, { deviceId: devId });
     return;
   }
 
@@ -32940,7 +33847,10 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "open-create") {
-    enterDraftNewSession({ projectPath: actionEl.dataset.projectPath || "" });
+    enterDraftNewSession({
+      projectPath: actionEl.dataset.projectPath || "",
+      deviceId: actionEl.dataset.deviceId || "",
+    });
     return;
   }
 
@@ -34212,30 +35122,35 @@ async function submitDraftNewSession(
     url: a.url || a.previewUrl || "",
     path: a.path || "",
   }));
-  const optimisticSess = {
-    id: tempId,
-    engine: chosenEngine,
-    cwd: chosenCwd,
-    projectPath: chosenCwd,
-    projectName: chosenCwd ? String(chosenCwd).split(/[\\/]/).filter(Boolean).pop() || "" : "",
-    title: String(titleSeed).slice(0, 60),
-    preview: String(titleSeed).slice(0, 140),
-    status: "running",
-    canReply: true,
-    canStop: false,
-    ...(chosenModel ? { usage: { model: chosenModel } } : {}),
-    updatedAt: new Date().toISOString(),
-    timeline: [
-      {
-        kind: "user",
-        seq: 1,
-        text: prompt,
-        attachments: optimisticAtts,
-        time: new Date().toISOString(),
-        _optimistic: true,
-      },
-    ],
-  };
+  const targetCreateDevId = String(state.createDeviceId || hostUiDeviceId() || "").trim();
+  const targetCreateMeta = getDeviceMetaById(targetCreateDevId);
+  const optimisticSess = tagSessionWithDevice(
+    {
+      id: tempId,
+      engine: chosenEngine,
+      cwd: chosenCwd,
+      projectPath: chosenCwd,
+      projectName: chosenCwd ? String(chosenCwd).split(/[\\/]/).filter(Boolean).pop() || "" : "",
+      title: String(titleSeed).slice(0, 60),
+      preview: String(titleSeed).slice(0, 140),
+      status: "running",
+      canReply: true,
+      canStop: false,
+      ...(chosenModel ? { usage: { model: chosenModel } } : {}),
+      updatedAt: new Date().toISOString(),
+      timeline: [
+        {
+          kind: "user",
+          seq: 1,
+          text: prompt,
+          attachments: optimisticAtts,
+          time: new Date().toISOString(),
+          _optimistic: true,
+        },
+      ],
+    },
+    targetCreateMeta
+  );
 
   state.creating = true;
   state.openCombo = "";
@@ -34243,6 +35158,8 @@ async function submitDraftNewSession(
   state.comboQuery = "";
   state.sessions = [optimisticSess, ...prevSessions];
   state.selectedId = tempId;
+  state.selectedDeviceId = targetCreateDevId;
+  if (targetCreateDevId) state.activeDeviceId = targetCreateDevId;
   state.activeDetail = optimisticSess;
   state.stickyBottom = true;
   state.mobileDetailOpen = true;
@@ -34256,6 +35173,7 @@ async function submitDraftNewSession(
       : "";
 
   const createSig = JSON.stringify([
+    targetCreateDevId,
     chosenEngine,
     chosenCwd,
     chosenModel,
@@ -34277,6 +35195,7 @@ async function submitDraftNewSession(
   let res;
   try {
     res = await apiFetch("/api/ui/sessions/create", {
+      deviceId: targetCreateDevId,
       method: "POST",
       timeoutMs: HTTP_WRITE_TIMEOUT_MS,
       headers: { "X-Idempotency-Key": nextCreateClientMsgId },
@@ -34314,19 +35233,34 @@ async function submitDraftNewSession(
       if (chosenModel) setSessionModelPref(nextKey, chosenModel);
       if (resolvedEffort) setSessionEffortPref(nextKey, resolvedEffort);
       const stillOnTemp = state.selectedId === tempId;
-      state.sessions = state.sessions.map((s) => (s.id === tempId ? { ...s, id: nextKey } : s));
+      state.sessions = state.sessions.map((s) =>
+        s.id === tempId
+          ? { ...s, id: nextKey, compositeId: makeDeviceSessionKey(targetCreateDevId, nextKey) }
+          : s
+      );
       if (stillOnTemp) {
         state.selectedId = nextKey;
+        state.selectedDeviceId = targetCreateDevId;
         state.stickyBottom = true;
         persistSessionReadingAnchor(nextKey, { stickyBottom: true, anchorKey: "", anchorOffset: 0 });
         if (state.activeDetail?.id === tempId) {
-          state.activeDetail = { ...state.activeDetail, id: nextKey };
+          state.activeDetail = {
+            ...state.activeDetail,
+            id: nextKey,
+            compositeId: makeDeviceSessionKey(targetCreateDevId, nextKey),
+          };
         }
         syncSessionUrl(
-          { id: nextKey, engine: chosenEngine, sessionId: nextKey.split(":").slice(1).join(":") },
+          {
+            id: nextKey,
+            sourceDeviceId: targetCreateDevId,
+            engine: chosenEngine,
+            sessionId: nextKey.split(":").slice(1).join(":"),
+          },
           { replace: true }
         );
-        const dRes = await fetchSessionDetail(nextKey, { silent: true });
+        syncLiveSubscription();
+        const dRes = await fetchSessionDetail(nextKey, { silent: true, deviceId: targetCreateDevId });
         if (dRes && !dRes.unchanged && !dRes.aborted && state.selectedId === nextKey) {
           patchLiveRegions({ timelineChanged: true });
         }
@@ -36251,9 +37185,16 @@ document.addEventListener("mouseout", (e) => {
 document.addEventListener("scroll", hideTitleTooltip, true);
 document.addEventListener("pointerdown", hideTitleTooltip, true);
 
-function findSessionTitleTarget(id) {
-  if (state.activeDetail && state.activeDetail.id === id) return state.activeDetail;
-  return state.sessions.find((s) => s.id === id) || null;
+function findSessionTitleTarget(id, deviceId = "") {
+  const cleanDev = String(deviceId || state.sessionMenuDeviceId || "").trim();
+  if (
+    state.activeDetail &&
+    state.activeDetail.id === id &&
+    (!cleanDev || resolveSessionDeviceId(state.activeDetail) === cleanDev)
+  ) {
+    return state.activeDetail;
+  }
+  return findSessionByIdAndDevice(id, cleanDev);
 }
 
 function rerenderRenameRegion(scope) {
@@ -36386,7 +37327,9 @@ function closeSessionActionMenu({ skipPatch = false } = {}) {
 }
 
 function openSessionActionMenu(id, anchorEl) {
-  const target = findSessionTitleTarget(id);
+  const devId = String(anchorEl?.dataset?.deviceId || "").trim();
+  state.sessionMenuDeviceId = devId;
+  const target = findSessionTitleTarget(id, devId);
   if (!target) return;
   hideTitleTooltip();
   closeSessionActionMenu({ skipPatch: true });
@@ -36635,8 +37578,10 @@ async function togglePinSession(id, requestedScope = "") {
   patchSessionListOnly({ force: true });
   patchActiveDetailHeaderIfNeeded(id);
 
+  const targetDevId = resolveSessionDeviceId(target);
   try {
     const res = await apiFetch("/api/ui/sessions/pin", {
+      deviceId: targetDevId,
       method: "POST",
       body: JSON.stringify({ id, pinned: nextPinned, scope: nextScope }),
     });
@@ -36716,8 +37661,10 @@ async function toggleArchiveSession(id) {
   patchSessionListOnly({ force: true });
   patchActiveDetailHeaderIfNeeded(id);
 
+  const targetDevId = resolveSessionDeviceId(target);
   try {
     const res = await apiFetch("/api/ui/sessions/archive", {
+      deviceId: targetDevId,
       method: "POST",
       body: JSON.stringify({ id, archived: nextArchived }),
     });
@@ -36870,8 +37817,10 @@ async function commitRenameSession() {
     rerenderRenameRegion("header");
   }
 
+  const targetDevId = resolveSessionDeviceId(target);
   try {
     const res = await apiFetch("/api/ui/sessions/rename", {
+      deviceId: targetDevId,
       method: "POST",
       body: JSON.stringify({ id, title: rawTitle }),
     });

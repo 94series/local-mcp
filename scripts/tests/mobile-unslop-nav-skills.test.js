@@ -588,12 +588,17 @@ with sync_playwright() as p:
     assert connect_check["hatched"] == 0, f"Connect tab should not render hatched header: {connect_check}"
     assert connect_check["dashedEmpty"] == 0 and connect_check["quietEmpty"] == 1, f"Expected quiet LAN empty row: {connect_check}"
     assert connect_check["firstTitle"] == "" and connect_check["secondTitle"] == "", f"Connect must not duplicate the device list: {connect_check}"
-    assert page.locator('#device-switcher-trigger').is_visible()
-    page.click('#device-switcher-trigger')
-    switcher_text = page.locator('#device-switcher-popover').inner_text()
-    assert 'tongli' in switcher_text and 'tonglideMacBook-Air' in switcher_text, f"Expected clean device names in the top switcher: {switcher_text}"
-    page.click('#device-switcher-trigger')
+    assert page.locator('#device-switcher-trigger').count() == 0, "Top device switcher must be removed"
     assert connect_check["overflow"] <= 1, f"Horizontal overflow on Connect tab: {connect_check}"
+    page.click('#mobile-bottom-nav [data-mobile-tab="messages"]')
+    page.wait_for_selector('.mobile-filter-toggle-btn', timeout=6000)
+    page.click('.mobile-filter-toggle-btn')
+    page.wait_for_selector('#filter-devices-region', timeout=6000)
+    switcher_text = page.locator('#filter-devices-region').inner_text()
+    assert 'tongli' in switcher_text and 'tonglideMacBook-Air' in switcher_text, f"Expected clean device names in filter drawer: {switcher_text}"
+    page.click('.mobile-filter-toggle-btn')
+    page.click('#mobile-bottom-nav [data-mobile-tab="connect"]')
+    page.wait_for_selector('[data-tab-panel="connect"] .connect-hero-card', timeout=6000)
     if shot_dir:
         page.screenshot(path=os.path.join(shot_dir, "mobile-connect-tab.png"))
 

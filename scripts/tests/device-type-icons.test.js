@@ -366,6 +366,25 @@ test("Playwright gate: device switcher is the only device list and retains real 
       res.end(JSON.stringify({ ok: true, projects: [] }));
       return;
     }
+    if (u.pathname.startsWith("/api/peers/") && u.pathname.endsWith("/ui/sessions")) {
+      res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+      res.end(
+        JSON.stringify({
+          ok: true,
+          sessions: [],
+          projects: [],
+          stats: {
+            totalCount: 0,
+            filteredTotal: 0,
+            projectGroups: [],
+            engineCounts: { all: 0 },
+            statusCounts: { all: 0, running: 0, waiting: 0, active: 0, ready: 0, error: 0 },
+          },
+          hasMore: false,
+        })
+      );
+      return;
+    }
     const handled = await uiRouter.handle(req, res, u);
     if (!handled) res.writeHead(404).end("Not Found");
   });
@@ -420,28 +439,25 @@ with sync_playwright() as p:
 
             page.add_init_script(f"localStorage.setItem('lmcp_ui_theme', '{theme}'); localStorage.setItem('lmcp_ui_lang', 'zh');")
             page.goto(f"{origin}/remote/chat?secret-key={secret}", wait_until="networkidle")
-            page.wait_for_selector("#device-switcher-trigger", timeout=10000)
+            page.wait_for_selector(".mobile-filter-toggle-btn", timeout=10000)
+            assert page.locator("#device-switcher-trigger").count() == 0, f"[{vp_name}/{theme}] top switcher must be removed"
 
-            # 1) Check Device Switcher trigger + popover icons
-            page.click("#device-switcher-trigger")
-            page.wait_for_selector("#device-switcher-popover", timeout=5000)
+            # 1) Check Funnel Filter drawer device list icons
+            page.click(".mobile-filter-toggle-btn")
+            page.wait_for_selector("#filter-devices-region", timeout=5000)
             switcher_info = page.evaluate("""
             () => {
-              const trigIcon = document.querySelector('#device-switcher-trigger .device-switcher-icon');
-              const optIcons = Array.from(document.querySelectorAll('#device-switcher-popover .device-switcher-icon'));
+              const optIcons = Array.from(document.querySelectorAll('#filter-device-list .filter-device-icon'));
               return {
-                trigKind: trigIcon?.getAttribute('data-device-icon-kind') || '',
-                trigHasSvg: Boolean(trigIcon?.querySelector('svg')),
                 optKinds: optIcons.map((el) => el.getAttribute('data-device-icon-kind') || ''),
                 allOptSvg: optIcons.every((el) => Boolean(el.querySelector('svg'))),
               };
             }
             """)
-            assert switcher_info["trigKind"] == "monitor" and switcher_info["trigHasSvg"], f"[{vp_name}/{theme}] switcher trigger: {switcher_info}"
-            assert switcher_info["optKinds"] == ["monitor", "laptop", "server", "smartphone"] and switcher_info["allOptSvg"], f"[{vp_name}/{theme}] switcher opts: {switcher_info}"
+            assert switcher_info["optKinds"] == ["monitor", "laptop", "server", "smartphone"] and switcher_info["allOptSvg"], f"[{vp_name}/{theme}] filter device opts: {switcher_info}"
 
-            # 2) Open Peers modal from switcher and check linked + nearby device icons
-            page.click("#device-switcher-add-btn")
+            # 2) Open Peers modal from filter drawer and check linked + nearby device icons
+            page.click("#filter-add-device-btn")
             page.wait_for_selector("#web-peer-modal", timeout=5000)
             page.wait_for_function("() => document.querySelectorAll('#web-peer-modal .peer-device-icon').length >= 4", timeout=5000)
             peer_modal_info = page.evaluate("""
@@ -459,7 +475,7 @@ with sync_playwright() as p:
             page.click("#web-peer-modal [data-action='close-modals']")
             page.wait_for_function("() => !document.querySelector('#web-peer-modal')", timeout=5000)
 
-            # 3) Switch to Contacts tab and verify Connected Devices avatars
+            # 3) Switch to Contacts tab and verify no duplicate device list
             tab_prefix = ".mobile-bottom-tab" if vp_name == "mobile" else ".desktop-rail-tab"
             page.click(f"{tab_prefix}[data-action='mobile-switch-tab'][data-mobile-tab='contacts']")
             page.wait_for_selector("[data-tab-panel='contacts']", timeout=5000)
@@ -479,9 +495,8 @@ with sync_playwright() as p:
             """)
             assert contacts_info["count"] == 0 and contacts_info["overflowX"] <= 1, f"[{vp_name}/{theme}] contacts must not list devices: {contacts_info}"
             assert page.locator("[data-tab-panel='contacts'] [data-action='select-peer-device']").count() == 0
-            assert page.locator('#device-switcher-trigger').is_visible(), 'top switcher must remain available in Contacts'
 
-            # 4) Switch to Connect tab and verify My Computers avatars
+            # 4) Switch to Connect tab and verify no duplicate device list
             page.click(f"{tab_prefix}[data-action='mobile-switch-tab'][data-mobile-tab='connect']")
             page.wait_for_selector("[data-tab-panel='connect']", timeout=5000)
             connect_info = page.evaluate("""
@@ -500,7 +515,6 @@ with sync_playwright() as p:
             """)
             assert connect_info["count"] == 0 and connect_info["overflowX"] <= 1, f"[{vp_name}/{theme}] Connect must not list devices: {connect_info}"
             assert page.locator("[data-tab-panel='connect'] [data-action='select-peer-device'], [data-tab-panel='connect'] [data-action='connect-switch-saved-device']").count() == 0
-            assert page.locator('#device-switcher-trigger').is_visible(), 'top switcher must remain available in Connect'
 
             if vp_name == "mobile" and theme == "light":
                 page.wait_for_selector("[data-action='connect-copy-device-key'][data-device-id='win_office_1']")
@@ -514,16 +528,6 @@ with sync_playwright() as p:
                     for button in page.locator("[data-action^='connect-copy-device-']").all():
                         box = button.bounding_box()
                         assert box and box['x'] >= 0 and box['x'] + box['width'] <= width + 1, f"copy button outside viewport {width}x{height}: {box}"
-                    page.click('#device-switcher-trigger')
-                    page.wait_for_selector('#device-switcher-popover', state='visible')
-                    popup = page.wait_for_function("""() => {
-                        const element = document.querySelector('#device-switcher-popover');
-                        if (!element || !element.getClientRects().length || getComputedStyle(element).visibility === 'hidden') return false;
-                        const box = element.getBoundingClientRect();
-                        return {x: box.x, y: box.y, width: box.width, height: box.height};
-                    }""").json_value()
-                    assert popup and popup['x'] >= 0 and popup['y'] >= 0 and popup['x'] + popup['width'] <= width + 1 and popup['y'] + popup['height'] <= height + 1, f"switcher outside viewport {width}x{height}: {popup}"
-                    page.click('#device-switcher-trigger')
                 page.set_viewport_size({"width": 375, "height": 812})
                 page.evaluate("""() => {
                   window.__copiedDeviceValues = [];
@@ -535,6 +539,30 @@ with sync_playwright() as p:
                 page.wait_for_function("() => window.__copiedDeviceValues.length === 2")
                 values = page.evaluate("window.__copiedDeviceValues")
                 assert values[0] == secret and '/mcp?secret-key=' in values[1], "incorrect copied device information"
+
+                # Verify filter drawer stays inside viewport bounds across all 7 viewports on Messages tab
+                page.click(".mobile-bottom-tab[data-action='mobile-switch-tab'][data-mobile-tab='messages']")
+                page.wait_for_selector(".mobile-filter-toggle-btn", timeout=5000)
+                for width, height in ((375, 812), (768, 1024), (1024, 768), (1180, 820), (1440, 900), (2560, 1080), (812, 375)):
+                    page.set_viewport_size({"width": width, "height": height})
+                    page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+                    flt_box = page.locator(".mobile-filter-toggle-btn").bounding_box()
+                    if not flt_box or flt_box["x"] < 0 or flt_box["x"] + flt_box["width"] > width:
+                        if page.locator('[data-action="toggle-tablet-drawer"]:visible').count() > 0:
+                            page.locator('[data-action="toggle-tablet-drawer"]:visible').first.click()
+                        elif page.locator('[data-action="back-list"]:visible').count() > 0:
+                            page.locator('[data-action="back-list"]:visible').first.click()
+                        page.wait_for_function("() => { const b = document.querySelector('.mobile-filter-toggle-btn')?.getBoundingClientRect(); return b && b.x >= 0 && b.width > 0; }", timeout=5000)
+                    page.click(".mobile-filter-toggle-btn")
+                    page.wait_for_selector("#mobile-filter-drawer.is-open", state='visible')
+                    popup = page.wait_for_function("""() => {
+                        const element = document.querySelector('#mobile-filter-drawer');
+                        if (!element || !element.getClientRects().length || getComputedStyle(element).visibility === 'hidden') return false;
+                        const box = element.getBoundingClientRect();
+                        return {x: box.x, y: box.y, width: box.width, height: box.height};
+                    }""").json_value()
+                    assert popup and popup['x'] >= 0 and popup['y'] >= 0 and popup['x'] + popup['width'] <= width + 1 and popup['y'] + popup['height'] <= height + 1, f"filter drawer outside viewport {width}x{height}: {popup}"
+                    page.click(".mobile-filter-toggle-btn")
 
             assert errors == [], f"[{vp_name}/{theme}] runtime errors: {errors}"
             ctx.close()

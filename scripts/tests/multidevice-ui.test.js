@@ -996,7 +996,7 @@ with sync_playwright() as p:
         assert rep["badRadii"] == [], f"{label}: radius > 3px={rep['badRadii']}"
         assert rep["jargon"] == [], f"{label}: jargon={rep['jargon']}"
 
-    # 1. Single-device mode: Device Selector MUST NOT exist in DOM
+    # 1. Single-device mode: top switcher is removed, zero device badges, zero draft target-device selector
     set_mode(False)
     ctx_single = browser.new_context(viewport={"width": 1440, "height": 900})
     ctx_single.add_cookies([{"name": ck_name, "value": ck_val, "url": origin + "/"}])
@@ -1005,10 +1005,16 @@ with sync_playwright() as p:
     p1.on("pageerror", lambda e: errs1.append(str(e)))
     p1.goto(f"{origin}/remote/chat", wait_until="domcontentloaded")
     p1.wait_for_selector(".session-pane", timeout=10000)
-    assert p1.locator("#device-switcher-trigger").is_visible(), "Single device must retain the top switcher"
-    p1.click("#device-switcher-trigger")
-    assert p1.locator("#device-switcher-popover .device-switcher-option").count() == 1
-    p1.click("#device-switcher-trigger")
+    p1.wait_for_selector('.mobile-filter-toggle-btn', timeout=10000)
+    assert p1.locator("#device-switcher-trigger").count() == 0, "Top device switcher must be removed"
+    assert p1.locator(".project-device-badge, .device-source-badge").count() == 0, "Single device must show zero source badges"
+    p1.click(".mobile-filter-toggle-btn")
+    p1.wait_for_selector("#filter-devices-region", timeout=5000)
+    assert p1.locator('#filter-device-list .filter-device-option:not(.is-all)').count() == 1
+    p1.click(".mobile-filter-toggle-btn")
+    p1.click('.desktop-only-create-btn[data-action="open-create"]')
+    p1.wait_for_selector('.draft-session-stage', timeout=5000)
+    assert p1.locator('[data-draft-device-selector="true"]').count() == 0, "Single device must hide draft target device selector"
     check_page_gate(p1, "single-1440")
     assert errs1 == [], f"single-mode errors: {errs1}"
     ctx_single.close()
@@ -1026,16 +1032,29 @@ with sync_playwright() as p:
             page.goto(f"{origin}/remote/chat", wait_until="domcontentloaded")
             page.wait_for_selector(".cockpit-shell", timeout=15000)
             if label == "tablet":
-                # Open left drawer on tablet so session-pane & switcher are visible and measurable
+                # Open left drawer on tablet so session-pane & filter toggle are visible and measurable
                 page.wait_for_selector('[data-action="toggle-tablet-drawer"]', timeout=10000)
                 page.click('[data-action="toggle-tablet-drawer"]')
-            page.wait_for_selector("#device-switcher-trigger", timeout=10000)
+            page.wait_for_selector(".mobile-filter-toggle-btn", timeout=10000)
+            assert page.locator("#device-switcher-trigger").count() == 0, "Top device switcher must be removed in multi-device mode"
             check_page_gate(page, f"{lang_code}-{label}")
 
             if lang_code == "zh" and label in ("desktop", "phone"):
+                # Default All Devices aggregates both Host and online Studio-Mac concurrently
+                page.wait_for_function("() => document.body.innerText.includes('Remote Mac session prompt')", timeout=10000)
+                assert "/sessions" in get_calls()["macUiHits"]
+                assert page.locator(".project-device-badge, .device-source-badge").count() >= 1, "Multi-device must show restrained source badges"
+
                 if label == "desktop":
-                    page.wait_for_selector('.session-item[data-id="antigravity:11111111-1111-4111-8111-aaaaaaaaaaaa"]', timeout=10000)
-                    page.locator('.session-item[data-id="antigravity:11111111-1111-4111-8111-aaaaaaaaaaaa"]').first.click()
+                    # Open draft new session -> target device selector visible in multi-device mode
+                    page.click('.desktop-only-create-btn[data-action="open-create"]')
+                    page.wait_for_selector('[data-draft-device-selector="true"]', timeout=5000)
+                    assert page.locator('[data-draft-device-selector="true"] [data-action="pick-create-device"]').count() >= 2
+
+                    # Select Host same-id session -> enter draft + start slow uploads
+                    host_item = page.locator('.session-item[data-id="antigravity:11111111-1111-4111-8111-aaaaaaaaaaaa"][data-device-id="win_host_1"]').first
+                    host_item.wait_for(state="visible", timeout=10000)
+                    host_item.click()
                     page.wait_for_selector('#composer-input', timeout=10000)
                     page.locator('#composer-input').fill('host-only-draft-identity-test')
                     uploads = []
@@ -1056,22 +1075,27 @@ with sync_playwright() as p:
                         'name': 'chunked.bin', 'mimeType': 'application/octet-stream', 'buffer': bytes(5 * 1024 * 1024)
                     })
                     page.wait_for_function("async () => (await (await fetch('/__test/calls')).json()).chunkStarts >= 1", timeout=10000)
-                # Open switcher dropdown -> verify online/waiting + direct/relay badges
-                page.click("#device-switcher-trigger", timeout=5000)
-                page.wait_for_selector("#device-switcher-popover", timeout=5000)
-                pop_txt = page.locator("#device-switcher-popover").inner_text()
-                assert "Studio-Mac" in pop_txt and "直连" in pop_txt and "在线" in pop_txt, f"Unexpected popover text: {pop_txt}"
-                assert "Lab-Server" in pop_txt and "中转" in pop_txt and "等待重连" in pop_txt, f"Unexpected offline row: {pop_txt}"
 
-                # Switch to remote Studio-Mac
-                page.click('#device-switcher-popover .device-switcher-option[data-device-id="mac_peer_2"]', timeout=5000)
-                page.wait_for_function("() => window.location.pathname.includes('/remote/chat/mac_peer_2')", timeout=10000)
+                # Open funnel filter drawer -> verify online/waiting + direct/relay badges
+                page.click(".mobile-filter-toggle-btn", timeout=5000)
+                page.wait_for_selector("#filter-devices-region", timeout=5000)
+                pop_txt = page.locator("#filter-devices-region").inner_text()
+                assert "Studio-Mac" in pop_txt and "直连" in pop_txt and "在线" in pop_txt, f"Unexpected filter device text: {pop_txt}"
+                assert "Lab-Server" in pop_txt and "中转" in pop_txt and "等待重连" in pop_txt, f"Unexpected offline row: {pop_txt}"
+                check_page_gate(page, f"{lang_code}-{label}-filter-open")
+
+                # Filter to remote Studio-Mac -> active filter count badge shows 1
+                page.click('#filter-device-list .filter-device-option[data-device-id="mac_peer_2"]', timeout=5000)
+                page.wait_for_selector('.mobile-filter-toggle-btn [data-filter-device-badge="1"]', timeout=5000)
+                assert page.locator('.mobile-filter-toggle-btn [data-filter-device-badge="1"]').inner_text().strip() == "1"
+                page.click(".mobile-filter-toggle-btn", timeout=5000)
                 page.wait_for_function("() => document.body.innerText.includes('Remote Mac session prompt')", timeout=10000)
-                assert "/bootstrap" in get_calls()["macUiHits"]
 
                 if label == "desktop":
-                    page.wait_for_selector('.session-item[data-id="antigravity:11111111-1111-4111-8111-aaaaaaaaaaaa"]', timeout=10000)
-                    page.locator('.session-item[data-id="antigravity:11111111-1111-4111-8111-aaaaaaaaaaaa"]').first.click()
+                    mac_item = page.locator('.session-item[data-id="antigravity:11111111-1111-4111-8111-aaaaaaaaaaaa"][data-device-id="mac_peer_2"]').first
+                    mac_item.wait_for(state="visible", timeout=10000)
+                    mac_item.click()
+                    page.wait_for_function("() => window.location.pathname.includes('/remote/chat/mac_peer_2')", timeout=10000)
                     page.wait_for_function("() => document.querySelector('#timeline-region')?.textContent.includes('Mac same-id session')", timeout=10000)
                     assert 'Host Windows session prompt' not in page.locator('#timeline-region').inner_text(), "Another device's conversation text leaked"
                     assert 'host-only-draft-identity-test' not in page.locator('#composer-input').input_value(), "Host draft leaked to a session with the same id on another device"
@@ -1095,9 +1119,9 @@ with sync_playwright() as p:
                     page.wait_for_function("() => document.body.innerText.includes('mac-studio% uname')", timeout=10000)
                     assert "/shell/list" in get_calls()["macUiHits"]
 
-                    # Open + Add Device modal from switcher -> verify AirDrop lease + stop
-                    page.click("#device-switcher-trigger", timeout=5000)
-                    page.click("#device-switcher-add-btn", timeout=5000)
+                    # Open + Add Device modal from filter drawer -> verify AirDrop lease + stop
+                    page.click(".mobile-filter-toggle-btn", timeout=5000)
+                    page.click("#filter-add-device-btn", timeout=5000)
                     page.wait_for_selector("#web-peer-modal", timeout=5000)
                     page.wait_for_selector("#web-peer-temp-hint", timeout=5000)
                     c_open = page.evaluate('''async () => await (await fetch("/__test/calls")).json()''')
@@ -1107,41 +1131,34 @@ with sync_playwright() as p:
                     c_close = page.evaluate('''async () => await (await fetch("/__test/calls")).json()''')
                     assert c_close["stop"] >= 1, f"expected stop>=1, got {c_close}"
 
-                    # Switch to waiting-to-reconnect Lab-Server -> gentle banner, zero crash
-                    page.click("#device-switcher-trigger", timeout=5000)
-                    page.click('#device-switcher-popover .device-switcher-option[data-device-id="linux_wait_3"]', timeout=5000)
+                    # Filter to waiting-to-reconnect Lab-Server -> gentle banner, zero crash
+                    page.click(".mobile-filter-toggle-btn", timeout=5000)
+                    page.click('#filter-device-list .filter-device-option[data-device-id="linux_wait_3"]', timeout=5000)
                     page.wait_for_selector(".peer-status-banner.is-reconnecting", timeout=10000)
 
             assert errs == [], f"{lang_code}-{label} page errors: {errs}"
             ctx.close()
 
-    # Hold a real host prefetch open while switching to the same session id on Mac.
+    # Hold a real host prefetch open while clicking the same session id on Mac.
     race_ctx = browser.new_context(viewport={'width': 1440, 'height': 900})
     race_ctx.add_cookies([{'name': ck_name, 'value': ck_val, 'url': origin + '/'}])
     race_ctx.add_init_script("try { Object.defineProperty(navigator.connection, 'saveData', {value:true, configurable:true}); } catch {}")
     race_page = race_ctx.new_page()
     race_page.goto(f'{origin}/remote/chat', wait_until='domcontentloaded')
-    race_page.wait_for_selector('#device-switcher-trigger', timeout=10000)
+    race_page.wait_for_selector('.mobile-filter-toggle-btn', timeout=10000)
     assert race_page.evaluate('() => navigator.connection?.saveData === true'), 'Test must disable automatic prefetch'
-    race_page.click('#device-switcher-trigger')
-    race_page.click('#device-switcher-popover .device-switcher-option[data-device-id="mac_peer_2"]')
-    race_page.wait_for_function("() => window.location.pathname.includes('/remote/chat/mac_peer_2')", timeout=10000)
-    race_page.click('#device-switcher-trigger')
-    race_page.click('#device-switcher-popover .device-switcher-option[data-device-id="win_host_1"]')
-    race_page.wait_for_selector('.session-item[data-id="antigravity:33333333-3333-4333-8333-cccccccccccc"]', timeout=10000)
-    race_page.locator('.session-item[data-id="antigravity:33333333-3333-4333-8333-cccccccccccc"]').first.click()
+    race_page.wait_for_selector('.session-item[data-id="antigravity:11111111-1111-4111-8111-aaaaaaaaaaaa"][data-device-id="mac_peer_2"]', timeout=10000)
+    race_page.wait_for_selector('.session-item[data-id="antigravity:33333333-3333-4333-8333-cccccccccccc"][data-device-id="win_host_1"]', timeout=10000)
+    race_page.locator('.session-item[data-id="antigravity:33333333-3333-4333-8333-cccccccccccc"][data-device-id="win_host_1"]').first.click()
     race_page.wait_for_function("() => document.body.innerText.includes('Alternate host session')", timeout=10000)
     race_page.evaluate("() => fetch('/__test/prefetch-delay?enabled=1')")
-    target = race_page.locator('.session-item[data-id="antigravity:11111111-1111-4111-8111-aaaaaaaaaaaa"]').first
+    target = race_page.locator('.session-item[data-id="antigravity:11111111-1111-4111-8111-aaaaaaaaaaaa"][data-device-id="win_host_1"]').first
     target.hover()
     race_page.mouse.down()
     race_page.wait_for_function("async () => (await (await fetch('/__test/calls')).json()).delayedPrefetches >= 1", timeout=10000)
     race_page.mouse.move(1, 1)
     race_page.mouse.up()
-    race_page.click('#device-switcher-trigger')
-    race_page.click('#device-switcher-popover .device-switcher-option[data-device-id="mac_peer_2"]')
-    race_page.wait_for_selector('.session-item[data-id="antigravity:11111111-1111-4111-8111-aaaaaaaaaaaa"]', timeout=10000)
-    race_page.locator('.session-item[data-id="antigravity:11111111-1111-4111-8111-aaaaaaaaaaaa"]').first.click()
+    race_page.locator('.session-item[data-id="antigravity:11111111-1111-4111-8111-aaaaaaaaaaaa"][data-device-id="mac_peer_2"]').first.click()
     race_page.wait_for_function("() => document.querySelector('#timeline-region')?.textContent.includes('Mac same-id session')", timeout=10000)
     race_page.wait_for_timeout(3500)
     assert 'Host Windows session prompt' not in race_page.locator('#timeline-region').inner_text(), 'Delayed host prefetch leaked into Mac session'
