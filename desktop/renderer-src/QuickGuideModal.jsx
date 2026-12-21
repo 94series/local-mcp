@@ -2,6 +2,8 @@ import React, { useEffect, useState } from "react";
 import { ArrowUpRight, Copy, Download, QrCode, Shield, Smartphone, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ICON_CLS, ICON_SIZE, ICON_STROKE } from "@/lib/icons";
+import { CallerSourceBadge, CallerSourceIcon } from "@/components/CallerSourceBadge";
+import { RECOMMENDED_ACCESS_CLIENTS } from "../../src/ui/public/caller-source.js";
 
 const TUTORIAL_STEP_IDS = ["connect", "domain", "mobile", "context"];
 const TUTORIAL_LANG_SLUGS = {
@@ -69,8 +71,22 @@ function FallbackSchematic({ stepId }) {
       <div className="w-full truncate rounded-[2px] border border-white/10 bg-[#111110] px-2.5 py-1.5 text-center text-[#9e988e]">
         https://demo.trycloudflare.com/mcp?secret-key=••••••
       </div>
-      <div className="w-full rounded-[2px] bg-[var(--hg-accent)] py-1.5 text-center font-sans text-[13px] font-semibold text-[var(--hg-accent-ink)]">
-        URL -&gt; Gemini / ChatGPT
+      <div className="flex w-full items-center justify-center gap-1.5 rounded-[2px] bg-[var(--hg-accent)] px-2 py-1.5 font-sans text-[13px] font-semibold text-[var(--hg-accent-ink)]">
+        <span>URL →</span>
+        <span className="inline-flex items-center gap-1">
+          <CallerSourceIcon caller="gemini" size={12} className="text-[var(--hg-accent-ink)]" />
+          <span>Gemini</span>
+        </span>
+        <span className="opacity-60">/</span>
+        <span className="inline-flex items-center gap-1">
+          <CallerSourceIcon caller="cursor" size={12} className="text-[var(--hg-accent-ink)]" />
+          <span>Cursor</span>
+        </span>
+        <span className="opacity-60">/</span>
+        <span className="inline-flex items-center gap-1">
+          <CallerSourceIcon caller="claude" size={12} className="text-[var(--hg-accent-ink)]" />
+          <span>Claude</span>
+        </span>
       </div>
     </div>
   );
@@ -246,6 +262,18 @@ export function QuickGuideModal({
                   </div>
                   <div className="mt-3 flex flex-col gap-3 border-t border-border pt-3 text-[14px] leading-snug">
                     <p>{activeStep.desc}</p>
+                    {stepId === "connect" && (
+                      <div className="flex flex-wrap items-center gap-1.5" data-guide-clients="true">
+                        {RECOMMENDED_ACCESS_CLIENTS.map((client) => (
+                          <span
+                            key={client.id}
+                            className="inline-flex items-center rounded-[2px] border border-border bg-muted/45 px-2 py-1"
+                          >
+                            <CallerSourceBadge caller={client.id} size={12} compact />
+                          </span>
+                        ))}
+                      </div>
+                    )}
                     {stepId === "domain" && (
                       <>
                         <dl className="grid grid-cols-[1fr_auto] gap-x-2 gap-y-1 text-[13px]">

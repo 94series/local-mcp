@@ -3259,6 +3259,8 @@ const ZH_COPY = Object.freeze({
       auditFailed: "调用失败",
       authSecret: "密钥鉴权",
       authCockpit: "远程工作台",
+      callerUnknown: "未知",
+      callerLocal: "本地",
     },
     about: {
       heading: "更新 / 关于",
@@ -5700,6 +5702,8 @@ const ZH_HANT_COPY = Object.freeze({
       auditFailed: "呼叫失敗",
       authSecret: "金鑰驗證",
       authCockpit: "遠端工作台",
+      callerUnknown: "未知",
+      callerLocal: "本機",
     },
     about: {
       heading: "更新 / 關於",
@@ -8141,6 +8145,8 @@ const EN_COPY = Object.freeze({
       auditFailed: "Failed",
       authSecret: "Secret Key",
       authCockpit: "Web Cockpit",
+      callerUnknown: "Unknown",
+      callerLocal: "Local",
     },
     about: {
       heading: "Update / About",
@@ -10587,6 +10593,8 @@ const JA_COPY = Object.freeze({
       auditFailed: "失敗",
       authSecret: "キー認証",
       authCockpit: "Webコンソール",
+      callerUnknown: "不明",
+      callerLocal: "ローカル",
     },
     about: {
       heading: "更新 / 概要",
@@ -13028,6 +13036,8 @@ const ES_COPY = Object.freeze({
       auditFailed: "Fallo",
       authSecret: "Clave secreta",
       authCockpit: "Consola Web",
+      callerUnknown: "Desconocido",
+      callerLocal: "Local",
     },
     about: {
       heading: "Acerca de / Actualizar",
@@ -15469,6 +15479,8 @@ const KO_COPY = Object.freeze({
       auditFailed: "실패",
       authSecret: "비밀 키",
       authCockpit: "웹 워크벤치",
+      callerUnknown: "알 수 없음",
+      callerLocal: "로컬",
     },
     about: {
       heading: "업데이트 / 정보",
@@ -17910,6 +17922,8 @@ const FR_COPY = Object.freeze({
       auditFailed: "Échec",
       authSecret: "Clé secrète",
       authCockpit: "Console Web",
+      callerUnknown: "Inconnu",
+      callerLocal: "Local",
     },
     about: {
       heading: "Mise à jour / À propos",
@@ -20351,6 +20365,8 @@ const DE_COPY = Object.freeze({
       auditFailed: "Fehler",
       authSecret: "Schlüssel",
       authCockpit: "Web-Konsole",
+      callerUnknown: "Unbekannt",
+      callerLocal: "Lokal",
     },
     about: {
       heading: "Update / Info",
@@ -22792,6 +22808,8 @@ const PT_COPY = Object.freeze({
       auditFailed: "Falhou",
       authSecret: "Chave secreta",
       authCockpit: "Painel Web",
+      callerUnknown: "Desconhecido",
+      callerLocal: "Local",
     },
     about: {
       heading: "Sobre / Atualizar",
