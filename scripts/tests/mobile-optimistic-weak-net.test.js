@@ -470,6 +470,14 @@ with sync_playwright() as p:
     page.wait_for_selector('[data-action="me-open-subview"][data-me-subview="network"]', timeout=3000)
     page.click('[data-action="me-open-subview"][data-me-subview="network"]')
     page.wait_for_selector('[data-net-card="me-network"]', timeout=3000)
+    page.wait_for_function("""() => {
+        const c = document.querySelector('[data-net-card="me-network"]');
+        if (!c) return false;
+        for (let el = c; el && el !== document.body; el = el.parentElement) {
+            if (el.getAnimations().some((a) => a.playState === 'running')) return false;
+        }
+        return true;
+    }""", timeout=3000)
     net_bounds = page.evaluate("""() => {
         const card = document.querySelector('[data-net-card="me-network"]');
         const protoLabelEl = card?.querySelector('[data-net-diag="route"]');

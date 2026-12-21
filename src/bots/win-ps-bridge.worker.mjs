@@ -2,9 +2,9 @@ import { spawn } from "node:child_process";
 import path from "node:path";
 import { parentPort, workerData } from "node:worker_threads";
 
-const { sab, systemRoot, scriptEncoded } = workerData;
-const ctrl = new Int32Array(sab, 0, 4);
-const payload = new Uint8Array(sab, 16);
+const { sab, systemRoot, scriptEncoded, diag = false } = workerData;
+const ctrl = new Int32Array(sab, 0, 8);
+const payload = new Uint8Array(sab, 32);
 
 Atomics.store(ctrl, 2, 1); // worker booted
 const executable = path.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
@@ -13,9 +13,30 @@ const child = spawn(executable, ["-NoLogo", "-NoProfile", "-NonInteractive", "-E
   windowsHide: true,
   env: { ...process.env, PSModulePath: path.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "Modules") },
 });
+if (child.pid > 0) Atomics.store(ctrl, 4, child.pid);
 Atomics.store(ctrl, 2, 2); // ps spawned
 let stderrSaw = 0;
-child.stderr?.on("data", () => { if (!stderrSaw) { stderrSaw = 1; Atomics.store(ctrl, 3, Atomics.load(ctrl, 3) | 0x10000); } });
+let stderrBuf = "";
+child.stderr?.on("data", (chunk) => {
+  if (!diag) {
+    if (!stderrSaw) { stderrSaw = 1; Atomics.store(ctrl, 3, Atomics.load(ctrl, 3) | 0x10000); }
+    return;
+  }
+  stderrBuf += chunk.toString("utf8");
+  while (true) {
+    const nl = stderrBuf.indexOf("\n");
+    if (nl === -1) break;
+    const line = stderrBuf.slice(0, nl).replace(/\r$/, "");
+    stderrBuf = stderrBuf.slice(nl + 1);
+    const match = /^DIAG:(\d+)$/.exec(line);
+    if (match) {
+      Atomics.store(ctrl, 2, Number(match[1]));
+    } else if (line && !stderrSaw) {
+      stderrSaw = 1;
+      Atomics.store(ctrl, 3, Atomics.load(ctrl, 3) | 0x10000);
+    }
+  }
+});
 
 let buffer = "";
 let ready = false;

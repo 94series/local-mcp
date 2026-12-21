@@ -123,6 +123,7 @@ function Verify([bool]$create, $req) {
     CheckPrivate $item.FullName $false
   }
 }
+[Console]::InputEncoding = [Text.Encoding]::UTF8
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 [Console]::Out.WriteLine('READY')
 [Console]::Out.Flush()
@@ -152,15 +153,57 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
 }
 `;
 
+function buildWindowsDiagScript(baseScript) {
+  return baseScript
+    .replace(
+      "while ($null -ne ($line = [Console]::In.ReadLine())) {",
+      "while ($null -ne ($line = [Console]::In.ReadLine())) { [Console]::Error.WriteLine('DIAG:10')"
+    )
+    .replace(
+      "    $inputJson = $line | ConvertFrom-Json",
+      "    $inputJson = $line | ConvertFrom-Json\n    [Console]::Error.WriteLine('DIAG:11')"
+    )
+    .replace(
+      "    if ($inputJson.operation -eq 'verify' -or $inputJson.operation -eq 'create') {",
+      "    if ($inputJson.operation -eq 'verify' -or $inputJson.operation -eq 'create') {\n      [Console]::Error.WriteLine('DIAG:12')"
+    )
+    .replace(
+      "    $sandboxItem = Get-Item -LiteralPath $sandboxRoot -Force",
+      "    $sandboxItem = Get-Item -LiteralPath $sandboxRoot -Force\n    [Console]::Error.WriteLine('DIAG:13')"
+    )
+    .replace(
+      "    $sandboxAcl = Get-Acl -LiteralPath $sandboxRoot",
+      "    [Console]::Error.WriteLine('DIAG:14')\n    $sandboxAcl = Get-Acl -LiteralPath $sandboxRoot\n    [Console]::Error.WriteLine('DIAG:15')"
+    )
+    .replace(
+      "    [IO.Directory]::SetAccessControl($private, $security)",
+      "    [Console]::Error.WriteLine('DIAG:16')\n    [IO.Directory]::SetAccessControl($private, $security)\n    [Console]::Error.WriteLine('DIAG:17')"
+    )
+    .replace(
+      "  CheckPrivate $private $true",
+      "  [Console]::Error.WriteLine('DIAG:18')\n  CheckPrivate $private $true\n  [Console]::Error.WriteLine('DIAG:19')"
+    )
+    .replace(
+      "      [Console]::Out.WriteLine('OK:ok')",
+      "      [Console]::Error.WriteLine('DIAG:20')\n      [Console]::Out.WriteLine('OK:ok')"
+    )
+    .replace(
+      "    [Console]::Out.WriteLine('ERR')",
+      "    [Console]::Error.WriteLine('DIAG:21')\n    [Console]::Out.WriteLine('ERR')"
+    );
+}
+
 function createWindowsBridge() {
   const systemRoot = process.env.SystemRoot || process.env.SYSTEMROOT || "C:\\Windows";
-  const scriptEncoded = Buffer.from(WINDOWS_SCRIPT, "utf16le").toString("base64");
+  const diag = Boolean(process.env.LOCALMCP_TEST_BOT_NAMESPACE);
+  const scriptSource = diag ? buildWindowsDiagScript(WINDOWS_SCRIPT) : WINDOWS_SCRIPT;
+  const scriptEncoded = Buffer.from(scriptSource, "utf16le").toString("base64");
   const sab = new SharedArrayBuffer(512 * 1024);
-  const ctrl = new Int32Array(sab, 0, 4);
-  const payload = new Uint8Array(sab, 16);
+  const ctrl = new Int32Array(sab, 0, 8);
+  const payload = new Uint8Array(sab, 32);
   let closed = false;
   const worker = new Worker(new URL("./win-ps-bridge.worker.mjs", import.meta.url), {
-    workerData: { sab, systemRoot, scriptEncoded },
+    workerData: { sab, systemRoot, scriptEncoded, diag },
     execArgv: [],
   });
   const wakeFailed = () => {
@@ -184,7 +227,7 @@ function createWindowsBridge() {
       const waitResult = Atomics.wait(ctrl, 0, 0, waitMs);
       const statusVal = Atomics.load(ctrl, 0);
       if (waitResult === "timed-out" || statusVal !== 2) {
-        if (process.env.LOCALMCP_TEST_BOT_NAMESPACE) {
+        if (diag) {
           console.error(`[win-ps-bridge] op=${input?.operation || "?"} wait=${waitResult} status=${statusVal} stage=${Atomics.load(ctrl, 2)} exit=${Atomics.load(ctrl, 3)}`);
         }
         throw unavailable();
@@ -197,7 +240,11 @@ function createWindowsBridge() {
     close() {
       if (closed) return;
       closed = true;
+      const childPid = Atomics.load(ctrl, 4);
       try { worker.postMessage(null); } catch {}
+      if (childPid > 0) {
+        try { process.kill(childPid); } catch {}
+      }
       try { void worker.terminate(); } catch {}
     },
   };

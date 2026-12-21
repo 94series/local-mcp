@@ -636,6 +636,14 @@ with sync_playwright() as p:
             page_m.wait_for_selector('[data-action="me-open-subview"][data-me-subview="network"]', timeout=3000)
             page_m.click('[data-action="me-open-subview"][data-me-subview="network"]')
             page_m.wait_for_selector('[data-net-card="me-network"]', timeout=3000)
+            page_m.wait_for_function("""() => {
+                const c = document.querySelector('[data-net-card="me-network"]');
+                if (!c) return false;
+                for (let el = c; el && el !== document.body; el = el.parentElement) {
+                    if (el.getAnimations().some((a) => a.playState === 'running')) return false;
+                }
+                return true;
+            }""", timeout=3000)
             card_info = page_m.evaluate("""() => {
                 const c = document.querySelector('[data-net-card="me-network"]');
                 const protoEl = c?.querySelector('[data-net-diag="route"]');

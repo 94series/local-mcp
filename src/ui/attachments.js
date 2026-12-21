@@ -223,7 +223,7 @@ export function createAttachmentStore({
   }
 
   function persistIndexRecord(record) {
-    if (!record?.id || !record?.path || !record?.workspaceDir) return;
+    if (!record?.id || !record?.path || !record?.workspaceDir) return Promise.resolve();
     persistWriteChain = persistWriteChain
       .catch(() => {})
       .then(async () => {
@@ -249,6 +249,7 @@ export function createAttachmentStore({
         await writeFile(indexFilePath, payload, "utf8");
       })
       .catch(() => {});
+    return persistWriteChain;
   }
 
   async function pruneExpiredIfNeeded() {
@@ -334,7 +335,7 @@ export function createAttachmentStore({
     };
   }
 
-  function registerSavedRecord(meta, { sessionId = "", size = 0 }) {
+  async function registerSavedRecord(meta, { sessionId = "", size = 0 }) {
     const kind = classifyAttachmentKind(meta.cleanMime, meta.safeName);
     const record = {
       id: meta.id,
@@ -351,7 +352,7 @@ export function createAttachmentStore({
     };
     registry.set(meta.id, record);
     if (meta.workspaceDir) {
-      persistIndexRecord(record);
+      await persistIndexRecord(record);
     }
     return record;
   }

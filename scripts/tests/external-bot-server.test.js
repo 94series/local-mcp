@@ -79,6 +79,7 @@ test("isolated production server authenticates an external bot over MCP", { time
     assert.equal(response.ok, true, `HTTP ${response.status} from isolated server (${url}): ${body?.code || body?.error || "error"}${safeDiag ? " [" + safeDiag + "]" : ""}`);
     return body;
   };
+  let primaryError = null;
   try {
     let ready = false;
     for (let i = 0; i < 100; i += 1) {
@@ -166,6 +167,9 @@ test("isolated production server authenticates an external bot over MCP", { time
     assert.equal(output.includes(registration.enrollToken), false);
     assert.equal(output.includes(signal), false);
     assert.equal(output.includes("isolated-server-secret"), false);
+  } catch (error) {
+    primaryError = error;
+    throw error;
   } finally {
     await sdkClient?.close().catch(() => {});
     if (child.exitCode === null && child.signalCode === null) {
@@ -177,6 +181,11 @@ test("isolated production server authenticates an external bot over MCP", { time
     assert.equal(path.dirname(realpathSync(temporary)), realpathSync(os.tmpdir()));
     assert.match(path.basename(temporary), /^localmcp-external-server-/);
     assert.equal(lstatSync(temporary).isSymbolicLink(), false);
-    rmSync(temporary, { recursive: true, force: true });
+    try {
+      rmSync(temporary, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    } catch (cleanupError) {
+      if (!primaryError) throw cleanupError;
+      console.error(`external-bot-server cleanup warning: ${cleanupError?.message || cleanupError}`);
+    }
   }
 });
