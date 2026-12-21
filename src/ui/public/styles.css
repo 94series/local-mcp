@@ -9370,6 +9370,8 @@ html.dark .toast-item.is-error {
 .permission-banner {
   max-width: calc(var(--chat-col-max) + 16px);
   width: 100%;
+  max-height: min(55vh, calc(var(--app-vh, 100dvh) - 120px));
+  min-height: 0;
   margin: 0 auto 10px;
   padding: 12px 14px;
   border: 1px solid var(--gold);
@@ -9378,6 +9380,7 @@ html.dark .toast-item.is-error {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  overflow: hidden;
 }
 
 @media (max-width: 639px) {
@@ -9391,6 +9394,7 @@ html.dark .toast-item.is-error {
   align-items: center;
   gap: 8px;
   font-size: 13px;
+  flex-shrink: 0;
 }
 
 .permission-tag {
@@ -9415,6 +9419,9 @@ html.dark .toast-item.is-error {
   color: var(--fg);
   overflow-wrap: anywhere;
   word-break: break-word;
+  flex-shrink: 0;
+  max-height: 4.5em;
+  overflow-y: auto;
 }
 
 .permission-meta {
@@ -9429,6 +9436,13 @@ html.dark .toast-item.is-error {
   color: var(--fg);
   white-space: pre-wrap;
   word-break: break-all;
+  max-height: min(30vh, 220px);
+  min-height: 0;
+  flex: 0 1 auto;
+  overflow-y: auto;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
 }
 
 .permission-deny-input {
@@ -9440,6 +9454,7 @@ html.dark .toast-item.is-error {
   color: var(--fg);
   font-size: 13px;
   line-height: 1.4;
+  flex-shrink: 0;
 }
 
 .permission-deny-input:focus {
@@ -9451,6 +9466,7 @@ html.dark .toast-item.is-error {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+  flex-shrink: 0;
 }
 
 .ag-perm-popover {

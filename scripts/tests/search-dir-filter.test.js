@@ -10,9 +10,15 @@ import { createAuditLogger } from "../../src/core/audit.js";
 import { createAuthService } from "../../src/core/auth.js";
 import { createRuntimeConfig } from "../../src/core/config.js";
 import {
+  DEFAULT_EMBEDDED_EVERYTHING_EXCLUDE_FOLDERS,
   analyzeEverythingPushdown,
+  buildEmbeddedEverythingIniLines,
   buildEverythingSearchQuery,
+  computeEmbeddedFolderScopes,
   fastSearchCandidateFiles,
+  isLocalMcpIndexCommandLine,
+  parseLocalMcpIndexPids,
+  retireRedundantEmbeddedEverything,
   searchViaLocate,
 } from "../../src/core/fast-search.js";
 import {
@@ -442,4 +448,139 @@ test("Everything pushdown, query size bounds, and fast-search stream filtering s
   const bytes = Buffer.byteLength(JSON.stringify(reg.descriptorsFor({ kind: "secret-key" })), "utf8");
   assert.ok(bytes < 16000, `Expected tools/list < 16000 bytes, got ${bytes}`);
   assert.equal(typeof fastSearchCandidateFiles, "function");
+});
+
+test("embedded Everything INI prevents double indexing, sets low-memory exclusions, and retires zombie LocalMCPIndex safely", async (t) => {
+  const folderIni = buildEmbeddedEverythingIniLines({
+    port: 22083,
+    serviceRunning: false,
+    folders: ["C:\\Users\\Alice", "D:\\"],
+  });
+  const folderMap = new Map(
+    folderIni.filter((l) => l.includes("=")).map((l) => {
+      const idx = l.indexOf("=");
+      return [l.slice(0, idx), l.slice(idx + 1)];
+    })
+  );
+  assert.equal(folderMap.get("auto_include_fixed_volumes"), "0");
+  assert.equal(folderMap.get("exclude_list_enabled"), "1");
+  assert.equal(folderMap.get("exclude_system_files_and_folders"), "1");
+  assert.equal(folderMap.get("fast_size_sort"), "0");
+  assert.equal(folderMap.get("fast_date_modified_sort"), "0");
+  assert.equal(folderMap.get("fast_path_sort"), "0");
+  assert.equal(folderMap.get("fast_extension_sort"), "0");
+  assert.equal(folderMap.get("index_date_created"), "0");
+  assert.equal(folderMap.get("index_attributes"), "0");
+  assert.equal(folderMap.get("folders"), '"C:\\\\Users\\\\Alice"');
+
+  const excludeVal = folderMap.get("exclude_folders") || "";
+  for (const dir of [
+    "WinSxS",
+    "SoftwareDistribution",
+    "Installer",
+    "Temp",
+    "node_modules",
+    ".pnpm-store",
+    "__pycache__",
+    ".venv",
+    "Cache",
+    "Code Cache",
+    "GPUCache",
+    "$Recycle.Bin",
+    "System Volume Information",
+  ]) {
+    assert.ok(excludeVal.includes(`"${dir}"`), `exclude_folders missing ${dir}: ${excludeVal}`);
+  }
+  assert.ok(DEFAULT_EMBEDDED_EVERYTHING_EXCLUDE_FOLDERS.includes("WinSxS"));
+
+  const svcIni = buildEmbeddedEverythingIniLines({
+    port: 22083,
+    serviceRunning: true,
+    folders: ["C:\\Users\\Alice"],
+  });
+  assert.ok(svcIni.includes("auto_include_fixed_volumes=1"));
+  assert.ok(!svcIni.some((l) => l.startsWith("folders=")));
+  assert.ok(svcIni.includes("exclude_list_enabled=1"));
+
+  // Command-line matching must isolate strictly to Everything.exe -instance LocalMCPIndex
+  assert.equal(isLocalMcpIndexCommandLine('"C:\\bin\\Everything.exe" -instance LocalMCPIndex -startup', "Everything.exe"), true);
+  assert.equal(isLocalMcpIndexCommandLine('"C:\\bin\\Everything.exe" -instance=localmcpindex -startup', "Everything.exe"), true);
+  assert.equal(isLocalMcpIndexCommandLine('"C:\\Program Files\\Everything\\Everything.exe" -svc', "Everything.exe"), false);
+  assert.equal(isLocalMcpIndexCommandLine('"C:\\bin\\Everything.exe" -instance LocalMCPIndexOther -startup', "Everything.exe"), false);
+  assert.equal(isLocalMcpIndexCommandLine('"C:\\bin\\node.exe" -instance LocalMCPIndex', "node.exe"), false);
+
+  const pids = parseLocalMcpIndexPids(JSON.stringify([
+    { ProcessId: 101, Name: "Everything.exe", CommandLine: '"C:\\Program Files\\Everything\\Everything.exe" -svc' },
+    { ProcessId: 202, Name: "Everything.exe", CommandLine: '"C:\\Local\\Everything.exe" -instance LocalMCPIndex -startup' },
+    { ProcessId: 303, Name: "Everything.exe", CommandLine: '"C:\\Local\\Everything.exe" -instance LocalMCPIndexExtra' },
+    { ProcessId: 404, Name: "Everything.exe", CommandLine: '"C:\\Local\\Everything.exe" -instance "LocalMCPIndex"' },
+  ]));
+  assert.deepEqual(pids, [202, 404]);
+
+  // Folder scoping skips raw drive roots and deduplicates nested/case-variant roots
+  const tmpRoot = await realpath(await mkdtemp(path.join(os.tmpdir(), "lmcp-ev-scope-")));
+  t.after(() => rm(tmpRoot, { recursive: true, force: true }));
+  const nested = path.join(tmpRoot, "sub", "project");
+  await mkdir(nested, { recursive: true });
+  const scopes = computeEmbeddedFolderScopes([
+    process.platform === "win32" ? `${process.env.SystemDrive || "C:"}\\` : tmpRoot,
+    tmpRoot,
+    nested,
+  ]);
+  assert.ok(!scopes.some((s) => /^[a-zA-Z]:\\$/i.test(s)), `Raw drive root must be skipped: ${scopes}`);
+  assert.ok(!scopes.includes(nested) || scopes.every((s) => s !== nested), `Nested root must be deduped: ${scopes}`);
+
+  if (process.platform === "win32") {
+    const serverDir = path.join(tmpRoot, "ev-runtime");
+    await mkdir(serverDir, { recursive: true });
+    await writeFile(path.join(serverDir, "Everything.exe"), "stub");
+
+    // Case 1: no HTTP, no DB, zombie PID still running -> IPC -exit fails -> fallback -quit -> still alive -> taskkill ONLY verified PID
+    const calls1 = [];
+    let poll1 = 0;
+    const res1 = await retireRedundantEmbeddedEverything(serverDir, {
+      probeFn: async () => ({ alive: false, total: 0 }),
+      findPidsFn: async () => {
+        poll1 += 1;
+        return [8888];
+      },
+      execFn: async (exe, args) => {
+        calls1.push([path.basename(exe), args]);
+        if (args.includes("-exit")) throw new Error("exit timeout");
+        return { stdout: "", stderr: "" };
+      },
+      gracePolls: 2,
+      graceIntervalMs: 1,
+    });
+    assert.equal(res1.quitAttempted, true);
+    assert.deepEqual(res1.terminatedPids, [8888]);
+    assert.ok(poll1 >= 2);
+    assert.deepEqual(calls1, [
+      ["Everything.exe", ["-instance", "LocalMCPIndex", "-exit"]],
+      ["Everything.exe", ["-instance", "LocalMCPIndex", "-quit"]],
+      ["taskkill.exe", ["/PID", "8888", "/F"]],
+    ]);
+
+    // Case 2: IPC -exit cleanly terminates process -> no taskkill invoked
+    const calls2 = [];
+    let poll2 = 0;
+    const res2 = await retireRedundantEmbeddedEverything(serverDir, {
+      probeFn: async () => ({ alive: false, total: 0 }),
+      findPidsFn: async () => {
+        poll2 += 1;
+        return poll2 === 1 ? [9999] : [];
+      },
+      execFn: async (exe, args) => {
+        calls2.push([path.basename(exe), args]);
+        return { stdout: "", stderr: "" };
+      },
+      gracePolls: 2,
+      graceIntervalMs: 1,
+    });
+    assert.equal(res2.quitAttempted, true);
+    assert.deepEqual(res2.terminatedPids, []);
+    assert.deepEqual(calls2, [
+      ["Everything.exe", ["-instance", "LocalMCPIndex", "-exit"]],
+    ]);
+  }
 });
