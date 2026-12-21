@@ -9317,7 +9317,7 @@ export default function App() {
                           key: "blog",
                           label: dCopy.about.blogBtn,
                           value: "www.quietphoenix.top",
-                          actionLabel: dCopy.communityPrompt.openLinkBtn,
+                          actionLabel: dCopy.community.openLinkBtn,
                           actionExternal: true,
                           onAction: () =>
                             api.invoke("openExternalUrl", {
@@ -9330,7 +9330,7 @@ export default function App() {
                           key: "x",
                           label: "X",
                           value: AUTHOR_X_HANDLE,
-                          actionLabel: dCopy.communityPrompt.openLinkBtn,
+                          actionLabel: dCopy.community.openLinkBtn,
                           actionExternal: true,
                           onAction: () => api.invoke("openExternalUrl", { url: AUTHOR_X_URL }),
                           copyText: AUTHOR_X_URL,
