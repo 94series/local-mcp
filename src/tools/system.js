@@ -608,7 +608,7 @@ export async function runPowerShell(
 
   const bomScript = `\uFEFF${String(script ?? "")}\r\n`;
   const bootLines = [
-    "[Console]::InputEncoding = [Console]::OutputEncoding = $OutputEncoding = [System.Text.UTF8Encoding]::new($false)",
+    "$OutputEncoding = [System.Text.UTF8Encoding]::new($false); try { [Console]::InputEncoding = $OutputEncoding; [Console]::OutputEncoding = $OutputEncoding } catch {}",
     "$PSDefaultParameterValues['*:Encoding'] = 'utf8'",
     "if (Test-Path Variable:PSNativeCommandArgumentPassing) { $PSNativeCommandArgumentPassing = 'Windows' }",
   ];
@@ -624,8 +624,8 @@ export async function runPowerShell(
   bootLines.push("if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }");
   const bomBootstrap = `\uFEFF${bootLines.join("\r\n")}\r\n`;
 
-  await writeFile(tempScriptPath, bomScript, "utf8");
-  await writeFile(tempBootstrapPath, bomBootstrap, "utf8");
+  await writeFile(tempScriptPath, bomScript, { encoding: "utf8", mode: 0o600, flag: "wx" });
+  await writeFile(tempBootstrapPath, bomBootstrap, { encoding: "utf8", mode: 0o600, flag: "wx" });
 
   const baseArgs = [
     ...(sta ? ["-STA"] : []),
@@ -679,7 +679,7 @@ export async function runCmdShell(script, { config, cwd, timeoutMs, env = {}, ke
 
   const tempScriptPath = path.join(os.tmpdir(), `local-mcp-cmd-${randomUUID()}.cmd`);
   const body = String(script ?? "").replace(/\r?\n/g, "\r\n");
-  await writeFile(tempScriptPath, `@echo off\r\nchcp 65001 >nul\r\n${body}\r\n`, "utf8");
+  await writeFile(tempScriptPath, `@echo off\r\nchcp 65001 >nul\r\n${body}\r\n`, { encoding: "utf8", mode: 0o600, flag: "wx" });
 
   try {
     const res = await spawnCollected(cmdInfo.bin, ["/d", "/c", tempScriptPath], {
@@ -724,7 +724,7 @@ export async function runGitBashShell(script, { config, cwd, timeoutMs, env = {}
   const tempScriptPath = path.join(os.tmpdir(), `local-mcp-sh-${randomUUID()}.sh`);
   const strictHeader = strict !== false ? "set -euo pipefail\n" : "";
   const body = String(script ?? "").replace(/\r\n/g, "\n");
-  await writeFile(tempScriptPath, `cd "$LOCAL_MCP_WORKDIR" || exit 1\n${strictHeader}${body}\n`, "utf8");
+  await writeFile(tempScriptPath, `cd "$LOCAL_MCP_WORKDIR" || exit 1\n${strictHeader}${body}\n`, { encoding: "utf8", mode: 0o600, flag: "wx" });
 
   try {
     const res = await spawnCollected(gbInfo.bin, [tempScriptPath], {
@@ -766,7 +766,7 @@ export async function runPosixShell(
   const strictHeader = strict !== false ? (shell === "bash" || shell === "zsh" ? "set -euo pipefail\n" : "set -eu\n") : "";
   const tempScriptPath = path.join(os.tmpdir(), `local-mcp-sh-${randomUUID()}.sh`);
   const body = String(script ?? "").replace(/\r\n/g, "\n");
-  await writeFile(tempScriptPath, `cd "$LOCAL_MCP_WORKDIR" || exit 1\n${strictHeader}${body}\n`, "utf8");
+  await writeFile(tempScriptPath, `cd "$LOCAL_MCP_WORKDIR" || exit 1\n${strictHeader}${body}\n`, { encoding: "utf8", mode: 0o600, flag: "wx" });
 
   try {
     const res = await spawnCollected(bin, ["-l", tempScriptPath], {
@@ -801,7 +801,7 @@ export async function runAppleScript(script, { config, cwd, timeoutMs, env = {},
 
   // Write AppleScript to a temporary UTF-8 file to avoid -e line splitting and argv exposure.
   const tempScriptPath = path.join(os.tmpdir(), `local-mcp-as-${randomUUID()}.applescript`);
-  await writeFile(tempScriptPath, `${String(script ?? "")}\n`, "utf8");
+  await writeFile(tempScriptPath, `${String(script ?? "")}\n`, { encoding: "utf8", mode: 0o600, flag: "wx" });
 
   try {
     const res = await spawnCollected("osascript", [tempScriptPath], {
