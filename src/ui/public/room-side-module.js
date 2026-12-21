@@ -1,4 +1,9 @@
 import { escHtml as esc } from "/assets/markdown.js";
+import {
+  renderBotAvatarMarkup,
+  renderTemplatePresetCardsMarkup,
+  resolveAvatarStateFromRuntime,
+} from "./bot-avatar.js";
 
 function renderRoomEngineIcon(engine, size, renderEngineIcon) {
   const fn = typeof renderEngineIcon === "function" ? renderEngineIcon : globalThis?.__lmcpRenderEngineIcon;
@@ -410,6 +415,7 @@ function sortMembersForGrid(members, room) {
 
 export function renderRoomRightPaneMarkup({
   detail,
+  bots = [],
   modelsByEngine = {},
   projectsByDevice = null,
   localProjects = [],
@@ -435,6 +441,7 @@ export function renderRoomRightPaneMarkup({
   const ownerProfile = detail?.ownerProfile || null;
   const rawMembers = Array.isArray(detail?.members) ? detail.members : [];
   const members = sortMembersForGrid(rawMembers, room);
+  const botsById = new Map((Array.isArray(bots) ? bots : []).map((b) => [b.botId, b]));
   const aiMembers = members.filter((m) => m.kind !== "human");
   const humanMembers = members.filter((m) => m.kind === "human");
   const triggers = Array.isArray(detail?.triggers) ? detail.triggers : [];
@@ -491,6 +498,17 @@ export function renderRoomRightPaneMarkup({
         : `@${m.alias}`;
       const shortName = isHuman ? displayLabel : m.alias;
       const mono = resolveMemberTileMonogram(m, shortName);
+      const linkedBot = !isHuman && m.botId ? botsById.get(m.botId) || null : null;
+      const botAvatarHtml =
+        !isHuman && (linkedBot || m.botId)
+          ? renderBotAvatarMarkup({
+              avatar: linkedBot?.avatar || m.botAvatar || "",
+              seedName: shortName || m.botId,
+              state: resolveAvatarStateFromRuntime({ bot: linkedBot, runtime: linkedBot?.runtime, member: m }),
+              size: 32,
+              copy,
+            })
+          : `<span class="room-tile-mono">${esc(mono)}</span>`;
       const stClass = `status-${esc(m.status || "ready")}`;
       const roleTag = isOwner
         ? copy.roleOwner || "Owner"
@@ -516,8 +534,8 @@ export function renderRoomRightPaneMarkup({
           aria-pressed="${isSelected ? "true" : "false"}"
           title="${esc(devTip)}"
         >
-          <span class="room-tile-avatar${isHuman ? " is-human" : ""}${isOwner ? " is-owner" : ""}${isMaster ? " is-master" : ""}">
-            <span class="room-tile-mono">${esc(mono)}</span>
+          <span class="room-tile-avatar${isHuman ? " is-human" : ""}${isOwner ? " is-owner" : ""}${isMaster ? " is-master" : ""}${!isHuman && (linkedBot || m.botId) ? " is-oba" : ""}">
+            ${botAvatarHtml}
             ${!isHuman ? `<span class="status-dot room-tile-dot ${stClass}"></span>` : ""}
           </span>
           <span class="room-tile-name">${esc(shortName)}</span>
@@ -1139,7 +1157,7 @@ export function renderRoomModalsMarkup({ state, copy = {}, wbCopy = {}, icons = 
             <div class="room-tpl-list">
               ${
                 templates.length === 0
-                  ? `<div class="combo-empty">${esc(copy.emptyTemplates || "No templates yet")}</div>`
+                  ? renderTemplatePresetCardsMarkup({ copy, escape: esc, icons })
                   : templates
                       .map(
                         (tpl) => `

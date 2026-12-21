@@ -148,6 +148,11 @@ if (!existsSync(uiMdParserPath)) {
   console.error(`Missing UI markdown parser bundle: ${uiMdParserPath} (run: npm run ui:markdown)`);
   process.exit(1);
 }
+const uiBotAvatarRuntimePath = path.join("src", "ui", "public", "bot-avatar-runtime.js");
+if (!existsSync(uiBotAvatarRuntimePath)) {
+  console.error(`Missing UI bot avatar runtime bundle: ${uiBotAvatarRuntimePath} (run: npm run ui:bot-avatar)`);
+  process.exit(1);
+}
 const uiPreviewRoutingPath = path.join("src", "ui", "public", "preview-routing.js");
 if (!existsSync(uiPreviewRoutingPath)) {
   console.error(`Missing UI preview routing module: ${uiPreviewRoutingPath}`);

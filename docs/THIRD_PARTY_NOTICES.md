@@ -51,6 +51,7 @@
 | **`tw-animate-css`** | `1.4.0` | `MIT` | CSS 动画辅助类 |
 | **`vite` / `@vitejs/plugin-react`** | `8.4.1` / `6.3.1` | `MIT` | 桌面前端静态资源打包器 |
 | **`mdast-util-from-markdown` / `mdast-util-gfm` / `micromark-*`** | `2.1.0` / `3.1.0` / `2.x-3.x` | `MIT` | 远程工作台标准 CommonMark + GFM + CJK 友好 Markdown 静态解析打包 |
+| **`open-bot-avatar`** | `0.5.2` | `MIT` | Bot 可交互 3D/SVG 头像几何校验与动画渲染运行时（含 `flat` / `fluffy` / `glass` 材质与 16 款 gallery 造型） |
 | **`electron-builder` / `rcedit`** | `26.18.0` / `5.0.2` | `MIT` | Windows NSIS / 便携版与 macOS DMG 打包签名工具 |
 
 ---

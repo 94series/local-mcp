@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { createBotMemoryDistiller } from "./distill.js";
+import { mapBotRuntimeToAvatarState, validateAvatarUpload } from "./avatar.js";
 
 function deliveryResult(delivery) {
   const status = delivery.status === "running" && !delivery.task_id ? "uncertain" : delivery.status;
@@ -68,6 +71,40 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
         return true;
       }
       const store = await getStore();
+      const avatarMatch = pathname.match(/^\/api\/ui\/bots\/avatars\/([a-f0-9]{16,64}\.(?:png|webp|jpg|jpeg))$/i);
+      if (avatarMatch && req.method === "GET") {
+        const filename = avatarMatch[1].toLowerCase();
+        const filePath = path.join(store.avatarDir, filename);
+        let bytes;
+        try {
+          bytes = readFileSync(filePath);
+        } catch {
+          sendJson(res, 404, { ok: false, error: "Avatar not found." });
+          return true;
+        }
+        const ext = path.extname(filename).toLowerCase();
+        const contentType = ext === ".png" ? "image/png" : ext === ".webp" ? "image/webp" : "image/jpeg";
+        res.writeHead(200, {
+          ...(res._lmcpUiHeaders || {}),
+          "Content-Type": contentType,
+          "Content-Length": String(bytes.length),
+          "Cache-Control": "public, max-age=31536000, immutable",
+          "Content-Security-Policy": "default-src 'none'",
+          "X-Content-Type-Options": "nosniff",
+        });
+        res.end(bytes);
+        return true;
+      }
+      if (pathname === "/api/ui/bots/avatar-upload" && req.method === "POST") {
+        const body = await readJsonBody(req, 2 * 1024 * 1024);
+        const { buffer, ext, mimeType } = validateAvatarUpload(body || {});
+        const digest = createHash("sha256").update(buffer).digest("hex").slice(0, 32);
+        const filename = `${digest}.${ext}`;
+        mkdirSync(store.avatarDir, { recursive: true });
+        writeFileSync(path.join(store.avatarDir, filename), buffer, { mode: 0o600 });
+        sendJson(res, 201, { ok: true, url: `/api/ui/bots/avatars/${filename}`, mimeType });
+        return true;
+      }
       if (pathname === "/api/ui/bots/privacy" && req.method === "GET") {
         const pending = store.listPendingPrivateTasks().map((item) => ({ pendingId: item.id, botId: item.bot_id, taskId: item.task_id || "", createdAt: item.created_at }));
         sendJson(res, 200, { ok: true, publicSharingBlocked: pending.length > 0, pending, recoveryPath: "/api/ui/bots/privacy/recover" });
@@ -80,7 +117,33 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
         return true;
       }
       if (pathname === "/api/ui/bots" && req.method === "GET") {
-        sendJson(res, 200, { ok: true, bots: store.list() });
+        const rawBots = store.list();
+        let extMap = null;
+        let extInboxMap = null;
+        if (typeof getExternalBotAdapter === "function" && rawBots.some((b) => b.runtimeKind === "external")) {
+          try {
+            const adapter = await getExternalBotAdapter();
+            const extList = await adapter?.listBots?.();
+            if (Array.isArray(extList)) extMap = new Map(extList.map((item) => [item.botId, item]));
+            const inboxMap = adapter?.latestInboxStates?.();
+            if (inboxMap instanceof Map) extInboxMap = inboxMap;
+          } catch {}
+        }
+        const bots = rawBots.map((bot) => {
+          const runtime = store.runtime(bot.botId);
+          const delivery = store.latestDelivery(bot.botId);
+          const task = delivery?.task_id ? getTask(delivery.task_id) : null;
+          const sessionKey = runtime?.engine && runtime?.sessionId ? `${runtime.engine}:${runtime.sessionId}` : "";
+          const session = sessionKey ? sessionCtl?.resolveSessionTarget?.(sessionKey)?.session || null : null;
+          const extIdentity = extMap?.get(bot.botId) || null;
+          const extInbox = extInboxMap?.get(bot.botId) || null;
+          const external = extIdentity
+            ? { ...extIdentity, inboxState: extInbox?.state || "", inboxUpdatedAt: extInbox?.updatedAt || 0 }
+            : null;
+          const avatarState = mapBotRuntimeToAvatarState({ bot, runtime, delivery, session, task, external });
+          return { ...bot, runtime, avatarState };
+        });
+        sendJson(res, 200, { ok: true, bots });
         return true;
       }
       if (pathname === "/api/ui/bots" && req.method === "POST") {
@@ -120,7 +183,13 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
         if (!bot) { sendJson(res, 404, { ok: false, error: "Bot not found." }); return true; }
         if (bot.runtimeKind === "external" && (req.method === "PATCH" || ["bind", "session", "messages", "handoff"].includes(match[2]))) throw new Error("This operation is not available for external bots.");
         if (!match[2] && req.method === "GET") {
-          sendJson(res, 200, { ok: true, bot, runtime: store.runtime(id), soul: store.readDocument(id, "SOUL.md"), memory: store.readDocument(id, "MEMORY.md"), agents: store.readDocument(id, "AGENTS.md") });
+          const runtime = store.runtime(id);
+          const delivery = store.latestDelivery(id);
+          const task = delivery?.task_id ? getTask(delivery.task_id) : null;
+          const sessionKey = runtime?.engine && runtime?.sessionId ? `${runtime.engine}:${runtime.sessionId}` : "";
+          const session = sessionKey ? sessionCtl?.resolveSessionTarget?.(sessionKey)?.session || null : null;
+          const avatarState = mapBotRuntimeToAvatarState({ bot, runtime, delivery, session, task });
+          sendJson(res, 200, { ok: true, bot, runtime, avatarState, soul: store.readDocument(id, "SOUL.md"), memory: store.readDocument(id, "MEMORY.md"), agents: store.readDocument(id, "AGENTS.md") });
           return true;
         }
         if (!match[2] && req.method === "PATCH") {

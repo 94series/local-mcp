@@ -1828,11 +1828,11 @@ test("Group Picker ignores late peer snapshots and rechecks remote engines befor
 test("Group Picker uses each peer's engines and preserves cross-device selections", async () => {
   const modPath = path.join(process.cwd(), "src", "ui", "public", "room-side-module.js");
   const mdPath = path.join(process.cwd(), "src", "ui", "public", "markdown.js");
+  const botAvatarPath = path.join(process.cwd(), "src", "ui", "public", "bot-avatar.js");
   const rawSrc = readFileSync(modPath, "utf8");
-  const patchedSrc = rawSrc.replace(
-    /from\s+["']\/assets\/markdown\.js["']/,
-    `from ${JSON.stringify(pathToFileURL(mdPath).href)}`
-  );
+  const patchedSrc = rawSrc
+    .replace(/from\s+["']\/assets\/markdown\.js["']/, `from ${JSON.stringify(pathToFileURL(mdPath).href)}`)
+    .replace(/from\s+["']\.\/bot-avatar\.js["']/, `from ${JSON.stringify(pathToFileURL(botAvatarPath).href)}`);
   const mod = await import(`data:text/javascript;base64,${Buffer.from(patchedSrc, "utf8").toString("base64")}`);
 
   const baseState = {

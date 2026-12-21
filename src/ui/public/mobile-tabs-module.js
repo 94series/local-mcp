@@ -5,6 +5,12 @@ import {
   resolveCommunityLink,
 } from "/assets/about-feedback.js";
 import { externalBotAvatarUrl } from "./external-bot-create.js";
+import {
+  renderBotAvatarMarkup,
+  renderTemplatePresetCardsMarkup,
+  resolveAvatarStateFromRuntime,
+  resolveBotStateLabel,
+} from "./bot-avatar.js";
 
 function renderEngineAvatarIcon(engine, size, renderEngineIcon) {
   const fn = typeof renderEngineIcon === "function" ? renderEngineIcon : globalThis?.__lmcpRenderEngineIcon;
@@ -802,19 +808,28 @@ export function renderDesktopContactDetailMarkup({
   } else if (entry.kind === "bot") {
     const bot = entry.data;
     const isExternal = bot.runtimeKind === "external";
-    const imgUrl = isExternal ? externalBotAvatarUrl(bot.avatar) : "";
-    avatarHtml = `<div class="contact-detail-avatar">${imgUrl ? `<img src="${esc(imgUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer" />` : esc(String(bot.name || "B").slice(0, 2).toUpperCase())}</div>`;
+    const botState = resolveAvatarStateFromRuntime({ bot, runtime: bot.runtime });
+    const stateText = resolveBotStateLabel(botState, c);
+    avatarHtml = `<div class="contact-detail-avatar is-oba">${renderBotAvatarMarkup({
+      avatar: bot.avatar,
+      seedName: bot.name || bot.botId,
+      state: botState,
+      size: 54,
+      followPointer: true,
+      showStateDot: true,
+      copy: c,
+    })}</div>`;
     titleText = bot.name || bot.botId;
     subtitleText = isExternal ? c.externalBotExternal || "External Bot" : c.externalBotLocal || "Local Engine";
-    statusDotClass = isExternal ? (bot.online ? "status-ready" : "status-waiting") : bot.enabled === false ? "status-waiting" : "status-ready";
+    statusDotClass = botState === "blocked" ? "status-error" : botState === "working" || botState === "thinking" ? "status-running" : botState === "waiting" ? "status-waiting" : isExternal ? (bot.online ? "status-ready" : "status-waiting") : bot.enabled === false ? "status-waiting" : "status-ready";
     infoRows = [
       {
         label: c.externalContactPreviewStatus || "Status",
         value: isExternal
-          ? c.externalBotExternal || "External Bot"
+          ? `${c.externalBotExternal || "External Bot"} · ${stateText}`
           : bot.enabled === false
             ? c.botUnavailable || "Bot is not ready"
-            : c.contactsReadyTag || "Ready",
+            : `${c.contactsReadyTag || "Ready"} · ${stateText}`,
       },
       { label: c.externalBotRuntime || "Runtime", value: isExternal ? c.externalBotExternal || "External Bot" : bot.defaultEngine ? engineLabel(bot.defaultEngine) : "Bot" },
       { label: c.externalBotDescription || "Description", value: String(bot.description || "").trim() },
@@ -1135,7 +1150,22 @@ export function renderMobileContactsTabMarkup({
           ${
             activeEngineCount === 0
               ? `<div class="mobile-tab-empty">${esc(c.noInstalledEnginesHint || "No installed AI engines available")}</div>`
-              : `${botList.map((bot) => { const botKey = `bot:${String(bot.botId || "").trim()}`; return bot.runtimeKind === "external" ? `<div class="mobile-contact-row is-split${isKeySelected(botKey)}" data-contact-key="${esc(botKey)}"><span class="mobile-contact-avatar">${externalBotAvatarUrl(bot.avatar) ? `<img src="${esc(externalBotAvatarUrl(bot.avatar))}" alt="" loading="lazy" referrerpolicy="no-referrer" />` : esc(String(bot.name || "B").slice(0, 2).toUpperCase())}</span><span class="mobile-contact-body"><span class="mobile-contact-title">${esc(bot.name || bot.botId)}</span><span class="mobile-contact-meta">${esc(c.externalBotExternal || "External Bot")}${bot.description ? ` · ${esc(bot.description)}` : ""}</span></span></div>` : `<div class="mobile-contact-row is-split${isKeySelected(botKey)}" data-contact-key="${esc(botKey)}"><button type="button" class="mobile-contact-main-btn" data-action="chat-bot" data-bot-id="${esc(bot.botId)}" ${bot.enabled === false ? "disabled" : ""}><span class="mobile-contact-avatar">${esc(String(bot.name || "B").slice(0, 2).toUpperCase())}</span><span class="mobile-contact-body"><span class="mobile-contact-title">${esc(bot.name || bot.botId)}</span><span class="mobile-contact-meta">${esc(bot.enabled === false ? c.botUnavailable || "Bot is not ready" : bot.defaultEngine ? engineLabel(bot.defaultEngine) : "Bot")}</span></span></button><span class="mobile-contact-actions"><button type="button" class="btn btn-compact" data-action="edit-bot" data-bot-id="${esc(bot.botId)}">${esc(c.botEdit || "Edit Bot")}</button><button type="button" class="btn btn-compact btn-gold" data-action="chat-bot" data-bot-id="${esc(bot.botId)}" ${bot.enabled === false ? "disabled" : ""}>${esc(c.botChat || "Chat")}</button></span></div>`; }).join("")}${readyEngines.map((eng) => renderReadyEngineRow(eng)).join("")}${stoppedEngines.map((eng) => renderStoppedEngineRow(eng)).join("")}`
+              : `${botList.map((bot) => {
+                  const botKey = `bot:${String(bot.botId || "").trim()}`;
+                  const botState = resolveAvatarStateFromRuntime({ bot, runtime: bot.runtime });
+                  const stateLabel = resolveBotStateLabel(botState, c);
+                  const avatarHtml = `<span class="mobile-contact-avatar is-oba">${renderBotAvatarMarkup({
+                    avatar: bot.avatar,
+                    seedName: bot.name || bot.botId,
+                    state: botState,
+                    size: 34,
+                    showStateDot: true,
+                    copy: c,
+                  })}</span>`;
+                  return bot.runtimeKind === "external"
+                    ? `<div class="mobile-contact-row is-split${isKeySelected(botKey)}" data-contact-key="${esc(botKey)}">${avatarHtml}<span class="mobile-contact-body"><span class="mobile-contact-title">${esc(bot.name || bot.botId)}</span><span class="mobile-contact-meta">${esc(c.externalBotExternal || "External Bot")} · ${esc(stateLabel)}${bot.description ? ` · ${esc(bot.description)}` : ""}</span></span></div>`
+                    : `<div class="mobile-contact-row is-split${isKeySelected(botKey)}" data-contact-key="${esc(botKey)}"><button type="button" class="mobile-contact-main-btn" data-action="chat-bot" data-bot-id="${esc(bot.botId)}" ${bot.enabled === false ? "disabled" : ""}>${avatarHtml}<span class="mobile-contact-body"><span class="mobile-contact-title">${esc(bot.name || bot.botId)}</span><span class="mobile-contact-meta">${esc(bot.enabled === false ? c.botUnavailable || "Bot is not ready" : bot.defaultEngine ? engineLabel(bot.defaultEngine) : "Bot")} · ${esc(stateLabel)}</span></span></button><span class="mobile-contact-actions"><button type="button" class="btn btn-compact" data-action="edit-bot" data-bot-id="${esc(bot.botId)}">${esc(c.botEdit || "Edit Bot")}</button><button type="button" class="btn btn-compact btn-gold" data-action="chat-bot" data-bot-id="${esc(bot.botId)}" ${bot.enabled === false ? "disabled" : ""}>${esc(c.botChat || "Chat")}</button></span></div>`;
+                }).join("")}${readyEngines.map((eng) => renderReadyEngineRow(eng)).join("")}${stoppedEngines.map((eng) => renderStoppedEngineRow(eng)).join("")}`
           }
         </div>
       </section>
@@ -1149,14 +1179,17 @@ export function renderMobileContactsTabMarkup({
         <div class="mobile-tab-cards">
           ${
             templates.length === 0
-              ? `<div class="mobile-tab-empty">${esc(c.emptyTemplates || "No templates yet")}</div>`
+              ? renderTemplatePresetCardsMarkup({ copy: c, escape: esc, icons })
               : templates
                   .map(
                     (tpl) => {
                       const tplKey = `tpl:${String(tpl.id || tpl.name || "").trim()}`;
+                      const tplAvatarHtml = tpl.meta?.avatar
+                        ? renderBotAvatarMarkup({ avatar: tpl.meta.avatar, seedName: tpl.name, state: "idle", size: 34, still: true })
+                        : esc(String(tpl.name || "T").slice(0, 2).toUpperCase());
                       return `
                       <div class="mobile-contact-row is-static${isKeySelected(tplKey)}" data-contact-key="${esc(tplKey)}">
-                        <span class="mobile-contact-avatar">${esc(String(tpl.name || "T").slice(0, 2).toUpperCase())}</span>
+                        <span class="mobile-contact-avatar${tpl.meta?.avatar ? " is-oba" : ""}">${tplAvatarHtml}</span>
                         <span class="mobile-contact-body">
                           <span class="mobile-contact-title">${esc(tpl.name)}</span>
                           <span class="mobile-contact-meta">${esc(tpl.engine || "auto")} · ${esc(tpl.restrictedSandbox ? c.meRestrictedSandboxTag || "Read-only" : c.meFullCapabilityTag || "Full Access")}</span>

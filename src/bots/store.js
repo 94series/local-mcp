@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { normalizeBotAvatar } from "./avatar.js";
 
 export const BOT_MEMORY_LIMIT = 8000;
 
@@ -139,7 +140,8 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
     assertPermissions(permissions);
     assertEngineSettings({ defaultEngine, defaultModel, defaultEffort });
     if (!["local", "external"].includes(runtimeKind)) throw new Error("Invalid bot runtime");
-    const bot = { botId: id, ownerId, homeDeviceId, name: String(name || ""), avatar, description, defaultEngine, defaultModel, defaultEffort, defaultDistillEngine, permissions, skills, enabled: Boolean(enabled), guardrails, ...(runtimeKind === "external" ? { runtimeKind } : {}) };
+    const safeAvatar = normalizeBotAvatar(avatar);
+    const bot = { botId: id, ownerId, homeDeviceId, name: String(name || ""), avatar: safeAvatar, description, defaultEngine, defaultModel, defaultEffort, defaultDistillEngine, permissions, skills, enabled: Boolean(enabled), guardrails, ...(runtimeKind === "external" ? { runtimeKind } : {}) };
     mkdirSync(dir(id));
     atomicWrite(file(id, "bot.json"), `${JSON.stringify(bot, null, 2)}\n`);
     atomicWrite(file(id, "SOUL.md"), "");
@@ -176,7 +178,8 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
       const allowed = ["name", "avatar", "description", "defaultEngine", "defaultModel", "defaultEffort", "defaultDistillEngine", "permissions", "skills", "enabled", "guardrails"];
       for (const key of Object.keys(changes)) if (!allowed.includes(key)) throw new Error("Unsupported bot field");
       if (Object.hasOwn(changes, "permissions")) assertPermissions(changes.permissions);
-      const next = { ...bot, ...changes };
+      const nextChanges = Object.hasOwn(changes, "avatar") ? { ...changes, avatar: normalizeBotAvatar(changes.avatar) } : changes;
+      const next = { ...bot, ...nextChanges };
       assertEngineSettings({ defaultEngine: next.defaultEngine === undefined ? "" : next.defaultEngine, defaultModel: next.defaultModel === undefined ? "" : next.defaultModel, defaultEffort: next.defaultEffort === undefined ? "" : next.defaultEffort });
       atomicWrite(file(id, "bot.json"), `${JSON.stringify(next, null, 2)}\n`);
       return next;
@@ -424,6 +427,9 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
     if (current && current.homeDeviceId !== bot.homeDeviceId) throw new Error("Home migration requires explicit verification");
     const allowed = ["botId", "ownerId", "homeDeviceId", "name", "avatar", "description", "defaultEngine", "defaultModel", "defaultEffort", "defaultDistillEngine", "permissions", "skills", "enabled", "guardrails", "runtimeKind"];
     const sanitized = Object.fromEntries(allowed.filter((key) => Object.hasOwn(bot, key)).map((key) => [key, bot[key]]));
+    if (Object.hasOwn(sanitized, "avatar")) {
+      try { sanitized.avatar = normalizeBotAvatar(sanitized.avatar); } catch { sanitized.avatar = ""; }
+    }
     mkdirSync(dir(id), { recursive: true });
     atomicWrite(file(id, "bot.json"), `${JSON.stringify(sanitized, null, 2)}\n`);
     atomicWrite(file(id, "SOUL.md"), String(soul));
@@ -484,6 +490,8 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
         db.prepare("SELECT 1 FROM bot_runtime WHERE engine = ? AND session_id = ? LIMIT 1").get(engine, sessionId));
     },
     listOpenDeliveries(id) { validId(id); return db.prepare("SELECT * FROM bot_deliveries WHERE bot_id = ? AND status IN ('queued', 'running') ORDER BY created_at, rowid").all(id); },
+    latestDelivery(id) { validId(id); return db.prepare("SELECT * FROM bot_deliveries WHERE bot_id = ? ORDER BY updated_at DESC, rowid DESC LIMIT 1").get(id) || null; },
+    avatarDir: path.join(dataDir, "bot-avatars"),
     readDocument(id, name) {
       if (!["SOUL.md", "MEMORY.md", "AGENTS.md"].includes(name)) throw new Error("Invalid bot document");
       if (!get(id)) throw new Error("Bot not found");

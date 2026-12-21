@@ -32,7 +32,11 @@ export async function readBotCatalog(dataDir, { query = "", engine = "", project
     if (bot.runtimeKind === "external" && typeof getExternalPresence === "function") {
       try { online = Boolean((await getExternalPresence(bot.botId))?.online); } catch { online = null; }
     }
-    results.push({ kind: "bot", botId: bot.botId, ownerId: typeof bot.ownerId === "string" ? bot.ownerId : "", name: bot.name, avatar: typeof bot.avatar === "string" ? bot.avatar : "", description: typeof bot.description === "string" ? bot.description : "", engine: botEngine, enabled: Boolean(bot.enabled), online, ...(bot.runtimeKind === "external" ? { runtimeKind: "external" } : {}) });
+    const safeAvatar =
+      typeof bot.avatar === "string" || (bot.avatar && typeof bot.avatar === "object" && !Array.isArray(bot.avatar))
+        ? bot.avatar
+        : "";
+    results.push({ kind: "bot", botId: bot.botId, ownerId: typeof bot.ownerId === "string" ? bot.ownerId : "", name: bot.name, avatar: safeAvatar, description: typeof bot.description === "string" ? bot.description : "", engine: botEngine, enabled: Boolean(bot.enabled), online, ...(bot.runtimeKind === "external" ? { runtimeKind: "external" } : {}) });
   }
   return results.sort((a, b) => a.name.localeCompare(b.name) || a.botId.localeCompare(b.botId));
 }

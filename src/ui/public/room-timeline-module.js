@@ -1,6 +1,10 @@
 import { escHtml as esc, renderMarkdown } from "/assets/markdown.js";
 import { renderAskUserQuestionCardMarkup } from "/assets/mobile-tabs-module.js";
 import {
+  renderBotAvatarMarkup,
+  resolveAvatarStateFromRuntime,
+} from "./bot-avatar.js";
+import {
   mergeUserMessageSkills,
   parseUserMessageSkillReferences,
   renderUserMessageSkillsMarkup,
@@ -216,6 +220,7 @@ export function renderRoomHeaderMarkup({
 
 export function renderRoomTimelineMarkup({
   detail,
+  bots = [],
   optimisticMessages = [],
   pendingQuestions = [],
   questionDrafts = new Map(),
@@ -249,6 +254,7 @@ export function renderRoomTimelineMarkup({
       })
     : allMessages;
   const memberById = new Map(members.map((m) => [m.id, m]));
+  const botsById = new Map((Array.isArray(bots) ? bots : []).map((b) => [b.botId, b]));
   const distinctDevices = new Set(members.map((m) => String(m?.deviceId || "")).filter(Boolean));
   const multiDeviceRoom = distinctDevices.size > 1;
   const questionById = new Map((Array.isArray(pendingQuestions) ? pendingQuestions : []).map((q) => [q.id, q]));
@@ -400,6 +406,12 @@ export function renderRoomTimelineMarkup({
     const deviceLabel = m.telemetry?.deviceLabel || member?.deviceLabel || "";
     const deviceSuffix = multiDeviceRoom ? formatDeviceShort(drillDeviceId, deviceLabel) : "";
     const toneIdx = resolveMemberToneIndex(member?.id || m.senderId, m.senderAlias, members);
+    const linkedBot = member?.botId
+      ? botsById.get(member.botId) || null
+      : m.meta?.originBotId
+      ? botsById.get(m.meta.originBotId) || null
+      : null;
+    const isBotMsg = Boolean(linkedBot || member?.botId || m.meta?.originBotId);
     const avatarInitial = resolveAvatarMonogram({
       member,
       deviceId: drillDeviceId,
@@ -407,6 +419,16 @@ export function renderRoomTimelineMarkup({
       alias: m.senderAlias,
       members,
     });
+    const avatarInnerHtml = isBotMsg
+      ? renderBotAvatarMarkup({
+          avatar: linkedBot?.avatar || member?.botAvatar || "",
+          seedName: m.senderAlias || linkedBot?.name || "Bot",
+          state: resolveAvatarStateFromRuntime({ bot: linkedBot, runtime: linkedBot?.runtime, member }),
+          size: 32,
+          still: true,
+          copy,
+        })
+      : esc(avatarInitial);
     const canDrill = Boolean(drillSessionKey);
     const relTime = formatRelativeTime(m.createdAt);
     const mdHtml = renderRoomMarkdownCached(m.content || "", {
@@ -428,11 +450,11 @@ export function renderRoomTimelineMarkup({
       <article class="turn-item turn-assistant room-msg-agent" data-room-seq="${esc(String(m.seq ?? ""))}" data-member-tone="${toneIdx}">
         <button
           type="button"
-          class="room-agent-avatar${canDrill ? " is-clickable" : ""}"
+          class="room-agent-avatar${canDrill ? " is-clickable" : ""}${isBotMsg ? " is-oba" : ""}"
           ${canDrill ? `data-action="room-drilldown-session" data-session-key="${esc(drillSessionKey)}" data-device-id="${esc(drillDeviceId)}"` : "disabled"}
           title="${esc(canDrill ? copy.telemetryClickDrill || "Open native chat stream" : m.senderAlias || "")}"
           aria-label="${esc(canDrill ? `${m.senderAlias || "agent"} · ${copy.drilldownBtn || "Open Chat"}` : m.senderAlias || "agent")}"
-        >${esc(avatarInitial)}</button>
+        >${avatarInnerHtml}</button>
         <div class="room-agent-col">
           <div class="room-agent-head">
             ${showNicknames ? `<span class="room-agent-alias">@${esc(m.senderAlias || "bot")}</span>` : ""}
@@ -469,6 +491,17 @@ export function renderRoomTimelineMarkup({
       const canDrill = Boolean(m.sessionKey);
       const toneIdx = resolveMemberToneIndex(m.id, m.alias, members);
       const deviceSuffix = multiDeviceRoom ? formatDeviceShort(m.deviceId, m.deviceLabel) : "";
+      const linkedBot = m.botId ? botsById.get(m.botId) || null : null;
+      const liveAvatarHtml =
+        linkedBot || m.botId
+          ? renderBotAvatarMarkup({
+              avatar: linkedBot?.avatar || m.botAvatar || "",
+              seedName: m.alias || linkedBot?.name || m.botId,
+              state: resolveAvatarStateFromRuntime({ bot: linkedBot, runtime: linkedBot?.runtime, member: m }),
+              size: 22,
+              copy,
+            })
+          : `<span class="status-dot"></span>`;
       return `
         <button
           type="button"
@@ -476,7 +509,7 @@ export function renderRoomTimelineMarkup({
           data-member-tone="${toneIdx}"
           ${canDrill ? `data-action="room-drilldown-session" data-session-key="${esc(m.sessionKey)}" data-device-id="${esc(m.deviceId || "")}"` : "disabled"}
         >
-          <span class="status-dot"></span>
+          ${liveAvatarHtml}
           <span class="room-telemetry-engine">@${esc(m.alias)}${deviceSuffix ? ` · ${esc(deviceSuffix)}` : ""}</span>
           <span class="room-telemetry-stat">${esc(copy.telemetryLive || "Running")}</span>
           ${canDrill ? `<span class="room-telemetry-link">${icons.arrowUpRight || icons.externalLink || ""}</span>` : ""}

@@ -93,6 +93,7 @@ test("external Bot creation keeps one-time guide private and stops on uncertain 
     await page.locator('[data-action="open-bot-manager"]').click();
     await page.locator('[data-action="create-external-bot"]').click();
     await page.locator('#external-bot-name').fill('External example');
+    await page.locator('#external-bot-advanced > summary').click();
     await page.locator('#external-bot-webhook').fill('https://example.test/wake');
     await page.locator('#external-bot-bearer').fill(bearer);
     await page.locator('#external-bot-create-form button[type="submit"]').click();

@@ -18668,3 +18668,338 @@ html[data-embed-shell="desktop"] .filter-bar {
 .contact-detail-danger-btn:hover {
   border-color: var(--danger);
 }
+
+/* =========================================================================
+   OPEN BOT AVATAR, STATE DOTS, ADVANCED EXTERNAL BOT & TEMPLATE PRESETS
+   ========================================================================= */
+
+.mobile-contact-avatar.is-oba,
+.contact-detail-avatar.is-oba,
+.room-tile-avatar.is-oba,
+.room-agent-avatar.is-oba,
+.session-avatar.is-oba {
+  padding: 0;
+  overflow: visible;
+  background: var(--elevated);
+}
+
+.oba-avatar-shell {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--oba-size, 34px);
+  height: var(--oba-size, 34px);
+  flex-shrink: 0;
+}
+
+.oba-avatar-host {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  border-radius: 3px;
+}
+
+.oba-avatar-host > svg,
+.oba-avatar-host > canvas,
+.oba-avatar-img {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.oba-avatar-img {
+  object-fit: cover;
+  border-radius: 3px;
+}
+
+.oba-state-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  border: 1px solid var(--surface);
+  background: var(--muted);
+  pointer-events: none;
+}
+
+.oba-state-dot.is-idle { background: var(--muted); }
+.oba-state-dot.is-thinking { background: #8b5cf6; }
+.oba-state-dot.is-working { background: var(--gold); }
+.oba-state-dot.is-waiting { background: #f8a01c; }
+.oba-state-dot.is-blocked { background: var(--danger); }
+.oba-state-dot.is-done { background: #1fbf68; }
+
+.oba-chat-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--elevated);
+  margin-bottom: 10px;
+}
+
+.oba-chat-banner-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.oba-chat-banner-meta strong {
+  font-size: 14px;
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.oba-chat-state-label {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.oba-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--elevated);
+}
+
+.oba-picker-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.oba-picker-preview {
+  width: 72px;
+  height: 72px;
+  flex: 0 0 72px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border-strong);
+  border-radius: 3px;
+  background: var(--surface);
+}
+
+.oba-picker-controls {
+  flex: 1 1 180px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.oba-picker-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.oba-material-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.oba-material-seg {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.oba-mat-btn.is-selected {
+  border-color: var(--gold);
+  background: var(--gold-soft);
+  color: var(--fg);
+}
+
+.oba-sub-label {
+  font-size: 13px;
+  color: var(--muted);
+  display: block;
+  margin-bottom: 4px;
+}
+
+.oba-shape-grid {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 6px;
+}
+
+@media (max-width: 520px) {
+  .oba-shape-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+.oba-shape-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 36px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--surface);
+  cursor: pointer;
+}
+
+.oba-shape-btn:hover {
+  border-color: var(--border-strong);
+}
+
+.oba-shape-btn.is-selected {
+  border-color: var(--gold);
+  background: var(--gold-soft);
+}
+
+.oba-shape-btn > svg {
+  width: 26px;
+  height: 26px;
+  display: block;
+}
+
+.oba-color-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.oba-color-btn {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.oba-color-btn.is-selected {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+
+.oba-picker-url {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.external-bot-advanced {
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  padding: 8px 10px;
+  background: var(--elevated);
+}
+
+.external-bot-advanced-summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+  user-select: none;
+}
+
+.external-bot-advanced-body {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.tpl-presets-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tpl-presets-head {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.tpl-presets-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+[data-tab-panel="contacts"] .tpl-presets-grid {
+  grid-template-columns: 1fr;
+}
+
+@media (max-width: 560px) {
+  .tpl-presets-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.tpl-preset-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  text-align: left;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--elevated);
+  color: var(--fg);
+  cursor: pointer;
+}
+
+.tpl-preset-card:hover {
+  border-color: var(--gold);
+  background: var(--gold-soft);
+}
+
+.tpl-preset-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.tpl-preset-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tpl-preset-desc {
+  font-size: 13px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tpl-preset-plus {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--gold);
+}

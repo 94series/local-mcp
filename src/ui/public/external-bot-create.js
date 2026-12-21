@@ -1,3 +1,9 @@
+import {
+  renderBotAvatarPickerMarkup,
+  safeAvatarImageUrl,
+  seedBotAvatar,
+} from "./bot-avatar.js";
+
 const ALLOWED_TRANSPORTS = new Set(["webhook", "email", "signal_poll"]);
 
 export function externalBotAvatarUrl(value) {
@@ -27,17 +33,51 @@ export function externalBotCapabilities(value) {
   return { transports, tools, avatar: { maxLength, schemes: Array.isArray(value.avatar?.schemes) ? value.avatar.schemes : [] } };
 }
 
-export function renderExternalBotCreate({ copy: c, capabilities: caps, escape: esc, saving = false }) {
+export function renderExternalBotCreate({
+  copy: c,
+  capabilities: caps,
+  escape: esc,
+  saving = false,
+  name = "",
+  avatar = null,
+  avatarUrl = "",
+  description = "",
+  advancedOpen = false,
+}) {
   const disabled = saving ? "disabled" : "";
+  const defaultName = name || c.externalBotExternal || "External Bot";
+  const hasSignalPoll = caps.transports.some((item) => item.type === "signal_poll");
   const names = { webhook: c.externalBotWebhook, email: c.externalBotEmail, signal_poll: c.externalBotSignal };
-  const transports = caps.transports.map((item, index) => `<div class="field-group"><label><input type="checkbox" name="transport" value="${esc(item.type)}" ${index === 0 ? "checked" : ""} ${disabled} /> ${esc(names[item.type] || item.type)}</label><label class="field-label" for="external-bot-order-${esc(item.type)}">${esc(c.externalBotPriority)}</label><input id="external-bot-order-${esc(item.type)}" name="priority:${esc(item.type)}" class="field-input" type="number" min="1" max="${caps.transports.length}" value="${index + 1}" ${disabled} />${item.type === "webhook" ? `<label class="field-label" for="external-bot-webhook">${esc(c.externalBotWebhookUrl)}</label><input id="external-bot-webhook" name="webhookUrl" class="field-input" type="text" inputmode="url" autocomplete="off" ${disabled} /><label class="field-label" for="external-bot-bearer">${esc(c.externalBotBearer)}</label><input id="external-bot-bearer" name="bearer" class="field-input" type="password" autocomplete="off" ${disabled} /><span class="field-hint">${esc(c.externalBotBearerHint)}</span>` : item.type === "email" ? `<label class="field-label" for="external-bot-email">${esc(c.externalBotEmailAddress)}</label><input id="external-bot-email" name="email" class="field-input" type="text" inputmode="email" autocomplete="off" ${disabled} />` : ""}</div>`).join("");
+  const transports = caps.transports.map((item, index) => {
+    const isDefaultChecked = hasSignalPoll ? item.type === "signal_poll" : index === 0;
+    return `<div class="field-group"><label><input type="checkbox" name="transport" value="${esc(item.type)}" ${isDefaultChecked ? "checked" : ""} ${disabled} /> ${esc(names[item.type] || item.type)}</label><label class="field-label" for="external-bot-order-${esc(item.type)}">${esc(c.externalBotPriority)}</label><input id="external-bot-order-${esc(item.type)}" name="priority:${esc(item.type)}" class="field-input" type="number" min="1" max="${caps.transports.length}" value="${index + 1}" ${disabled} />${item.type === "webhook" ? `<label class="field-label" for="external-bot-webhook">${esc(c.externalBotWebhookUrl)}</label><input id="external-bot-webhook" name="webhookUrl" class="field-input" type="text" inputmode="url" autocomplete="off" ${disabled} /><label class="field-label" for="external-bot-bearer">${esc(c.externalBotBearer)}</label><input id="external-bot-bearer" name="bearer" class="field-input" type="password" autocomplete="off" ${disabled} /><span class="field-hint">${esc(c.externalBotBearerHint)}</span>` : item.type === "email" ? `<label class="field-label" for="external-bot-email">${esc(c.externalBotEmailAddress)}</label><input id="external-bot-email" name="email" class="field-input" type="text" inputmode="email" autocomplete="off" ${disabled} />` : ""}</div>`;
+  }).join("");
   const tools = caps.tools.map((item) => `<label class="field-group"><span><input type="checkbox" name="tool" value="${esc(item.name)}" ${item.defaultEnabled ? "checked" : ""} ${disabled} /> ${esc(item.name)}</span></label>`).join("");
-  const avatar = caps.avatar.maxLength && caps.avatar.schemes.some((value) => String(value).replace(/:$/, "").toLowerCase() === "https") ? `<div class="field-group"><label class="field-label" for="external-bot-avatar">${esc(c.externalBotAvatar)}</label><input id="external-bot-avatar" name="avatar" class="field-input" type="url" inputmode="url" placeholder="https://" maxlength="${caps.avatar.maxLength}" autocomplete="off" ${disabled} /></div>` : "";
+  const allowUrlInput = Boolean(caps.avatar.maxLength && caps.avatar.schemes.some((value) => String(value).replace(/:$/, "").toLowerCase() === "https"));
+  const pickerHtml = renderBotAvatarPickerMarkup({
+    avatar: avatar || seedBotAvatar(defaultName),
+    seedName: defaultName,
+    urlValue: avatarUrl,
+    copy: c,
+    escape: esc,
+    urlInputId: "external-bot-avatar",
+    urlInputName: "avatar",
+    urlMaxLength: caps.avatar.maxLength || 2048,
+    showUrlInput: allowUrlInput,
+    disabled: saving,
+  });
   return `<form id="external-bot-create-form" class="modal-form"><div class="modal-body"><fieldset style="border:0;padding:0;margin:0;min-width:0" ${disabled}>
-    <div class="field-group"><label class="field-label" for="external-bot-name">${esc(c.botName)}</label><input id="external-bot-name" name="name" class="field-input" value="${esc(c.externalBotExternal)}" maxlength="100" required /></div>
-    ${avatar}<div class="field-group"><label class="field-label" for="external-bot-description">${esc(c.externalBotDescription)}</label><textarea id="external-bot-description" name="description" class="field-input field-textarea" rows="2" maxlength="1000"></textarea></div>
+    <div class="field-group"><label class="field-label" for="external-bot-name">${esc(c.botName)}</label><input id="external-bot-name" name="name" class="field-input" value="${esc(defaultName)}" maxlength="100" required /></div>
+    <div class="field-group"><span class="field-label">${esc(c.externalBotAvatar)}</span>${pickerHtml}</div>
+    <div class="field-group"><label class="field-label" for="external-bot-description">${esc(c.externalBotDescription)}</label><textarea id="external-bot-description" name="description" class="field-input field-textarea" rows="2" maxlength="1000">${esc(description)}</textarea></div>
     <div class="field-group"><span class="field-label">${esc(c.externalBotRuntime)}</span><span>${esc(c.externalBotExternal)}</span></div>
-    <fieldset class="external-bot-fields"><legend>${esc(c.externalBotAdapters)}</legend>${transports}</fieldset><fieldset class="external-bot-fields"><legend>${esc(c.externalBotTools)}</legend>${tools}</fieldset>
+    <details id="external-bot-advanced" class="external-bot-advanced"${advancedOpen ? " open" : ""}>
+      <summary class="external-bot-advanced-summary">${esc(c.externalBotAdvanced || "Advanced settings")}</summary>
+      <div class="external-bot-advanced-body">
+        <fieldset class="external-bot-fields"><legend>${esc(c.externalBotAdapters)}</legend>${transports}</fieldset>
+        <fieldset class="external-bot-fields"><legend>${esc(c.externalBotTools)}</legend>${tools}</fieldset>
+      </div>
+    </details>
     </fieldset></div><div class="modal-foot"><button type="button" class="btn" data-action="close-modals" ${disabled}>${esc(c.cancelBtn)}</button><button type="submit" class="btn btn-gold" ${disabled}>${esc(c.externalBotCreate)}</button></div></form>`;
 }
 
@@ -45,14 +85,29 @@ export function externalBotCreatePayload(form, caps, requestId) {
   const fd = new FormData(form);
   const name = String(fd.get("name") || "").trim();
   if (!name || name.length > 100) throw new Error("name");
-  const avatar = String(fd.get("avatar") || "").trim();
+  const avatarInput = String(fd.get("avatar") || "").trim();
   const description = String(fd.get("description") || "").trim();
-  if (description.length > 1000 || avatar.length > caps.avatar.maxLength) throw new Error("profile");
-  if (avatar) {
-    let url;
-    try { url = new URL(avatar); } catch { throw new Error("avatar"); }
-    const schemes = caps.avatar.schemes.map((item) => String(item).replace(/:$/, "").toLowerCase());
-    if (url.protocol !== "https:" || !schemes.includes("https") || url.username || url.password) throw new Error("avatar");
+  if (description.length > 1000 || avatarInput.length > caps.avatar.maxLength) throw new Error("profile");
+  let avatar = "";
+  if (avatarInput) {
+    const localUrl = safeAvatarImageUrl(avatarInput);
+    if (localUrl && localUrl.startsWith("/api/ui/bots/avatars/")) {
+      avatar = localUrl;
+    } else {
+      let url;
+      try { url = new URL(avatarInput); } catch { throw new Error("avatar"); }
+      const schemes = caps.avatar.schemes.map((item) => String(item).replace(/:$/, "").toLowerCase());
+      if (url.protocol !== "https:" || !schemes.includes("https") || url.username || url.password) throw new Error("avatar");
+      avatar = url.href;
+    }
+  } else {
+    const rawConfig = String(fd.get("avatarConfig") || "").trim();
+    if (rawConfig) {
+      try {
+        const parsed = JSON.parse(rawConfig);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) avatar = parsed;
+      } catch { throw new Error("avatar"); }
+    }
   }
   const selected = new Set(fd.getAll("transport").map(String));
   const chosen = caps.transports.filter((item) => selected.has(item.type)).map((item) => ({ ...item, priority: Number(fd.get(`priority:${item.type}`)) }));

@@ -243,6 +243,7 @@ test("real isolated backend supports external Bot UI pairing, polling, reset, re
     await page.locator("#external-bot-name").fill("Isolated external Bot");
     await page.locator("#external-bot-avatar").fill("https://avatar.example/ui.svg");
     await page.locator("#external-bot-description").fill("Isolated test profile");
+    await page.locator("#external-bot-advanced > summary").click();
     await page.locator('input[name="transport"][value="webhook"]').uncheck();
     await page.locator('input[name="transport"][value="signal_poll"]').check();
     await page.locator('input[name="tool"][value="read_file"]').check();

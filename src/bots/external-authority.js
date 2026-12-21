@@ -194,6 +194,14 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
       return { ...JSON.parse(row.profile_json), enabled: Boolean(row.enabled), status, online };
     });
   }
+  function latestInboxStates() {
+    verify();
+    const map = new Map();
+    for (const row of db.prepare("SELECT bot_id,state,updated_at FROM ext_bot_inbox ORDER BY updated_at DESC,rowid DESC").all()) {
+      if (!map.has(row.bot_id)) map.set(row.bot_id, { state: row.state, updatedAt: row.updated_at });
+    }
+    return map;
+  }
   function setAgentGrant(clientId, enabled) {
     if (typeof clientId !== "string" || !clientId || clientId.length > 256 || typeof enabled !== "boolean") throw new Error("Invalid external agent grant");
     return transaction(() => {
@@ -971,5 +979,5 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
     if (!previouslyProjected) markProjected(botId, eventId);
     return { projected: true, deduplicated: previouslyProjected };
   }
-  return { verify, bindRoomDb, transaction, createIdentity, setEnabled, publicStatus, listIdentities, setAgentGrant, reserveRequest, reserveCreationFingerprint, findRequest, findOwnerRequestByBot, issueEnrollment, bindEnrollment, bindSimpleEnrollment, canEnroll, enrollmentPhase, authenticate, resolveBotToken, setBotScopes, getBotScopes, isScopeAuthorized, heartbeatBot, startChallenge, completeChallenge, dueChallenges, privateBinding, revoke, setMember, member, startHumanChain, reserveDelivery, transitionDelivery, getDelivery, validateWakeSettings, setWakeSettings, wakeSettings, countSignal, queueInbox, beginInboxWake, finishInboxWake, requeueInboxWake, dueInboxWakes, claimInbox, claimInboxHash, advanceInbox, advanceInboxHash, prepareInboxReply, projectInboxReply, finishInboxReply, pendingInboxCount, inboxStatus, getRatePolicy, setRatePolicy, recordEvent, eventStatus, pendingEvents, pendingRoutes, claimRoute, routeAuthorityState, finishRoute, eventsForReconcile, projectEvent };
+  return { verify, bindRoomDb, transaction, createIdentity, setEnabled, publicStatus, listIdentities, latestInboxStates, setAgentGrant, reserveRequest, reserveCreationFingerprint, findRequest, findOwnerRequestByBot, issueEnrollment, bindEnrollment, bindSimpleEnrollment, canEnroll, enrollmentPhase, authenticate, resolveBotToken, setBotScopes, getBotScopes, isScopeAuthorized, heartbeatBot, startChallenge, completeChallenge, dueChallenges, privateBinding, revoke, setMember, member, startHumanChain, reserveDelivery, transitionDelivery, getDelivery, validateWakeSettings, setWakeSettings, wakeSettings, countSignal, queueInbox, beginInboxWake, finishInboxWake, requeueInboxWake, dueInboxWakes, claimInbox, claimInboxHash, advanceInbox, advanceInboxHash, prepareInboxReply, projectInboxReply, finishInboxReply, pendingInboxCount, inboxStatus, getRatePolicy, setRatePolicy, recordEvent, eventStatus, pendingEvents, pendingRoutes, claimRoute, routeAuthorityState, finishRoute, eventsForReconcile, projectEvent };
 }

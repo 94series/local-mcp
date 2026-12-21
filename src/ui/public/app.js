@@ -1,5 +1,18 @@
 import { externalBotAvatarUrl, externalBotCapabilities, externalBotCreateOutcome, externalBotCreatePayload, renderExternalBotCreate } from "/assets/external-bot-create.js";
 import {
+  getGalleryAvatarById,
+  getPresetTemplateSpecs,
+  randomBotAvatar,
+  renderBotAvatarMarkup,
+  renderBotAvatarPickerMarkup,
+  resolveAvatarStateFromRuntime,
+  resolveBotAvatarConfig,
+  resolveBotStateLabel,
+  safeAvatarImageUrl,
+  seedBotAvatar,
+  syncBotAvatarHosts,
+} from "/assets/bot-avatar.js";
+import {
   buildPastedSnippet,
   CHUNKED_UPLOAD_THRESHOLD_BYTES,
   compressImageFileForUpload,
@@ -8688,7 +8701,7 @@ async function bootstrap() {
     }
     state.listLoading = false;
     if (!state.authenticated) return false;
-    if (state.mobileTab === "contacts") void refreshBotList();
+    if (state.authenticated) void refreshBotList();
     if (loaded) {
       patchShellRegionsAfterSWR({
         syncHeaderMeta: true,
@@ -10148,6 +10161,7 @@ function patchDetailPaneOnly({ skipHistorySync = false } = {}) {
     }
     const nextRoomTimelineHtml = renderRoomTimelineMarkup({
       detail: state.activeRoomDetail,
+      bots: state.botList || [],
       optimisticMessages: getRoomOptimisticMessages(state.activeRoomId),
       pendingQuestions: state.pendingQuestions,
       questionDrafts: state.questionDrafts,
@@ -10169,6 +10183,7 @@ function patchDetailPaneOnly({ skipHistorySync = false } = {}) {
       existingTimeline.innerHTML = nextRoomTimelineHtml;
       existingTimeline.dataset.roomTimelineSig = nextRoomTimelineSig;
       hydrateLocalMarkdownImages(existingTimeline);
+      syncBotAvatarHosts(existingTimeline);
       existingTimeline.scrollTop = nearBottom ? existingTimeline.scrollHeight : prevTop;
     }
     const composerRegion = document.getElementById("composer-region");
@@ -16386,10 +16401,20 @@ function renderSessionItemMarkup(s, { inProjectGroup = false } = {}) {
   const pinBadgeText = getSessionPinBadgeText(pinScope);
   const collabBadgeHtml = renderSessionCollabBadge(s, { UI_COPY });
   const hasMetaLeft = Boolean(metaLeft || collabBadgeHtml);
+  const linkedBot = (state.botList || []).find((b) => b?.runtime?.engine && b?.runtime?.sessionId && `${b.runtime.engine}:${b.runtime.sessionId}` === s.id) || null;
+  const sessionAvatarHtml = linkedBot
+    ? renderBotAvatarMarkup({
+        avatar: linkedBot.avatar,
+        seedName: linkedBot.name || linkedBot.botId,
+        state: resolveAvatarStateFromRuntime({ bot: linkedBot, runtime: linkedBot.runtime, session: s }),
+        size: 22,
+        copy: roomCopy(),
+      })
+    : renderEngineIconMarkup(s.engine, { size: 18 });
   return `
     <div role="button" tabindex="0" class="session-item${selected ? " is-selected" : ""}${checked ? " is-batch-checked" : ""}${inProjectGroup ? " is-in-group" : ""}${isEditing ? " is-editing" : ""}${isPinned ? ` is-pinned is-pinned-${pinScope}` : ""}${menuOpen ? " is-menu-open" : ""}" data-action="select-session" data-id="${esc(s.id)}" data-session-key="${esc(s.id)}">
       <div class="list-card-shell">
-        <span class="session-avatar" aria-hidden="true">${renderEngineIconMarkup(s.engine, { size: 18 })}</span>
+        <span class="session-avatar${linkedBot ? " is-oba" : ""}" aria-hidden="true">${sessionAvatarHtml}</span>
         <div class="list-card-main">
           <div class="session-item-top">
             <span class="session-title-lead">
@@ -19201,6 +19226,7 @@ function renderDetailPaneMarkup() {
     });
     const timelineHtml = renderRoomTimelineMarkup({
       detail: state.activeRoomDetail,
+      bots: state.botList || [],
       optimisticMessages: getRoomOptimisticMessages(state.activeRoomId),
       pendingQuestions: state.pendingQuestions,
       questionDrafts: state.questionDrafts,
@@ -20962,6 +20988,7 @@ function renderRightPaneMarkup() {
     }
     return renderRoomRightPaneMarkup({
       detail: state.activeRoomDetail,
+      bots: state.botList || [],
       modelsByEngine: state.modelsByEngine,
       projectsByDevice: state.roomProjectsByDevice,
       localProjects: state.projects || [],
@@ -22248,6 +22275,7 @@ function patchSessionListOnly({ force = false } = {}) {
       }
       listEl.dataset.listSig = nextSig;
       listEl.dataset.sessionView = state.sessionView;
+      syncBotAvatarHosts(listEl);
     }
   }
   if (countEl) {
@@ -22272,6 +22300,7 @@ function patchSessionListOnly({ force = false } = {}) {
       detailPane.innerHTML = renderDesktopContactDetailMarkup(buildContactsRenderProps());
       detailPane.dataset.sessionId = "";
       detailPane.dataset.roomId = "";
+      syncBotAvatarHosts(detailPane);
     }
   }
 }
@@ -24471,6 +24500,9 @@ async function refreshBotChat() {
     if (!result.ok || !result.data?.bot) throw new Error(result.data?.error || roomCopy().botUnavailable || "Bot is not ready");
     chat.runtime = result.data.runtime || {};
     chat.permissions = result.data.bot.permissions || {};
+    chat.avatar = result.data.bot.avatar || "";
+    chat.avatarState = result.data.avatarState || "idle";
+    chat.enabled = result.data.bot.enabled;
     if (chat.runtime.sessionId) {
       const sessionKey = `${chat.runtime.engine}:${chat.runtime.sessionId}`;
       let permission;
@@ -24493,14 +24525,35 @@ async function refreshBotChat() {
         state.botDeliveries.delete(botDeliveryKey(chat.id));
         persistBotDeliveries();
         chat.pending = null;
-        if (status === "completed") chat.draft = "";
-        else pushToast(roomCopy().botChatFailed || "Message did not complete; check the session", true);
+        if (status === "completed") {
+          chat.draft = "";
+          chat.lastTerminalStatus = "completed";
+        } else {
+          chat.lastTerminalStatus = "failed";
+          pushToast(roomCopy().botChatFailed || "Message did not complete; check the session", true);
+        }
       }
     }
     const history = document.getElementById("bot-chat-history");
     if (history) history.innerHTML = renderBotChatHistory(chat);
     const status = document.getElementById("bot-chat-status");
     if (status) status.textContent = chat.pending ? chat.pendingStatus === "running" ? roomCopy().botChatWorking || "Working" : roomCopy().botChatUncertain || "Result unconfirmed; refresh the status first" : chat.permissionReady ? "" : roomCopy().botPermissionUnverified || "Session permissions cannot be verified; sending is unavailable";
+    const chatAvatarState = resolveAvatarStateFromRuntime({
+      bot: { enabled: chat.enabled, avatarState: chat.avatarState },
+      runtime: chat.runtime,
+      pendingStatus: chat.pending ? (chat.pendingStatus === "running" ? "running" : "uncertain") : chat.lastTerminalStatus || "",
+      permissionReady: chat.permissionReady,
+    });
+    const chatHeadHost = document.querySelector("#bot-chat-form .oba-chat-banner");
+    if (chatHeadHost) {
+      const hostEl = chatHeadHost.querySelector("[data-oba-avatar]");
+      const shellEl = chatHeadHost.querySelector(".oba-avatar-shell");
+      const badgeEl = chatHeadHost.querySelector(".oba-chat-state-label");
+      if (hostEl) hostEl.setAttribute("data-oba-state", chatAvatarState);
+      if (shellEl) shellEl.setAttribute("data-oba-state", chatAvatarState);
+      if (badgeEl) badgeEl.textContent = resolveBotStateLabel(chatAvatarState, roomCopy());
+      syncBotAvatarHosts(chatHeadHost);
+    }
     const input = document.getElementById("bot-chat-input");
     const send = document.querySelector('#bot-chat-form button[type="submit"]');
     if (input) {
@@ -24601,7 +24654,107 @@ async function refreshBotList() {
     if (isRemoteDeviceSelected() || (deviceId && (state.activeDeviceId || state.deviceId || "") !== deviceId)) return;
     state.botList = [];
   }
-  if (state.mobileTab === "contacts") patchSessionListOnly({ force: true });
+  if (state.mobileTab === "contacts" || state.botList.some((b) => b?.runtime?.sessionId)) {
+    patchSessionListOnly({ force: true });
+  }
+  if (state.activeRoomId) {
+    syncBotAvatarHosts(document.getElementById("detail-pane-region"));
+    syncBotAvatarHosts(document.getElementById("right-pane-region"));
+  }
+}
+
+function getActiveAvatarPickerContext() {
+  if (state.botEditor) {
+    return {
+      kind: "local",
+      target: state.botEditor,
+      form: document.getElementById("bot-editor-form"),
+      urlInputId: "bot-avatar-url",
+      nameInputId: "bot-name",
+      defaultSeed: "",
+    };
+  }
+  if (state.externalBotCreate && !state.externalBotCreate.guide && !state.externalBotCreate.uncertain) {
+    return {
+      kind: "external",
+      target: state.externalBotCreate,
+      form: document.getElementById("external-bot-create-form"),
+      urlInputId: "external-bot-avatar",
+      nameInputId: "external-bot-name",
+      defaultSeed: roomCopy().externalBotExternal || "External Bot",
+    };
+  }
+  return null;
+}
+
+function syncAvatarPickerInForm(ctx, { replaceWholePicker = true } = {}) {
+  if (!ctx?.form) return;
+  const pickerEl = ctx.form.querySelector("[data-oba-picker]");
+  if (!pickerEl) return;
+  const seedName = document.getElementById(ctx.nameInputId)?.value ?? ctx.target.name ?? ctx.defaultSeed;
+  const currentUrl = document.getElementById(ctx.urlInputId)?.value ?? ctx.target.avatarUrl ?? "";
+  if (replaceWholePicker) {
+    const tmp = document.createElement("div");
+    tmp.innerHTML = renderBotAvatarPickerMarkup({
+      avatar: ctx.target.avatar || seedBotAvatar(seedName),
+      seedName,
+      urlValue: currentUrl,
+      copy: roomCopy(),
+      escape: esc,
+      urlInputId: ctx.urlInputId,
+      urlInputName: "avatar",
+      urlMaxLength: 2048,
+      showUrlInput: ctx.kind === "local" || Boolean(state.externalBotCaps?.avatar?.maxLength),
+      disabled: state.botSaving,
+    });
+    const nextPicker = tmp.firstElementChild;
+    if (nextPicker) {
+      pickerEl.replaceWith(nextPicker);
+      syncBotAvatarHosts(nextPicker);
+    }
+    return;
+  }
+  const hiddenCfg = pickerEl.querySelector('input[name="avatarConfig"]');
+  const previewBox = pickerEl.querySelector(".oba-picker-preview");
+  const cfg = resolveBotAvatarConfig(ctx.target.avatar, seedName);
+  if (hiddenCfg && cfg.kind === "open-bot-avatar") {
+    hiddenCfg.value = JSON.stringify(cfg);
+  }
+  if (previewBox) {
+    const imgUrl = safeAvatarImageUrl(currentUrl);
+    previewBox.innerHTML = imgUrl
+      ? renderBotAvatarMarkup({ avatar: imgUrl, seedName, state: "idle", size: 68, className: "is-picker-preview" })
+      : renderBotAvatarMarkup({ avatar: cfg, seedName, state: "idle", size: 68, className: "is-picker-preview", followPointer: true });
+    syncBotAvatarHosts(previewBox);
+  }
+}
+
+async function compressImageFileForBotAvatar(file) {
+  const dataUrl = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(new Error("read failed"));
+    reader.readAsDataURL(file);
+  });
+  const img = await new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(new Error("decode failed"));
+    image.src = dataUrl;
+  });
+  const maxDim = 256;
+  const w = img.naturalWidth || img.width || maxDim;
+  const h = img.naturalHeight || img.height || maxDim;
+  const scale = Math.min(1, maxDim / Math.max(w, h));
+  const targetW = Math.max(1, Math.round(w * scale));
+  const targetH = Math.max(1, Math.round(h * scale));
+  const canvas = document.createElement("canvas");
+  canvas.width = targetW;
+  canvas.height = targetH;
+  const g = canvas.getContext("2d");
+  g.drawImage(img, 0, 0, targetW, targetH);
+  const outUrl = canvas.toDataURL("image/png");
+  return { dataBase64: outUrl, mimeType: "image/png" };
 }
 
 async function loadBotPermissionOptions(engine, selected = "") {
@@ -24658,12 +24811,53 @@ function renderModalsMarkup() {
           <div class="modal-head hg-hatch"><div class="modal-head-left"><h3 class="modal-title">${esc(externalDetail?.name || (external ? c.externalBotCreate : chat ? chat.name : d ? c.botEdit || "Edit Bot" : c.botsTitle || "My Bots"))}</h3></div>
             <button type="button" class="btn btn-icon btn-compact" data-action="close-modals" aria-label="${esc(c.cancelBtn || "Cancel")}" ${state.botSaving ? "disabled" : ""}>${ICONS.close}</button>
           </div>
-          ${externalDetail ? `<div class="modal-body"><div class="field-group"><span class="field-label">${esc(c.externalBotStatus)}</span><span role="status">${esc(externalDetail.loading ? c.externalBotUnknown : externalStatus[externalDetail.status] || c.externalBotUnknown)}${externalDetail.status === "active" && typeof externalDetail.online === "boolean" ? ` · ${esc(externalDetail.online ? c.externalBotOnline : c.externalBotOffline)}` : ""}</span></div>${externalDetail.transports?.length ? `<div class="field-group"><span class="field-label">${esc(c.externalBotAdapters)}</span><span>${esc(externalDetail.transports.join(", "))}</span></div>` : ""}${externalDetail.tools?.length ? `<div class="field-group"><span class="field-label">${esc(c.externalBotTools)}</span><span>${esc(externalDetail.tools.join(", "))}</span></div>` : ""}${externalDetail.guide ? `<div class="field-group"><label class="field-label" for="external-bot-guide">${esc(c.externalBotGuide)}</label><span class="field-hint">${esc(c.externalBotGuideWarning)}</span>${externalDetail.expiresAt ? `<span class="field-hint">${esc((UI_COPY.share.metaExpires || "Expires {time}").replace("{time}", new Date(externalDetail.expiresAt).toLocaleString()))}</span>` : ""}<textarea id="external-bot-guide" class="field-input field-textarea" rows="5" readonly>${esc(externalDetail.guide)}</textarea><button type="button" class="btn btn-gold" data-action="copy-external-bot-guide">${esc(c.externalBotCopyGuide)}</button></div>` : ""}${externalDetail.status === "active" ? externalDetail.rooms === null ? `<span>${esc(c.botUnavailable)}</span>` : externalDetail.rooms.length ? `<form id="external-bot-add-room-form" class="field-group"><label class="field-label" for="external-bot-room">${esc(c.externalBotGroup)}</label><select id="external-bot-room" class="field-input" name="roomId" required>${externalDetail.rooms.map((room) => `<option value="${esc(room.id)}">${esc(room.title || room.id)}</option>`).join("")}</select><button type="submit" class="btn btn-gold" ${state.botSaving ? "disabled" : ""}>${esc(c.addToRoomBtn)}</button></form>` : `<span>${esc(c.emptyRoomsTitle)}</span>` : ""}<div class="field-group" style="display:flex;flex-wrap:wrap;gap:8px;flex-direction:row"><button type="button" class="btn btn-compact" data-action="external-bot-reset" ${state.botSaving ? "disabled" : ""}>${esc(c.externalBotReset)}</button>${externalDetail.status !== "revoked" ? `<button type="button" class="btn btn-compact" data-action="external-bot-revoke" ${state.botSaving ? "disabled" : ""}>${esc(c.externalBotRevoke)}</button>` : ""}</div></div><div class="modal-foot"><button type="button" class="btn" data-action="close-modals" ${state.botSaving ? "disabled" : ""}>${esc(c.cancelBtn)}</button></div>` : external?.guide ? `<div class="modal-body"><div class="field-group"><label class="field-label" for="external-bot-guide">${esc(c.externalBotGuide)}</label><span class="field-hint">${esc(c.externalBotGuideWarning)}</span><span class="field-hint">${esc((UI_COPY.share.metaExpires || "Expires {time}").replace("{time}", new Date(external.expiresAt).toLocaleString()))}</span><textarea id="external-bot-guide" class="field-input field-textarea" rows="6" readonly>${esc(external.guide)}</textarea></div></div><div class="modal-foot"><button type="button" class="btn btn-gold" data-action="copy-external-bot-guide">${esc(c.externalBotCopyGuide)}</button></div>` : external?.uncertain ? `<div class="modal-body" role="alert">${esc(c.externalBotCreateUncertain)}</div><div class="modal-foot"><button type="button" class="btn" data-action="close-modals">${esc(c.cancelBtn)}</button></div>` : external ? renderExternalBotCreate({ copy: c, capabilities: state.externalBotCaps, escape: esc, saving: state.botSaving }) : chat ? `<form id="bot-chat-form" class="modal-form"><div class="modal-body">
+          ${externalDetail ? `<div class="modal-body"><div class="field-group"><span class="field-label">${esc(c.externalBotStatus)}</span><span role="status">${esc(externalDetail.loading ? c.externalBotUnknown : externalStatus[externalDetail.status] || c.externalBotUnknown)}${externalDetail.status === "active" && typeof externalDetail.online === "boolean" ? ` · ${esc(externalDetail.online ? c.externalBotOnline : c.externalBotOffline)}` : ""}</span></div>${externalDetail.transports?.length ? `<div class="field-group"><span class="field-label">${esc(c.externalBotAdapters)}</span><span>${esc(externalDetail.transports.join(", "))}</span></div>` : ""}${externalDetail.tools?.length ? `<div class="field-group"><span class="field-label">${esc(c.externalBotTools)}</span><span>${esc(externalDetail.tools.join(", "))}</span></div>` : ""}${externalDetail.guide ? `<div class="field-group"><label class="field-label" for="external-bot-guide">${esc(c.externalBotGuide)}</label><span class="field-hint">${esc(c.externalBotGuideWarning)}</span>${externalDetail.expiresAt ? `<span class="field-hint">${esc((UI_COPY.share.metaExpires || "Expires {time}").replace("{time}", new Date(externalDetail.expiresAt).toLocaleString()))}</span>` : ""}<textarea id="external-bot-guide" class="field-input field-textarea" rows="5" readonly>${esc(externalDetail.guide)}</textarea><button type="button" class="btn btn-gold" data-action="copy-external-bot-guide">${esc(c.externalBotCopyGuide)}</button></div>` : ""}${externalDetail.status === "active" ? externalDetail.rooms === null ? `<span>${esc(c.botUnavailable)}</span>` : externalDetail.rooms.length ? `<form id="external-bot-add-room-form" class="field-group"><label class="field-label" for="external-bot-room">${esc(c.externalBotGroup)}</label><select id="external-bot-room" class="field-input" name="roomId" required>${externalDetail.rooms.map((room) => `<option value="${esc(room.id)}">${esc(room.title || room.id)}</option>`).join("")}</select><button type="submit" class="btn btn-gold" ${state.botSaving ? "disabled" : ""}>${esc(c.addToRoomBtn)}</button></form>` : `<span>${esc(c.emptyRoomsTitle)}</span>` : ""}<div class="field-group" style="display:flex;flex-wrap:wrap;gap:8px;flex-direction:row"><button type="button" class="btn btn-compact" data-action="external-bot-reset" ${state.botSaving ? "disabled" : ""}>${esc(c.externalBotReset)}</button>${externalDetail.status !== "revoked" ? `<button type="button" class="btn btn-compact" data-action="external-bot-revoke" ${state.botSaving ? "disabled" : ""}>${esc(c.externalBotRevoke)}</button>` : ""}</div></div><div class="modal-foot"><button type="button" class="btn" data-action="close-modals" ${state.botSaving ? "disabled" : ""}>${esc(c.cancelBtn)}</button></div>` : external?.guide ? `<div class="modal-body"><div class="field-group"><label class="field-label" for="external-bot-guide">${esc(c.externalBotGuide)}</label><span class="field-hint">${esc(c.externalBotGuideWarning)}</span><span class="field-hint">${esc((UI_COPY.share.metaExpires || "Expires {time}").replace("{time}", new Date(external.expiresAt).toLocaleString()))}</span><textarea id="external-bot-guide" class="field-input field-textarea" rows="6" readonly>${esc(external.guide)}</textarea></div></div><div class="modal-foot"><button type="button" class="btn btn-gold" data-action="copy-external-bot-guide">${esc(c.externalBotCopyGuide)}</button></div>` : external?.uncertain ? `<div class="modal-body" role="alert">${esc(c.externalBotCreateUncertain)}</div><div class="modal-foot"><button type="button" class="btn" data-action="close-modals">${esc(c.cancelBtn)}</button></div>` : external ? renderExternalBotCreate({
+            copy: c,
+            capabilities: state.externalBotCaps,
+            escape: esc,
+            saving: state.botSaving,
+            name: external.name || "",
+            avatar: external.avatar || null,
+            avatarUrl: external.avatarUrl || "",
+            description: external.description || "",
+            advancedOpen: Boolean(external.advancedOpen),
+          }) : chat ? (() => {
+            const chatBot = state.botList.find((b) => b.botId === chat.id) || { enabled: chat.enabled, avatarState: chat.avatarState, avatar: chat.avatar };
+            const chatState = resolveAvatarStateFromRuntime({
+              bot: chatBot,
+              runtime: chat.runtime,
+              pendingStatus: chat.pending ? (chat.pendingStatus === "running" ? "running" : "uncertain") : chat.lastTerminalStatus || "",
+              permissionReady: chat.permissionReady,
+            });
+            const chatAvatarHtml = renderBotAvatarMarkup({
+              avatar: chat.avatar || chatBot?.avatar || "",
+              seedName: chat.name || chat.id,
+              state: chatState,
+              size: 42,
+              followPointer: true,
+              showStateDot: true,
+              copy: c,
+            });
+            return `<form id="bot-chat-form" class="modal-form"><div class="modal-body">
+            <div class="oba-chat-banner">${chatAvatarHtml}<div class="oba-chat-banner-meta"><strong>${esc(chat.name)}</strong><span class="oba-chat-state-label">${esc(resolveBotStateLabel(chatState, c))}</span></div></div>
             <div id="bot-chat-history">${renderBotChatHistory(chat)}</div>
             <div class="field-group"><label class="field-label" for="bot-chat-input">${esc(c.botChatInput || "Type a message")}</label><textarea class="field-input field-textarea" id="bot-chat-input" name="content" rows="3" ${chat.pending || !chat.permissionReady ? "disabled" : ""} required>${esc(chat.draft || "")}</textarea></div>
             <div class="field-hint" id="bot-chat-status">${esc(chat.pending ? chat.pendingStatus === "running" ? c.botChatWorking || "Working" : c.botChatUncertain || "Result unconfirmed; refresh the status first" : chat.permissionReady ? "" : c.botPermissionUnverified || "Session permissions cannot be verified; sending is unavailable")}</div>
-          </div><div class="modal-foot"><button type="button" class="btn" data-action="refresh-bot-chat">${esc(c.botChatRefresh || "Refresh status")}</button><button type="submit" class="btn btn-gold" ${chat.pending || state.botSaving || !chat.permissionReady ? "disabled" : ""}>${esc(c.botChatSend || "Send")}</button></div></form>` : d ? `<form id="bot-editor-form" class="modal-form"><div class="modal-body"><fieldset style="border:0;padding:0;margin:0;min-width:0" ${state.botSaving ? "disabled" : ""}>
+          </div><div class="modal-foot"><button type="button" class="btn" data-action="refresh-bot-chat">${esc(c.botChatRefresh || "Refresh status")}</button><button type="submit" class="btn btn-gold" ${chat.pending || state.botSaving || !chat.permissionReady ? "disabled" : ""}>${esc(c.botChatSend || "Send")}</button></div></form>`;
+          })() : d ? `<form id="bot-editor-form" class="modal-form"><div class="modal-body"><fieldset style="border:0;padding:0;margin:0;min-width:0" ${state.botSaving ? "disabled" : ""}>
             <div class="field-group"><label class="field-label" for="bot-name">${esc(c.botName || "Bot name")}</label><input class="field-input" id="bot-name" name="name" value="${esc(d.name || "")}" required /></div>
+            <div class="field-group"><span class="field-label">${esc(c.externalBotAvatar || "Avatar")}</span>${renderBotAvatarPickerMarkup({
+              avatar: d.avatar || seedBotAvatar(d.name || ""),
+              seedName: d.name || "",
+              urlValue: d.avatarUrl || "",
+              copy: c,
+              escape: esc,
+              urlInputId: "bot-avatar-url",
+              urlInputName: "avatar",
+              urlMaxLength: 2048,
+              showUrlInput: true,
+              disabled: state.botSaving,
+            })}</div>
             <div class="field-group"><label class="field-label" for="bot-engine">${esc(c.templateEngineLabel || "Engine")}</label><select class="field-input" id="bot-engine" name="engine" required ${engineLocked ? "disabled" : ""}>${engine ? "" : `<option value="" selected disabled>${esc(c.noInstalledEnginesHint || "No installed AI engines available")}</option>`}${engine && !engineAvailable ? `<option value="${esc(engine)}" selected>${esc(engineLabel(engine))}</option>` : ""}${engines.map((item) => `<option value="${esc(item.engine)}"${item.engine === engine ? " selected" : ""}>${esc(engineLabel(item.engine))}</option>`).join("")}</select>${engineLocked ? `<input type="hidden" name="engine" value="${esc(engine)}" /><span class="field-hint">${esc(d.runtime?.sessionId ? c.botEngineLocked || "Switching engines requires session handoff" : c.botUnavailable || "Bot is not ready")}</span>` : ""}</div>
             <div class="field-group"><label class="field-label" for="bot-model">${esc(c.templateModelLabel || "Model")}</label><select class="field-input" id="bot-model" name="model"><option value="">${esc(UI_COPY.session.modelDefault || "Default")}</option>${d.defaultModel && engine === d.defaultEngine && !models.some((item) => item.id === d.defaultModel) ? `<option value="${esc(d.defaultModel)}" selected>${esc(modelDisplayLabel(engine, d.defaultModel))}</option>` : ""}${models.map((item) => `<option value="${esc(item.id)}"${item.id === d.defaultModel ? " selected" : ""}>${esc(modelDisplayLabel(engine, item.id))}</option>`).join("")}</select></div>
             <div class="field-group" id="bot-effort-group" ${efforts.length ? "" : 'style="display:none"'}><label class="field-label" for="bot-effort">${esc(UI_COPY.session.effortLabel || "Reasoning")}</label><select class="field-input" id="bot-effort" name="effort"><option value="">${esc(UI_COPY.session.effortDefault || "Default")}</option>${d.defaultEffort && engine === d.defaultEngine && !efforts.includes(d.defaultEffort) ? `<option value="${esc(d.defaultEffort)}" selected>${esc(d.defaultEffort)}</option>` : ""}${efforts.map((value) => `<option value="${esc(value)}"${value === d.defaultEffort ? " selected" : ""}>${esc(effortDisplayLabel(value))}</option>`).join("")}</select></div>
@@ -24672,7 +24866,21 @@ function renderModalsMarkup() {
             <div class="field-group"><label class="field-label" for="bot-memory">${esc(c.botMemory || "Memory")}</label><textarea class="field-input field-textarea" id="bot-memory" name="memory" maxlength="8000" rows="3">${esc(d.memory || "")}</textarea><span class="field-hint">${esc(c.botMemoryManual || "Automatic memory is unavailable; edit it manually")}</span></div>
             ${d.agentsSupported ? `<div class="field-group"><label class="field-label" for="bot-agents">${esc(c.botAgents || "Behavior rules (optional)")}</label><textarea class="field-input field-textarea" id="bot-agents" name="agents" rows="3">${esc(d.agents || "")}</textarea></div>` : ""}
           </fieldset></div><div class="modal-foot"><button type="button" class="btn" data-action="close-modals" ${state.botSaving ? "disabled" : ""}>${esc(c.cancelBtn || "Cancel")}</button><button class="btn btn-gold" type="submit" ${state.botSaving || (!perm?.selected && !canPreservePermission) ? "disabled" : ""}>${esc(state.botSaving ? wbCopy().filesSaving || "Saving..." : c.saveBtn || "Save")}</button></div></form>` : `
-          <div class="modal-body"><div class="room-tpl-list">${state.botList.map((bot) => bot.runtimeKind === "external" ? `<div class="mobile-contact-row is-split"><span class="mobile-contact-avatar">${externalBotAvatarUrl(bot.avatar) ? `<img src="${esc(externalBotAvatarUrl(bot.avatar))}" alt="" loading="lazy" referrerpolicy="no-referrer" />` : esc(String(bot.name || "B").slice(0, 2).toUpperCase())}</span><span class="mobile-contact-body"><span class="mobile-contact-title">${esc(bot.name || bot.botId)}</span><span class="mobile-contact-meta">${esc(c.externalBotExternal || "External Bot")}${bot.description ? ` · ${esc(bot.description)}` : ""}</span></span>${state.externalBotCaps ? `<button type="button" class="btn btn-compact" data-action="open-external-bot-details" data-bot-id="${esc(bot.botId)}">${esc(c.externalBotDetails)}</button>` : ""}</div>` : `<div class="mobile-contact-row is-split"><button type="button" class="mobile-contact-main-btn" data-action="chat-bot" data-bot-id="${esc(bot.botId)}" ${bot.enabled === false ? "disabled" : ""}>${esc(bot.name || bot.botId)}</button><button type="button" class="btn btn-compact" data-action="edit-bot" data-bot-id="${esc(bot.botId)}">${esc(c.botEdit || "Edit Bot")}</button></div>`).join("")}</div></div>
+          <div class="modal-body"><div class="room-tpl-list">${state.botList.map((bot) => {
+            const botState = resolveAvatarStateFromRuntime({ bot, runtime: bot.runtime });
+            const stateLabel = resolveBotStateLabel(botState, c);
+            const avatarHtml = `<span class="mobile-contact-avatar is-oba">${renderBotAvatarMarkup({
+              avatar: bot.avatar,
+              seedName: bot.name || bot.botId,
+              state: botState,
+              size: 34,
+              showStateDot: true,
+              copy: c,
+            })}</span>`;
+            return bot.runtimeKind === "external"
+              ? `<div class="mobile-contact-row is-split">${avatarHtml}<span class="mobile-contact-body"><span class="mobile-contact-title">${esc(bot.name || bot.botId)}</span><span class="mobile-contact-meta">${esc(c.externalBotExternal || "External Bot")} · ${esc(stateLabel)}${bot.description ? ` · ${esc(bot.description)}` : ""}</span></span>${state.externalBotCaps ? `<button type="button" class="btn btn-compact" data-action="open-external-bot-details" data-bot-id="${esc(bot.botId)}">${esc(c.externalBotDetails)}</button>` : ""}</div>`
+              : `<div class="mobile-contact-row is-split"><button type="button" class="mobile-contact-main-btn" data-action="chat-bot" data-bot-id="${esc(bot.botId)}" ${bot.enabled === false ? "disabled" : ""}>${avatarHtml}<span class="mobile-contact-body"><span class="mobile-contact-title">${esc(bot.name || bot.botId)}</span><span class="mobile-contact-meta">${esc(bot.enabled === false ? c.botUnavailable || "Bot is not ready" : bot.defaultEngine ? engineLabel(bot.defaultEngine) : "Bot")} · ${esc(stateLabel)}</span></span></button><button type="button" class="btn btn-compact" data-action="edit-bot" data-bot-id="${esc(bot.botId)}">${esc(c.botEdit || "Edit Bot")}</button></div>`;
+          }).join("")}</div></div>
           <div class="modal-foot"><button type="button" class="btn btn-gold" data-action="create-bot">${esc(state.externalBotCaps ? `${c.botCreate} (${c.externalBotLocal})` : c.botCreate || "Create Bot")}</button>${state.externalBotCaps ? `<button type="button" class="btn" data-action="create-external-bot">${esc(c.externalBotCreate)}</button>` : ""}</div>`}
         </div>
       </div>`;
@@ -25587,7 +25795,8 @@ function render({ skipHistorySync = false } = {}) {
   const externalForm = state.externalBotCreate && !state.externalBotCreate.guide && !state.externalBotCreate.uncertain
     ? document.getElementById("external-bot-create-form") : null;
   const externalDraft = externalForm ? {
-    values: [...externalForm.querySelectorAll("input, textarea")].map((item) => ({ value: item.value, checked: item.checked })),
+    values: [...externalForm.querySelectorAll("input, textarea")].filter((item) => item.type !== "file").map((item) => ({ value: item.value, checked: item.checked })),
+    advancedOpen: Boolean(externalForm.querySelector("#external-bot-advanced")?.open),
     focusId: externalForm.contains(document.activeElement) ? document.activeElement.id : "",
     scrollTop: externalForm.querySelector(".modal-body")?.scrollTop || 0,
   } : null;
@@ -25913,10 +26122,12 @@ function render({ skipHistorySync = false } = {}) {
   if (externalDraft) {
     const restored = document.getElementById("external-bot-create-form");
     if (restored) {
-      restored.querySelectorAll("input, textarea").forEach((item, index) => {
+      restored.querySelectorAll("input, textarea").filter((item) => item.type !== "file").forEach((item, index) => {
         const old = externalDraft.values[index];
         if (old) { item.value = old.value; item.checked = old.checked; }
       });
+      const adv = restored.querySelector("#external-bot-advanced");
+      if (adv) adv.open = externalDraft.advancedOpen;
       const body = restored.querySelector(".modal-body");
       if (body) body.scrollTop = externalDraft.scrollTop;
       if (externalDraft.focusId) document.getElementById(externalDraft.focusId)?.focus({ preventScroll: true });
@@ -25951,6 +26162,7 @@ function render({ skipHistorySync = false } = {}) {
   bindTimelineScrollTracker();
   bindPaneResizers();
   syncAllManagedImagesInContainer(root);
+  syncBotAvatarHosts(root);
   const sessPaneEl = document.querySelector(".session-pane");
   if (sessPaneEl && !sessPaneEl.dataset.freezeBound) {
     sessPaneEl.dataset.freezeBound = "1";
@@ -27694,6 +27906,69 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
+  if (action === "room-create-preset-template") {
+    const presetKey = String(actionEl.dataset.preset || "").trim();
+    const spec = getPresetTemplateSpecs(roomCopy()).find((item) => item.preset === presetKey && !item.isExternal);
+    if (!spec) return;
+    const engines = (state.engines || [])
+      .filter((e) => e?.engine && (e.available || e.installed || e.cliInstalled || e.desktopInstalled))
+      .map((e) => e.engine);
+    const engine = engines[0] || "auto";
+    const res = await apiFetch("/api/ui/bot-templates", {
+      method: "POST",
+      body: JSON.stringify({
+        name: spec.name,
+        engine,
+        restrictedSandbox: Boolean(spec.restrictedSandbox),
+        rolePrompt: spec.rolePrompt || "",
+        meta: { preset: spec.preset, role: spec.role || "worker", avatar: spec.avatar },
+      }),
+    });
+    if (res.ok && res.data?.template) {
+      pushToast((roomCopy().templateSavedToast || 'Template "{name}" saved').replace("{name}", res.data.template.name));
+      await refreshRoomsList({ silent: false });
+      render();
+    } else {
+      pushToast(res.data?.error || "Failed to save template", true);
+    }
+    return;
+  }
+
+  if (action === "room-create-preset-external-bot") {
+    if (isRemoteDeviceSelected()) return;
+    if (!state.externalBotCaps) {
+      try {
+        const capRes = await apiFetch("/api/ui/bots/external/capabilities", { timeoutMs: HTTP_EXTERNAL_BOT_TIMEOUT_MS });
+        state.externalBotCaps = capRes?.ok ? externalBotCapabilities(capRes.data) : null;
+      } catch {
+        state.externalBotCaps = null;
+      }
+    }
+    if (!state.externalBotCaps) {
+      pushToast(roomCopy().tplPresetUnavailable || "Configure a public HTTPS URL for external bots first", true);
+      return;
+    }
+    stopExternalBotDetailPoll();
+    state.roomModal = "";
+    state.botEditor = null;
+    state.botChat = null;
+    state.externalBotDetail = null;
+    const defaultName = roomCopy().externalBotExternal || "External Bot";
+    state.externalBotCreate = {
+      requestId: createClientMsgId(),
+      guide: "",
+      uncertain: false,
+      name: defaultName,
+      avatar: seedBotAvatar(defaultName),
+      avatarUrl: "",
+      avatarDirty: false,
+    };
+    state.botManagerOpen = true;
+    render({ skipHistorySync: true });
+    document.getElementById("external-bot-name")?.focus();
+    return;
+  }
+
   if (action === "room-open-bind-modal") {
     state.roomModal = "bind-member";
     render();
@@ -27891,13 +28166,70 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
+  if (action === "bot-avatar-select-shape" || action === "bot-avatar-select-color" || action === "bot-avatar-select-material" || action === "bot-avatar-shuffle" || action === "bot-avatar-reset-generated") {
+    const ctx = getActiveAvatarPickerContext();
+    if (!ctx || state.botSaving) return;
+    const seedName = document.getElementById(ctx.nameInputId)?.value ?? ctx.target.name ?? ctx.defaultSeed;
+    const current = resolveBotAvatarConfig(ctx.target.avatar, seedName);
+    const baseCfg = current.kind === "open-bot-avatar" ? current : seedBotAvatar(seedName);
+    if (action === "bot-avatar-select-shape") {
+      const shapeId = String(actionEl.dataset.shapeId || "").trim();
+      const shape = getGalleryAvatarById(shapeId) || baseCfg.definition;
+      ctx.target.avatar = { kind: "open-bot-avatar", definition: shape, color: baseCfg.color, material: baseCfg.material || "flat" };
+      ctx.target.avatarUrl = "";
+      ctx.target.avatarDirty = true;
+    } else if (action === "bot-avatar-select-color") {
+      const color = String(actionEl.dataset.color || "").trim() || baseCfg.color;
+      ctx.target.avatar = { kind: "open-bot-avatar", definition: baseCfg.definition, color, material: baseCfg.material || "flat" };
+      ctx.target.avatarUrl = "";
+      ctx.target.avatarDirty = true;
+    } else if (action === "bot-avatar-select-material") {
+      const material = String(actionEl.dataset.material || "flat").trim();
+      ctx.target.avatar = { kind: "open-bot-avatar", definition: baseCfg.definition, color: baseCfg.color, material };
+      ctx.target.avatarUrl = "";
+      ctx.target.avatarDirty = true;
+    } else if (action === "bot-avatar-shuffle") {
+      ctx.target.avatar = randomBotAvatar({
+        excludeShapeId: baseCfg.definition.id,
+        excludeColor: baseCfg.color,
+        material: baseCfg.material || "flat",
+      });
+      ctx.target.avatarUrl = "";
+      ctx.target.avatarDirty = true;
+    } else if (action === "bot-avatar-reset-generated") {
+      ctx.target.avatar = seedBotAvatar(seedName);
+      ctx.target.avatarUrl = "";
+      ctx.target.avatarDirty = false;
+    }
+    const urlInput = document.getElementById(ctx.urlInputId);
+    if (urlInput) urlInput.value = ctx.target.avatarUrl || "";
+    syncAvatarPickerInForm(ctx, { replaceWholePicker: true });
+    return;
+  }
+
+  if (action === "bot-avatar-upload-trigger") {
+    const ctx = getActiveAvatarPickerContext();
+    const fileInput = ctx?.form?.querySelector('[data-oba-file-input="1"]');
+    if (fileInput && !state.botSaving) fileInput.click();
+    return;
+  }
+
   if (action === "create-external-bot") {
     if (!state.externalBotCaps || isRemoteDeviceSelected() || state.botSaving) return;
     stopExternalBotDetailPoll();
     state.botEditor = null;
     state.botChat = null;
     state.externalBotDetail = null;
-    state.externalBotCreate = { requestId: createClientMsgId(), guide: "", uncertain: false };
+    const defaultName = roomCopy().externalBotExternal || "External Bot";
+    state.externalBotCreate = {
+      requestId: createClientMsgId(),
+      guide: "",
+      uncertain: false,
+      name: defaultName,
+      avatar: seedBotAvatar(defaultName),
+      avatarUrl: "",
+      avatarDirty: false,
+    };
     render({ skipHistorySync: true });
     document.getElementById("external-bot-name")?.focus();
     return;
@@ -27998,7 +28330,19 @@ document.addEventListener("click", async (e) => {
     const stored = state.botDeliveries.get(botDeliveryKey(id));
     const pending = stored && /^[a-zA-Z0-9_-]{1,128}$/.test(String(stored.id || "")) && ["session", "messages"].includes(stored.endpoint) ? stored : null;
     state.botEditor = null;
-    state.botChat = { id, name: result.data.bot.name || id, runtime: result.data.runtime || {}, permissions: result.data.bot.permissions || {}, permissionReady: !result.data.runtime?.sessionId, timeline: [], draft: "", pending };
+    state.botChat = {
+      id,
+      name: result.data.bot.name || id,
+      avatar: result.data.bot.avatar || "",
+      avatarState: result.data.avatarState || "idle",
+      enabled: result.data.bot.enabled,
+      runtime: result.data.runtime || {},
+      permissions: result.data.bot.permissions || {},
+      permissionReady: !result.data.runtime?.sessionId,
+      timeline: [],
+      draft: "",
+      pending,
+    };
     state.botManagerOpen = true;
     render({ skipHistorySync: true });
     await refreshBotChat();
@@ -28035,10 +28379,29 @@ document.addEventListener("click", async (e) => {
         return;
       }
       if (result.data.bot.runtimeKind === "external") return;
-      state.botEditor = { ...result.data.bot, originalEngine: result.data.bot.defaultEngine || "", runtime: result.data.runtime, soul: result.data.soul || "", memory: result.data.memory || "", agentsSupported: typeof result.data.agents === "string", agents: result.data.agents || "" };
+      state.botEditor = {
+        ...result.data.bot,
+        originalEngine: result.data.bot.defaultEngine || "",
+        runtime: result.data.runtime,
+        soul: result.data.soul || "",
+        memory: result.data.memory || "",
+        agentsSupported: typeof result.data.agents === "string",
+        agents: result.data.agents || "",
+        avatar: result.data.bot.avatar || seedBotAvatar(result.data.bot.name || id),
+        avatarUrl: safeAvatarImageUrl(result.data.bot.avatar),
+        avatarDirty: Boolean(result.data.bot.avatar),
+      };
       state.botManagerOpen = true;
     } else {
-      state.botEditor = { name: "", soul: "", memory: "", permissions: { engineModes: {} } };
+      state.botEditor = {
+        name: "",
+        soul: "",
+        memory: "",
+        permissions: { engineModes: {} },
+        avatar: seedBotAvatar(""),
+        avatarUrl: "",
+        avatarDirty: false,
+      };
     }
     render({ skipHistorySync: true });
     const engine = document.getElementById("bot-engine")?.value || "";
@@ -31304,6 +31667,33 @@ document.addEventListener("change", async (e) => {
     state.externalContactEditDraft.defaultEngine = e.target.value;
     return;
   }
+  if (e.target instanceof HTMLInputElement && e.target.dataset?.obaFileInput === "1") {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    const ctx = getActiveAvatarPickerContext();
+    if (!file || !ctx || state.botSaving) return;
+    if (!/^image\/(?:png|jpeg|webp)$/i.test(String(file.type || ""))) {
+      pushToast(roomCopy().botAvatarUploadFailed || "Image upload failed; use PNG, JPEG, or WebP", true);
+      return;
+    }
+    try {
+      const payload = await compressImageFileForBotAvatar(file);
+      const res = await apiFetch("/api/ui/bots/avatar-upload", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok || !res.data?.url) throw new Error(res.data?.error || "upload failed");
+      ctx.target.avatar = res.data.url;
+      ctx.target.avatarUrl = res.data.url;
+      ctx.target.avatarDirty = true;
+      const urlInput = document.getElementById(ctx.urlInputId);
+      if (urlInput) urlInput.value = res.data.url;
+      syncAvatarPickerInForm(ctx, { replaceWholePicker: true });
+    } catch {
+      pushToast(roomCopy().botAvatarUploadFailed || "Image upload failed; use PNG, JPEG, or WebP", true);
+    }
+    return;
+  }
   if (e.target.id === "bot-engine" || e.target.id === "bot-model") {
     const engine = document.getElementById("bot-engine")?.value || "";
     const model = document.getElementById("bot-model");
@@ -31521,6 +31911,27 @@ document.addEventListener("input", async (e) => {
   if (state.botEditor && ["bot-name", "bot-soul", "bot-memory", "bot-agents"].includes(e.target.id)) {
     const key = e.target.id === "bot-name" ? "name" : e.target.id === "bot-soul" ? "soul" : e.target.id === "bot-memory" ? "memory" : "agents";
     state.botEditor[key] = e.target.value;
+    if (e.target.id === "bot-name" && !state.botEditor.avatarDirty && !state.botEditor.avatarUrl) {
+      state.botEditor.avatar = seedBotAvatar(e.target.value);
+      syncAvatarPickerInForm(getActiveAvatarPickerContext(), { replaceWholePicker: false });
+    }
+    return;
+  }
+  if (state.externalBotCreate && e.target.id === "external-bot-name") {
+    state.externalBotCreate.name = e.target.value;
+    if (!state.externalBotCreate.avatarDirty && !state.externalBotCreate.avatarUrl) {
+      state.externalBotCreate.avatar = seedBotAvatar(e.target.value);
+      syncAvatarPickerInForm(getActiveAvatarPickerContext(), { replaceWholePicker: false });
+    }
+    return;
+  }
+  if (e.target.id === "bot-avatar-url" || e.target.id === "external-bot-avatar") {
+    const ctx = getActiveAvatarPickerContext();
+    if (ctx) {
+      ctx.target.avatarUrl = e.target.value;
+      ctx.target.avatarDirty = Boolean(String(e.target.value || "").trim()) || ctx.target.avatarDirty;
+      syncAvatarPickerInForm(ctx, { replaceWholePicker: false });
+    }
     return;
   }
   if (e.target.id === "bot-chat-input" && state.botChat) {
@@ -33112,8 +33523,24 @@ document.addEventListener("submit", async (e) => {
     const effort = effortGroup?.style.display === "none" && d.defaultEngine === engine && d.defaultModel === model ? d.defaultEffort || "" : String(fd.get("effort") || "");
     const engineModes = { ...(d.permissions?.engineModes || {}) };
     if (mode) engineModes[engine] = mode;
-    const body = { name, defaultEngine: engine, defaultModel: model, defaultEffort: effort, permissions: { engineModes } };
-    Object.assign(d, { name, defaultEngine: engine, defaultModel: model, defaultEffort: effort, soul: String(fd.get("soul") || ""), memory: String(fd.get("memory") || ""), ...(d.agentsSupported ? { agents: String(fd.get("agents") || "") } : {}) });
+    const rawAvatarUrl = String(fd.get("avatar") || "").trim();
+    const rawAvatarConfig = String(fd.get("avatarConfig") || "").trim();
+    let avatarValue = seedBotAvatar(name);
+    if (rawAvatarUrl) {
+      const safeUrl = safeAvatarImageUrl(rawAvatarUrl);
+      if (!safeUrl) {
+        pushToast(roomCopy().botAvatarUploadFailed || "Invalid avatar URL", true);
+        return;
+      }
+      avatarValue = safeUrl;
+    } else if (rawAvatarConfig) {
+      try {
+        const parsed = JSON.parse(rawAvatarConfig);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) avatarValue = parsed;
+      } catch {}
+    }
+    const body = { name, avatar: avatarValue, defaultEngine: engine, defaultModel: model, defaultEffort: effort, permissions: { engineModes } };
+    Object.assign(d, { name, avatar: avatarValue, avatarUrl: rawAvatarUrl, defaultEngine: engine, defaultModel: model, defaultEffort: effort, soul: String(fd.get("soul") || ""), memory: String(fd.get("memory") || ""), ...(d.agentsSupported ? { agents: String(fd.get("agents") || "") } : {}) });
     state.botSaving = true;
     render({ skipHistorySync: true });
     try {
