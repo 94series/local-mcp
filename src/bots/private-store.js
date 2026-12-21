@@ -19,26 +19,33 @@ function unavailable() {
 const WINDOWS_SCRIPT = String.raw`
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-Add-Type -AssemblyName System.Security
-$identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+[void][Reflection.Assembly]::Load('System.Security, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a')
+[void][Reflection.Assembly]::Load('System.Web.Extensions, Version=4.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35')
+$jsonSer = New-Object System.Web.Script.Serialization.JavaScriptSerializer
+$jsonSer.MaxJsonLength = 1048576
+$sidType = [Security.Principal.SecurityIdentifier]
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $user = $identity.User
-$system = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')
+$system = New-Object Security.Principal.SecurityIdentifier('S-1-5-18')
 $admin = 'S-1-5-32-544'
-$isAdmin = (New-Object System.Security.Principal.WindowsPrincipal($identity)).IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)
+$isAdmin = (New-Object Security.Principal.WindowsPrincipal($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+function Field($d, [string]$k) {
+  if ($null -ne $d -and $d.ContainsKey($k) -and $null -ne $d[$k]) { return [string]$d[$k] }
+  return ''
+}
 function SamePath([string]$a, [string]$b) {
   return [string]::Equals([IO.Path]::GetFullPath($a).TrimEnd('\'), [IO.Path]::GetFullPath($b).TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)
 }
-function AclSid($rule) { return $rule.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value }
 function CheckParent([string]$p, [bool]$root) {
-  $item = Get-Item -LiteralPath $p -Force
-  if (-not $item.PSIsContainer -or (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)) { throw 'unsafe directory' }
-  $acl = Get-Acl -LiteralPath $p
-  $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+  $attrs = [IO.File]::GetAttributes($p)
+  if ((($attrs -band [IO.FileAttributes]::Directory) -eq 0) -or (($attrs -band [IO.FileAttributes]::ReparsePoint) -ne 0)) { throw 'unsafe directory' }
+  $acl = [IO.Directory]::GetAccessControl($p)
+  $owner = $acl.GetOwner($sidType).Value
   $trustedInstaller = 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
   if ($owner -ne $user.Value -and $owner -ne $system.Value -and $owner -ne $admin -and $owner -ne $trustedInstaller) { throw 'unsafe parent owner' }
-  foreach ($rule in $acl.Access) {
+  foreach ($rule in $acl.GetAccessRules($true, $true, $sidType)) {
     if ($rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow -or ($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly)) { continue }
-    $sid = AclSid $rule
+    $sid = $rule.IdentityReference.Value
     if ($sid -eq $user.Value -or $sid -eq $system.Value -or $sid -eq $admin) { continue }
     $mask = [BitConverter]::ToUInt32([BitConverter]::GetBytes([int]$rule.FileSystemRights), 0)
     # The system drive root may allow creating new unrelated names, but must
@@ -48,15 +55,16 @@ function CheckParent([string]$p, [bool]$root) {
   }
 }
 function CheckPrivate([string]$p, [bool]$directory) {
-  $item = Get-Item -LiteralPath $p -Force
-  if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or $item.PSIsContainer -ne $directory) { throw 'unsafe private entry' }
-  $acl = Get-Acl -LiteralPath $p
+  $attrs = [IO.File]::GetAttributes($p)
+  $isDir = (($attrs -band [IO.FileAttributes]::Directory) -ne 0)
+  if ((($attrs -band [IO.FileAttributes]::ReparsePoint) -ne 0) -or ($isDir -ne $directory)) { throw 'unsafe private entry' }
+  $acl = if ($directory) { [IO.Directory]::GetAccessControl($p) } else { [IO.File]::GetAccessControl($p) }
   if ($directory -and -not $acl.AreAccessRulesProtected) { throw 'unprotected private directory' }
-  $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+  $owner = $acl.GetOwner($sidType).Value
   if ($owner -ne $user.Value -and -not ($isAdmin -and $owner -eq $admin)) { throw 'wrong owner' }
   $seenUser = $false
-  foreach ($rule in $acl.Access) {
-    $sid = AclSid $rule
+  foreach ($rule in $acl.GetAccessRules($true, $true, $sidType)) {
+    $sid = $rule.IdentityReference.Value
     if ($sid -ne $user.Value -and $sid -ne $system.Value) { throw 'unexpected private principal' }
     if ($rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { throw 'unexpected private rule' }
     if ($sid -eq $user.Value -and ($rule.FileSystemRights -band [Security.AccessControl.FileSystemRights]::FullControl) -eq [Security.AccessControl.FileSystemRights]::FullControl) { $seenUser = $true }
@@ -66,33 +74,36 @@ function CheckPrivate([string]$p, [bool]$directory) {
 function Verify([bool]$create, $req) {
   $realProfile = [Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)
   if (-not $realProfile) { throw 'invalid profile' }
-  $sandboxRoot = [string]$req.testSandboxRoot
+  $sandboxRoot = Field $req 'testSandboxRoot'
+  $testNs = Field $req 'testNamespace'
+  $reqHome = Field $req 'home'
+  $reqDir = Field $req 'directory'
   if ($sandboxRoot) {
-    if ([string]$req.testNamespace -notmatch '^[a-f0-9]{32}$') { throw 'invalid test namespace' }
-    if ((SamePath $sandboxRoot $realProfile) -or (SamePath $sandboxRoot (Join-Path $realProfile 'AppData\Local'))) { throw 'unsafe sandbox root' }
-    $realDot = (Join-Path $realProfile '.local-mcp').TrimEnd('\') + '\'
+    if ($testNs -notmatch '^[a-f0-9]{32}$') { throw 'invalid test namespace' }
+    if ((SamePath $sandboxRoot $realProfile) -or (SamePath $sandboxRoot ([IO.Path]::Combine($realProfile, 'AppData\Local')))) { throw 'unsafe sandbox root' }
+    $realDot = ([IO.Path]::Combine($realProfile, '.local-mcp')).TrimEnd('\') + '\'
     $sandboxFull = [IO.Path]::GetFullPath($sandboxRoot).TrimEnd('\') + '\'
     if ($sandboxFull.StartsWith($realDot, [StringComparison]::OrdinalIgnoreCase)) { throw 'unsafe sandbox root' }
-    $sandboxItem = Get-Item -LiteralPath $sandboxRoot -Force
-    if (-not $sandboxItem.PSIsContainer -or (($sandboxItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)) { throw 'unsafe sandbox root' }
+    $sandboxAttrs = [IO.File]::GetAttributes($sandboxRoot)
+    if ((($sandboxAttrs -band [IO.FileAttributes]::Directory) -eq 0) -or (($sandboxAttrs -band [IO.FileAttributes]::ReparsePoint) -ne 0)) { throw 'unsafe sandbox root' }
     $root = [IO.Path]::GetPathRoot($sandboxRoot)
     $drive = New-Object IO.DriveInfo($root)
     if ($drive.DriveType -ne [IO.DriveType]::Fixed -or $root.StartsWith('\\')) { throw 'non-local drive' }
-    $sandboxAcl = Get-Acl -LiteralPath $sandboxRoot
-    $sandboxOwner = $sandboxAcl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+    $sandboxAcl = [IO.Directory]::GetAccessControl($sandboxRoot)
+    $sandboxOwner = $sandboxAcl.GetOwner($sidType).Value
     if ($sandboxOwner -ne $user.Value -and $sandboxOwner -ne $system.Value -and $sandboxOwner -ne $admin) { throw 'unsafe sandbox owner' }
-    $private = Join-Path $sandboxRoot "LocalMCP-BotAuthority-Test-$($req.testNamespace)"
-    if (-not (SamePath $private $req.directory)) { throw 'invalid private path' }
+    $private = [IO.Path]::Combine($sandboxRoot, "LocalMCP-BotAuthority-Test-$testNs")
+    if (-not (SamePath $private $reqDir)) { throw 'invalid private path' }
   } else {
-    if (-not (SamePath $realProfile $req.home)) { throw 'invalid profile' }
+    if (-not (SamePath $realProfile $reqHome)) { throw 'invalid profile' }
     $root = [IO.Path]::GetPathRoot($realProfile)
     $drive = New-Object IO.DriveInfo($root)
     if ($drive.DriveType -ne [IO.DriveType]::Fixed -or $root.StartsWith('\\')) { throw 'non-local drive' }
-    $local = Join-Path $realProfile 'AppData\Local'
+    $local = [IO.Path]::Combine($realProfile, 'AppData\Local')
     $name = 'LocalMCP-BotAuthority'
-    if ($req.testNamespace) { throw 'unexpected test namespace' }
-    $private = Join-Path $local $name
-    if (-not (SamePath $private $req.directory)) { throw 'invalid private path' }
+    if ($testNs) { throw 'unexpected test namespace' }
+    $private = [IO.Path]::Combine($local, $name)
+    if (-not (SamePath $private $reqDir)) { throw 'invalid private path' }
     $parts = @()
     $cursor = $local
     while ($cursor) {
@@ -104,9 +115,9 @@ function Verify([bool]$create, $req) {
     [array]::Reverse($parts)
     foreach ($part in $parts) { CheckParent $part (SamePath $part $root) }
   }
-  if (-not (Test-Path -LiteralPath $private)) {
+  if (-not [IO.Directory]::Exists($private)) {
     if (-not $create) { throw 'missing private directory' }
-    [IO.Directory]::CreateDirectory($private) | Out-Null
+    [void][IO.Directory]::CreateDirectory($private)
     $security = New-Object Security.AccessControl.DirectorySecurity
     $security.SetAccessRuleProtection($true, $false)
     $security.SetOwner($user)
@@ -118,9 +129,10 @@ function Verify([bool]$create, $req) {
     [IO.Directory]::SetAccessControl($private, $security)
   }
   CheckPrivate $private $true
-  foreach ($item in (Get-ChildItem -LiteralPath $private -Force)) {
-    if ($item.Name -notin @('authority.sqlite', 'authority.sqlite-wal', 'authority.sqlite-shm', 'authority.sqlite-journal')) { throw 'unexpected private file' }
-    CheckPrivate $item.FullName $false
+  foreach ($entry in [IO.Directory]::EnumerateFileSystemEntries($private)) {
+    $entryName = [IO.Path]::GetFileName($entry)
+    if ($entryName -notin @('authority.sqlite', 'authority.sqlite-wal', 'authority.sqlite-shm', 'authority.sqlite-journal')) { throw 'unexpected private file' }
+    CheckPrivate $entry $false
   }
 }
 [Console]::InputEncoding = [Text.Encoding]::UTF8
@@ -130,15 +142,16 @@ function Verify([bool]$create, $req) {
 while ($null -ne ($line = [Console]::In.ReadLine())) {
   if (-not $line) { continue }
   try {
-    $inputJson = $line | ConvertFrom-Json
-    if ($inputJson.operation -eq 'verify' -or $inputJson.operation -eq 'create') {
-      Verify ($inputJson.operation -eq 'create') $inputJson
+    $inputJson = $jsonSer.DeserializeObject($line)
+    $op = Field $inputJson 'operation'
+    if ($op -eq 'verify' -or $op -eq 'create') {
+      Verify ($op -eq 'create') $inputJson
       [Console]::Out.WriteLine('OK:ok')
       [Console]::Out.Flush()
-    } elseif ($inputJson.operation -eq 'seal' -or $inputJson.operation -eq 'unseal') {
-      $bytes = [Convert]::FromBase64String([string]$inputJson.value)
+    } elseif ($op -eq 'seal' -or $op -eq 'unseal') {
+      $bytes = [Convert]::FromBase64String((Field $inputJson 'value'))
       $scope = [Security.Cryptography.DataProtectionScope]::CurrentUser
-      if ($inputJson.operation -eq 'seal') { $result = [Security.Cryptography.ProtectedData]::Protect($bytes, $null, $scope) }
+      if ($op -eq 'seal') { $result = [Security.Cryptography.ProtectedData]::Protect($bytes, $null, $scope) }
       else { $result = [Security.Cryptography.ProtectedData]::Unprotect($bytes, $null, $scope) }
       [Console]::Out.WriteLine('OK:' + [Convert]::ToBase64String($result))
       [Console]::Out.Flush()
@@ -156,24 +169,32 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
 function buildWindowsDiagScript(baseScript) {
   return baseScript
     .replace(
+      "$ProgressPreference = 'SilentlyContinue'",
+      "$ProgressPreference = 'SilentlyContinue'\n[Console]::Error.WriteLine('DIAG:8')"
+    )
+    .replace(
+      "[Console]::Out.WriteLine('READY')",
+      "[Console]::Error.WriteLine('DIAG:9')\n[Console]::Out.WriteLine('READY')"
+    )
+    .replace(
       "while ($null -ne ($line = [Console]::In.ReadLine())) {",
       "while ($null -ne ($line = [Console]::In.ReadLine())) { [Console]::Error.WriteLine('DIAG:10')"
     )
     .replace(
-      "    $inputJson = $line | ConvertFrom-Json",
-      "    $inputJson = $line | ConvertFrom-Json\n    [Console]::Error.WriteLine('DIAG:11')"
+      "    $inputJson = $jsonSer.DeserializeObject($line)",
+      "    $inputJson = $jsonSer.DeserializeObject($line)\n    [Console]::Error.WriteLine('DIAG:11')"
     )
     .replace(
-      "    if ($inputJson.operation -eq 'verify' -or $inputJson.operation -eq 'create') {",
-      "    if ($inputJson.operation -eq 'verify' -or $inputJson.operation -eq 'create') {\n      [Console]::Error.WriteLine('DIAG:12')"
+      "    if ($op -eq 'verify' -or $op -eq 'create') {",
+      "    if ($op -eq 'verify' -or $op -eq 'create') {\n      [Console]::Error.WriteLine('DIAG:12')"
     )
     .replace(
-      "    $sandboxItem = Get-Item -LiteralPath $sandboxRoot -Force",
-      "    $sandboxItem = Get-Item -LiteralPath $sandboxRoot -Force\n    [Console]::Error.WriteLine('DIAG:13')"
+      "    $sandboxAttrs = [IO.File]::GetAttributes($sandboxRoot)",
+      "    $sandboxAttrs = [IO.File]::GetAttributes($sandboxRoot)\n    [Console]::Error.WriteLine('DIAG:13')"
     )
     .replace(
-      "    $sandboxAcl = Get-Acl -LiteralPath $sandboxRoot",
-      "    [Console]::Error.WriteLine('DIAG:14')\n    $sandboxAcl = Get-Acl -LiteralPath $sandboxRoot\n    [Console]::Error.WriteLine('DIAG:15')"
+      "    $sandboxAcl = [IO.Directory]::GetAccessControl($sandboxRoot)",
+      "    [Console]::Error.WriteLine('DIAG:14')\n    $sandboxAcl = [IO.Directory]::GetAccessControl($sandboxRoot)\n    [Console]::Error.WriteLine('DIAG:15')"
     )
     .replace(
       "    [IO.Directory]::SetAccessControl($private, $security)",
