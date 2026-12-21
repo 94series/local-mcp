@@ -535,11 +535,10 @@ test("slimmed MCP context keeps tools/list under 16KB, prunes cross-platform too
   assert.deepEqual(secretTools.find((tool) => tool.name === "read_file").annotations, {
     readOnlyHint: true, destructiveHint: false, openWorldHint: false, idempotentHint: true,
   });
-  assert.deepEqual(secretTools.find((tool) => tool.name === "desktop_inspect").annotations, {
-    readOnlyHint: true, openWorldHint: false, destructiveHint: false, idempotentHint: true,
-  });
-  assert.deepEqual({ ...annotationDefaults, ...secretTools.find((tool) => tool.name === "desktop_act").annotations }, {
-    readOnlyHint: false, destructiveHint: true, openWorldHint: false, idempotentHint: false,
+  assert.equal(secretTools.some((tool) => tool.name === "desktop_inspect"), false);
+  assert.equal(secretTools.some((tool) => tool.name === "desktop_act"), false);
+  assert.deepEqual({ ...annotationDefaults, ...secretTools.find((tool) => tool.name === "computer").annotations }, {
+    readOnlyHint: false, destructiveHint: true, openWorldHint: true, idempotentHint: false,
   });
   for (const name of ["localmcp_info", "agent_project", "agent_register"]) {
     for (const tools of [secretTools, oauthTools]) {

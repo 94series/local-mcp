@@ -119,8 +119,9 @@ test("take_screenshot schema obeys 15800B limit, description gate, and Ajv valid
     const totalBytes = Buffer.byteLength(JSON.stringify(descriptors), "utf8");
     assert.ok(totalBytes < 15800, `${platform} descriptorsFor=${totalBytes}B must stay < 15800B`);
 
-    const ts = descriptors.find((d) => d.name === "take_screenshot");
-    assert.ok(ts, `${platform} missing take_screenshot descriptor`);
+    const ts = descriptors.find((d) => d.name === "computer");
+    assert.ok(ts, `${platform} missing computer descriptor`);
+    assert.equal(descriptors.some((d) => d.name === "take_screenshot"), false, `${platform} should hide take_screenshot`);
     assert.equal(ts.inputSchema.additionalProperties, false);
     assert.deepEqual(ts.inputSchema.properties.window_id, { type: "integer", minimum: 1 });
     assert.deepEqual(ts.inputSchema.properties.app, { type: "string", minLength: 1 });

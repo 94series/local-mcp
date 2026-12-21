@@ -12,6 +12,7 @@ import { auditJsonByteLength } from "../core/audit.js";
 import { platformLabel } from "../core/config.js";
 import { corsHeaders, errorResult, okResult, sendJson } from "../core/protocol.js";
 import { acceptWebSocketUpgrade, computeWebSocketAccept, encodeWsFrame } from "../core/ws-server.js";
+import { READONLY_COMPUTER_ACTIONS } from "../tools/computer.js";
 
 const DEFAULT_RPC_TIMEOUT_MS = 30_000;
 const MAX_RPC_TIMEOUT_MS = 130_000;
@@ -114,6 +115,17 @@ export function classifyToolPermission(toolName, args = {}) {
 
   if (READONLY_ALLOWED_TOOLS.has(name)) {
     return { allowedInReadonly: true, reason: "" };
+  }
+
+  if (name === "computer") {
+    const action = typeof safeArgs.action === "string" ? safeArgs.action.trim().toLowerCase() : "";
+    if (READONLY_COMPUTER_ACTIONS.has(action)) {
+      return { allowedInReadonly: true, reason: "" };
+    }
+    return {
+      allowedInReadonly: false,
+      reason: `computer action '${action || "unknown"}' mutates desktop state and is blocked in readonly mode.`,
+    };
   }
 
   if (name === "localmcp_info") {

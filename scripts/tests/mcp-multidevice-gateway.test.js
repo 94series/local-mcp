@@ -369,6 +369,10 @@ test("single-machine mode keeps tools/list 100% identical with zero token bloat,
   assert.equal(classifyToolPermission("write_file", { path: "a.txt", content: "x" }).allowedInReadonly, false);
   assert.equal(classifyToolPermission("run_command", { command: ["node", "-v"] }).allowedInReadonly, false);
   assert.equal(classifyToolPermission("mouse_click", { x: 1, y: 1 }).allowedInReadonly, false);
+  assert.equal(classifyToolPermission("computer", { action: "windows" }).allowedInReadonly, true);
+  assert.equal(classifyToolPermission("computer", { action: "screenshot" }).allowedInReadonly, true);
+  assert.equal(classifyToolPermission("computer", { action: "click", x: 1, y: 1 }).allowedInReadonly, false);
+  assert.equal(classifyToolPermission("computer", { action: "batch", steps: [{ action: "windows" }] }).allowedInReadonly, false);
   assert.equal(classifyToolPermission("agent_dispatch", { prompt: "do work" }).allowedInReadonly, false);
   assert.equal(classifyToolPermission("transfer_file", { action: "stat", path: "a" }).allowedInReadonly, true);
   assert.equal(classifyToolPermission("transfer_file", { path: "a" }).allowedInReadonly, true);
@@ -568,6 +572,7 @@ test("dual real server instances route MCP tools, enforce target readonly & allo
     ["write_file", { device: "mac-b", path: "pwn.txt", content: "nope" }],
     ["run_command", { device: "mac-b", command: [process.execPath, "-e", "console.log(1)"] }],
     ["desktop_act", { device: "mac-b", tool: "click", arguments: {} }],
+    ["computer", { device: "mac-b", action: "click", x: 1, y: 1 }],
     ["agent_dispatch", { target: "@mac-b/antigravity", prompt: "write code" }],
   ]) {
     const blocked = (await callMcpA("tools/call", { name: toolName, arguments: args })).result;

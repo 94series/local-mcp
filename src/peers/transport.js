@@ -10,6 +10,7 @@ import {
   connectWebSocket,
   upgradeRawSocketAsWsClient,
 } from "../core/ws-server.js";
+import { READONLY_COMPUTER_ACTIONS } from "../tools/computer.js";
 import {
   DISCOVERY_TYPE_REQ,
   DISCOVERY_TYPE_RES,
@@ -112,6 +113,10 @@ export function isIdempotentPeerRpc(rpcPayload) {
   }
   if (method === "tools/call") {
     const toolName = String(rpcPayload.params?.name || "").trim();
+    if (toolName === "computer") {
+      const action = String(rpcPayload.params?.arguments?.action || "").trim().toLowerCase();
+      return READONLY_COMPUTER_ACTIONS.has(action);
+    }
     return IDEMPOTENT_READ_TOOLS.has(toolName);
   }
   return false;

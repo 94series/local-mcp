@@ -9,6 +9,7 @@ import {
 } from "../core/updater-client.js";
 import { createAgentTools } from "./agents.js";
 import { isSessionDeepLinkRef } from "../agents/session-read.js";
+import { createComputerTool } from "./computer.js";
 import { createDesktopCuaTools } from "./desktop-cua.js";
 import { createDiagnosticsTools } from "./diagnostics.js";
 import { createFilesystemTools } from "./filesystem.js";
@@ -19,14 +20,7 @@ import { createExternalBotTools, createOwnerBotTool } from "./external-bot.js";
 import { BOT_READ_TOOLS } from "../bots/scopes.js";
 import { isSensitiveReadOnlyPath, stripWindowsVerbatimPrefix } from "../core/config.js";
 
-const WIN_ONLY_TOOLS = new Set([
-  "run_powershell",
-  "get_cursor_position",
-  "move_mouse",
-  "mouse_click",
-  "press_keys",
-  "type_text",
-]);
+const WIN_ONLY_TOOLS = new Set(["run_powershell"]);
 
 const MAC_ONLY_TOOLS = new Set(["run_applescript"]);
 
@@ -123,7 +117,25 @@ export function createToolRegistry({
   for (const tool of botTools) byName.set(tool.name, tool);
   if (ownerBotTool) byName.set(ownerBotTool.name, ownerBotTool);
 
+  const computerTool = createComputerTool({
+    config,
+    auth,
+    inspect: byName.get("desktop_inspect"),
+    act: byName.get("desktop_act"),
+    screenshot: byName.get("take_screenshot"),
+    openTarget: byName.get("open_target"),
+    windowsGui: {
+      cursor: byName.get("get_cursor_position"),
+      move: byName.get("move_mouse"),
+      click: byName.get("mouse_click"),
+      key: byName.get("press_keys"),
+      type: byName.get("type_text"),
+    },
+  });
+  byName.set(computerTool.name, computerTool);
+
   // Deterministic ordering keeps LLM prompt caches stable across stateless requests.
+  // Legacy desktop/gui/screenshot/open tools stay registered in byName as hidden call-only aliases.
   const orderedNames = [
     "computer_status",
     "localmcp_info",
@@ -137,18 +149,10 @@ export function createToolRegistry({
     "search_files",
     "run_shell",
     "run_command",
-    "take_screenshot",
-    "open_target",
+    "computer",
     "expose_port",
     "run_applescript",
     "run_powershell",
-    "get_cursor_position",
-    "move_mouse",
-    "mouse_click",
-    "press_keys",
-    "type_text",
-    "desktop_inspect",
-    "desktop_act",
     "agent_list",
     "agent_project",
     "agent_register",
