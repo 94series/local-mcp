@@ -34,12 +34,16 @@ const require = createRequire(import.meta.url);
 const {
   DESKTOP_PRELOGIN_PROFILE,
   DESKTOP_PRELOGIN_TASK_NAME,
+  RESERVED_PRELOGIN_NAMES,
   buildElevatedPowerShellScript,
   buildPreloginCliConfig,
   findAttachableHeadlessCandidate,
   installWindowsPreloginTunnel,
+  isReservedHeadlessCandidate,
   queryWindowsPreloginStatus,
+  tightenWindowsFileAcl,
   uninstallWindowsPreloginTunnel,
+  writePreloginCliConfigFile,
 } = require("../../src/core/prelogin-helper.cjs");
 const { RuntimeManager } = require("../../desktop/runtime-manager.cjs");
 
@@ -729,4 +733,217 @@ test("Issue #95 startup copy parity, non-optimistic 3-state UI, and master-slave
   assert.match(mainSrc, /case "elevatePreloginStartup":/);
   assert.match(mainSrc, /launchAtStartup: true,\s*autoConnect: true,/);
   assert.match(mainSrc, /await this\.runtime\.tryAttachHeadlessInstance\(\)/);
+});
+
+test("findAttachableHeadlessCandidate and RuntimeManager strictly exclude reserved hot-standby instances", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "localmcp-reserved-guard-"));
+  const stableDir = path.join(tmp, ".local-mcp-stable");
+  const cliLatestDir = path.join(tmp, ".LOCAL-MCP-CLI-LATEST");
+  const cleanDir = path.join(tmp, "profiles", "normal-cli");
+  const pidReservedDir = path.join(tmp, "profiles", "disguised");
+  fs.mkdirSync(stableDir, { recursive: true });
+  fs.mkdirSync(cliLatestDir, { recursive: true });
+  fs.mkdirSync(cleanDir, { recursive: true });
+  fs.mkdirSync(pidReservedDir, { recursive: true });
+
+  fs.writeFileSync(
+    path.join(stableDir, "cli.pid.json"),
+    JSON.stringify({ pid: 40001, port: 35039, key: "stable-secret-key", provider: "frp_custom" }),
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(cliLatestDir, "cli.pid.json"),
+    JSON.stringify({ pid: 40002, port: 36555, key: "latest-secret-key", provider: "frp_custom" }),
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(cleanDir, "cli.pid.json"),
+    JSON.stringify({ pid: 40003, port: 35040, key: "port35040-secret-key", provider: "cloudflare_quick" }),
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(pidReservedDir, "cli.pid.json"),
+    JSON.stringify({ pid: 40009, port: 36999, key: "disguised-secret-key", profile: "4060-stable", provider: "frp_custom" }),
+    "utf8"
+  );
+
+  try {
+    const probedPorts = [];
+    const reservedLiveList = [
+      // Reserved port 35039
+      { pid: 40001, port: 35039, mode: "cli", instanceId: "cli:custom", dataDir: cleanDir, provider: "frp_custom", publicOrigin: "https://a.example.com" },
+      // Reserved port 35040
+      { pid: 40003, port: 35040, mode: "cli", instanceId: "cli:custom2", dataDir: cleanDir, provider: "cloudflare_quick", publicOrigin: "https://b.example.com" },
+      // Reserved dataDir (.local-mcp-stable)
+      { pid: 40004, port: 36101, mode: "cli", instanceId: "cli:custom3", dataDir: stableDir, provider: "frp_custom", publicOrigin: "https://c.example.com" },
+      // Reserved dataDir (.LOCAL-MCP-CLI-LATEST, case-insensitive)
+      { pid: 40005, port: 36102, mode: "cli", instanceId: "cli:custom4", dataDir: cliLatestDir, provider: "frp_custom", publicOrigin: "https://d.example.com" },
+      // Reserved instanceId matching RESERVED_PRELOGIN_NAMES / containing stable
+      { pid: 40006, port: 36103, mode: "cli", instanceId: "LocalMCP-Stable-Watchdog", dataDir: cleanDir, provider: "frp_custom", publicOrigin: "https://e.example.com" },
+      // Reserved instanceId containing cli-latest
+      { pid: 40007, port: 36104, mode: "cli", instanceId: "cli:my-cli-latest-node", dataDir: cleanDir, provider: "frp_custom", publicOrigin: "https://f.example.com" },
+      // Reserved profile containing 4060-stable
+      { pid: 40008, port: 36105, mode: "cli", instanceId: "cli:backup", profile: "4060-stable", dataDir: cleanDir, provider: "frp_custom", publicOrigin: "https://g.example.com" },
+      // Reserved profile matching RESERVED_PRELOGIN_NAMES
+      { pid: 40010, port: 36106, mode: "cli", instanceId: "cli:other", profile: "localmcp-cli-stable", dataDir: cleanDir, provider: "frp_custom", publicOrigin: "https://h.example.com" },
+      // Disguised candidate whose cli.pid.json carries reserved profile
+      { pid: 40009, port: 36999, mode: "cli", instanceId: "cli:normal", dataDir: pidReservedDir, provider: "frp_custom", publicOrigin: "https://i.example.com" },
+    ];
+
+    const none = await findAttachableHeadlessCandidate({
+      coordDir: tmp,
+      selfPid: 99999,
+      selfDataDir: path.join(tmp, "desktop"),
+      preferredDataDirs: [stableDir, cliLatestDir],
+      fallbackSecret: "fallback-secret-key",
+      listLiveFn: () => reservedLiveList,
+      probeHealthFn: async (port) => {
+        probedPorts.push(port);
+        return { isLocalMcp: true, deviceId: `dev-${port}` };
+      },
+      probeAdminStateFn: async () => ({ ok: true, data: { deviceId: "should-not-attach" } }),
+    });
+    assert.equal(none, null);
+    // Only the disguised pid file candidate could reach health probe before cli.pid.json rejection;
+    // all reserved port/dataDir/instanceId/profile entries must be filtered before any probe.
+    assert.deepEqual(probedPorts, [36999]);
+
+    for (const reservedName of RESERVED_PRELOGIN_NAMES) {
+      assert.equal(isReservedHeadlessCandidate({ port: 36200, instanceId: reservedName }), true);
+      assert.equal(isReservedHeadlessCandidate({ port: 36200, profile: reservedName }), true);
+    }
+    assert.equal(isReservedHeadlessCandidate({ port: 35039 }), true);
+    assert.equal(isReservedHeadlessCandidate({ port: 35040 }), true);
+    assert.equal(isReservedHeadlessCandidate({ port: 36200, dataDir: "C:\\Users\\alice\\.Local-Mcp-Stable\\data" }), true);
+    assert.equal(isReservedHeadlessCandidate({ port: 36200, dataDir: "/home/alice/.local-mcp-cli-latest" }), true);
+    assert.equal(isReservedHeadlessCandidate({ port: 36200, instanceId: "cli:desktop-prelogin", profile: "desktop-prelogin", dataDir: cleanDir }), false);
+
+    // RuntimeManager.tryAttachHeadlessInstance also refuses reserved candidates
+    const fakeRm = Object.create(RuntimeManager.prototype);
+    fakeRm.phase = "idle";
+    fakeRm.attachedHeadless = null;
+    fakeRm.coordDir = tmp;
+    fakeRm.dataDir = path.join(tmp, "desktop");
+    fakeRm.settings = { connectionMode: "local", persistedSecretKey: "fallback-secret-key" };
+    fakeRm.getSnapshot = () => ({ phase: fakeRm.phase, attachedHeadless: fakeRm.attachedHeadless });
+
+    const rmAttach = await fakeRm.tryAttachHeadlessInstance({
+      preferredDataDirs: [stableDir],
+      listLiveFn: () => reservedLiveList,
+      probeHealthFn: async () => ({ isLocalMcp: true }),
+      probeAdminStateFn: async () => ({ ok: true, data: {} }),
+    });
+    assert.equal(rmAttach.attached, false);
+    assert.equal(fakeRm.phase, "idle");
+    assert.equal(fakeRm.attachedHeadless, null);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("writePreloginCliConfigFile tightens NTFS ACL via icacls on win32 and handles failures safely without crashing", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "localmcp-acl-"));
+  try {
+    const cliConfig = {
+      mode: "full",
+      root: tmp,
+      daemon: false,
+      port: 28787,
+      tunnel: "cloudflare_auth",
+      secretKey: "super-secret-key",
+      cfToken: "cf-tok-123",
+      cfHostname: "mcp.example.com",
+    };
+
+    // 1. win32 happy path invokes icacls with /inheritance:r and grants SYSTEM + current user
+    const calls = [];
+    const okRes = writePreloginCliConfigFile({
+      profileHome: tmp,
+      cliConfig,
+      platform: "win32",
+      env: { USERDOMAIN: "MYPC", USERNAME: "alice" },
+      execFn: (bin, args) => {
+        calls.push({ bin, args });
+        return "processed file: cli.json";
+      },
+    });
+    assert.equal(okRes.path, path.join(tmp, "cli.json"));
+    assert.equal(okRes.acl.attempted, true);
+    assert.equal(okRes.acl.ok, true);
+    assert.equal(okRes.acl.principal, "MYPC\\alice");
+    assert.equal(okRes.acl.error, "");
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].bin, "icacls");
+    assert.deepEqual(calls[0].args, [
+      path.join(tmp, "cli.json"),
+      "/inheritance:r",
+      "/grant:r",
+      "*S-1-5-18:(F)",
+      "/grant:r",
+      "MYPC\\alice:(F)",
+    ]);
+    assert.deepEqual(JSON.parse(fs.readFileSync(okRes.path, "utf8")), cliConfig);
+
+    // 2. win32 icacls failure does NOT throw, preserves written file, and is observable via return value + callbacks
+    const warnings = [];
+    let observedAcl = null;
+    const failRes = writePreloginCliConfigFile({
+      profileHome: tmp,
+      cliConfig,
+      platform: "win32",
+      env: { USERDOMAIN: "MYPC", USERNAME: "alice" },
+      execFn: () => {
+        throw Object.assign(new Error("icacls failed"), { status: 5, stderr: "Access is denied." });
+      },
+      onAclResult: (acl) => {
+        observedAcl = acl;
+      },
+      warnFn: (msg) => {
+        warnings.push(msg);
+      },
+    });
+    assert.equal(failRes.path, path.join(tmp, "cli.json"));
+    assert.equal(failRes.acl.attempted, true);
+    assert.equal(failRes.acl.ok, false);
+    assert.match(failRes.acl.error, /Access is denied/i);
+    assert.deepEqual(observedAcl, failRes.acl);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /NTFS ACL/i);
+
+    // 3. non-win32 skips icacls cleanly
+    let nonWinCalled = false;
+    const linuxRes = writePreloginCliConfigFile({
+      profileHome: tmp,
+      cliConfig,
+      platform: "linux",
+      execFn: () => {
+        nonWinCalled = true;
+        return "";
+      },
+    });
+    assert.equal(nonWinCalled, false);
+    assert.equal(linuxRes.acl.attempted, false);
+    assert.equal(linuxRes.acl.skipped, true);
+    assert.equal(linuxRes.acl.ok, true);
+
+    // 4. SYSTEM user avoids duplicate grant argument
+    const sysCalls = [];
+    const sysAcl = tightenWindowsFileAcl(path.join(tmp, "cli.json"), {
+      platform: "win32",
+      currentUser: "NT AUTHORITY\\SYSTEM",
+      execFn: (bin, args) => {
+        sysCalls.push({ bin, args });
+        return "";
+      },
+    });
+    assert.equal(sysAcl.ok, true);
+    assert.deepEqual(sysCalls[0].args, [
+      path.join(tmp, "cli.json"),
+      "/inheritance:r",
+      "/grant:r",
+      "*S-1-5-18:(F)",
+    ]);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

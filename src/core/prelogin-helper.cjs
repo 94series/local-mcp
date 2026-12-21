@@ -29,6 +29,35 @@ const RESERVED_PRELOGIN_NAMES = new Set([
   "localmcp-cli-4060-stable",
 ]);
 
+const RESERVED_HOT_STANDBY_PORTS = new Set([35039, 35040]);
+const RESERVED_HOT_STANDBY_DIR_TOKENS = [".local-mcp-stable", ".local-mcp-cli-latest"];
+const RESERVED_HOT_STANDBY_NAME_TOKENS = ["stable", "cli-latest", "4060-stable"];
+
+function isReservedHotStandbyDataDir(dataDir) {
+  const clean = String(dataDir || "").trim().toLowerCase();
+  if (!clean) return false;
+  return RESERVED_HOT_STANDBY_DIR_TOKENS.some((token) => clean.includes(token));
+}
+
+function isReservedHotStandbyIdentity(value) {
+  const clean = String(value || "").trim().toLowerCase();
+  if (!clean) return false;
+  if (RESERVED_PRELOGIN_NAMES.has(clean)) return true;
+  const parts = clean.split(/[:/\\]+/).filter(Boolean);
+  if (parts.some((part) => RESERVED_PRELOGIN_NAMES.has(part))) return true;
+  return RESERVED_HOT_STANDBY_NAME_TOKENS.some((token) => clean.includes(token));
+}
+
+function isReservedHeadlessCandidate(candidate) {
+  if (!candidate || typeof candidate !== "object") return false;
+  const port = Number(candidate.port);
+  if (RESERVED_HOT_STANDBY_PORTS.has(port)) return true;
+  if (isReservedHotStandbyDataDir(candidate.dataDir)) return true;
+  if (isReservedHotStandbyIdentity(candidate.instanceId)) return true;
+  if (isReservedHotStandbyIdentity(candidate.profile)) return true;
+  return false;
+}
+
 const VALID_PUBLIC_CLI_PROVIDERS = new Set([
   "auto",
   "tunnl_gg",
@@ -150,7 +179,109 @@ function buildPreloginCliConfig(settings = {}, opts = {}) {
   return cfg;
 }
 
-function writePreloginCliConfigFile({ profileHome, cliConfig, fsMod = fs }) {
+function resolveCurrentWindowsPrincipal({
+  currentUser = "",
+  env = process.env,
+  userInfoFn = os.userInfo,
+} = {}) {
+  const explicit = String(currentUser || "").trim();
+  if (explicit) return explicit;
+  const domain = String(env?.USERDOMAIN || "").trim();
+  const user = String(env?.USERNAME || "").trim();
+  if (user) {
+    return domain ? `${domain}\\${user}` : user;
+  }
+  try {
+    const info = userInfoFn();
+    const fallback = String(info?.username || "").trim();
+    if (fallback) return fallback;
+  } catch {}
+  return "";
+}
+
+function tightenWindowsFileAcl(
+  filePath,
+  {
+    platform = process.platform,
+    execFn = execFileSync,
+    env = process.env,
+    currentUser = "",
+    userInfoFn = os.userInfo,
+    warnFn = null,
+  } = {}
+) {
+  if (platform !== "win32") {
+    return {
+      attempted: false,
+      ok: true,
+      skipped: true,
+      principal: "",
+      args: [],
+      error: "",
+    };
+  }
+  const principal = resolveCurrentWindowsPrincipal({ currentUser, env, userInfoFn });
+  if (!principal) {
+    const error = "Unable to resolve current Windows user for icacls ACL tightening";
+    if (typeof warnFn === "function") {
+      try { warnFn(error); } catch {}
+    }
+    return {
+      attempted: false,
+      ok: false,
+      skipped: true,
+      principal: "",
+      args: [],
+      error,
+    };
+  }
+  const isSystem = /^(?:nt authority\\)?system$/i.test(principal);
+  const args = [
+    String(filePath),
+    "/inheritance:r",
+    "/grant:r",
+    "*S-1-5-18:(F)",
+  ];
+  if (!isSystem) {
+    args.push("/grant:r", `${principal}:(F)`);
+  }
+  const res = runCommandSafe(execFn, "icacls", args);
+  if (!res.ok) {
+    const error = String(res.error?.stderr || res.error?.message || "icacls failed").trim();
+    if (typeof warnFn === "function") {
+      try { warnFn(`Failed to tighten NTFS ACL on ${filePath}: ${error}`); } catch {}
+    }
+    return {
+      attempted: true,
+      ok: false,
+      skipped: false,
+      principal,
+      args,
+      error,
+    };
+  }
+  return {
+    attempted: true,
+    ok: true,
+    skipped: false,
+    principal,
+    args,
+    error: "",
+  };
+}
+
+function writePreloginCliConfigFile({
+  profileHome,
+  cliConfig,
+  fsMod = fs,
+  platform = process.platform,
+  execFn = execFileSync,
+  env = process.env,
+  currentUser = "",
+  userInfoFn = os.userInfo,
+  onAclResult = null,
+  warnFn = null,
+}) {
   fsMod.mkdirSync(profileHome, { recursive: true, mode: 0o700 });
   const target = path.join(profileHome, "cli.json");
   const tmp = path.join(profileHome, `cli.${crypto.randomUUID()}.tmp`);
@@ -160,7 +291,18 @@ function writePreloginCliConfigFile({ profileHome, cliConfig, fsMod = fs }) {
   } finally {
     fsMod.rmSync(tmp, { force: true });
   }
-  return target;
+  const acl = tightenWindowsFileAcl(target, {
+    platform,
+    execFn,
+    env,
+    currentUser,
+    userInfoFn,
+    warnFn,
+  });
+  if (typeof onAclResult === "function") {
+    try { onAclResult(acl); } catch {}
+  }
+  return { path: target, acl };
 }
 
 function isAccessDeniedError(err) {
@@ -304,6 +446,10 @@ async function installWindowsPreloginTunnel({
   execFn = execFileSync,
   fsMod = fs,
   platform = process.platform,
+  env = process.env,
+  currentUser = "",
+  userInfoFn = os.userInfo,
+  warnFn = null,
   serviceMod = null,
 } = {}) {
   const taskName = resolvePreloginTaskName(profile);
@@ -328,7 +474,18 @@ async function installWindowsPreloginTunnel({
   }
 
   const effectiveCliConfig = cliConfig || buildPreloginCliConfig({}, { userHome });
-  writePreloginCliConfigFile({ profileHome: resolvedProfileHome, cliConfig: effectiveCliConfig, fsMod });
+  const cfgWrite = writePreloginCliConfigFile({
+    profileHome: resolvedProfileHome,
+    cliConfig: effectiveCliConfig,
+    fsMod,
+    platform,
+    execFn,
+    env,
+    currentUser,
+    userInfoFn,
+    warnFn,
+  });
+  const cliConfigAcl = cfgWrite.acl;
 
   const builders = await loadServiceBuilders(serviceMod);
   const scriptPath = path.join(resolvedProfileHome, "run-service.cmd");
@@ -407,6 +564,7 @@ async function installWindowsPreloginTunnel({
           canceled: false,
           lastError: "",
           cliConfig: effectiveCliConfig,
+          cliConfigAcl,
         };
       }
       if (elevate && isAccessDeniedError(lastRes?.error)) {
@@ -424,6 +582,7 @@ async function installWindowsPreloginTunnel({
             canceled: false,
             lastError: "",
             cliConfig: effectiveCliConfig,
+            cliConfigAcl,
           };
         }
         if (isElevationCanceledError(elevSvcRes.error)) {
@@ -439,6 +598,7 @@ async function installWindowsPreloginTunnel({
             canceled: true,
             error: "Elevation canceled",
             cliConfig: effectiveCliConfig,
+            cliConfigAcl,
           };
         }
       }
@@ -461,6 +621,7 @@ async function installWindowsPreloginTunnel({
       canceled: false,
       lastError: "",
       cliConfig: effectiveCliConfig,
+      cliConfigAcl,
     };
   }
 
@@ -479,6 +640,7 @@ async function installWindowsPreloginTunnel({
         canceled: false,
         lastError: "",
         cliConfig: effectiveCliConfig,
+        cliConfigAcl,
       };
     }
     const canceled = isElevationCanceledError(elevRes.error);
@@ -494,6 +656,7 @@ async function installWindowsPreloginTunnel({
       canceled,
       error: canceled ? "Elevation canceled" : String(elevRes.error?.message || "Elevation failed"),
       cliConfig: effectiveCliConfig,
+      cliConfigAcl,
     };
   }
 
@@ -510,6 +673,7 @@ async function installWindowsPreloginTunnel({
     canceled: isElevationCanceledError(directRes.error),
     error: String(directRes.error?.message || "Failed to register pre-login task"),
     cliConfig: effectiveCliConfig,
+    cliConfigAcl,
   };
 }
 
@@ -649,11 +813,13 @@ async function findAttachableHeadlessCandidate({
   }
 
   const normDir = (d) => (d ? path.resolve(String(d)).toLowerCase() : "");
-  const prefOrder = new Map(preferredDataDirs.map((d, idx) => [normDir(d), idx]));
+  const safePreferredDirs = preferredDataDirs.filter((d) => !isReservedHotStandbyDataDir(d));
+  const prefOrder = new Map(safePreferredDirs.map((d, idx) => [normDir(d), idx]));
 
   const candidates = live
     .filter((item) => {
       if (!item || item.mode !== "cli") return false;
+      if (isReservedHeadlessCandidate(item)) return false;
       const port = Number(item.port);
       if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
       const hasPublic = Boolean(String(item.publicOrigin || "").trim());
@@ -679,12 +845,23 @@ async function findAttachableHeadlessCandidate({
     let secret = "";
     let pidUrl = "";
     let provider = String(cand.provider || "auto");
+    let pidRecordReserved = false;
     if (cand.dataDir) {
       try {
         const pidFile = path.join(cand.dataDir, "cli.pid.json");
         if (fsMod.existsSync(pidFile)) {
           const rec = JSON.parse(fsMod.readFileSync(pidFile, "utf8"));
-          if (Number(rec?.port) === port && rec?.key) {
+          if (
+            rec &&
+            isReservedHeadlessCandidate({
+              port: rec.port,
+              dataDir: rec.dataDir || cand.dataDir,
+              instanceId: rec.instanceId || cand.instanceId,
+              profile: rec.profile || cand.profile,
+            })
+          ) {
+            pidRecordReserved = true;
+          } else if (Number(rec?.port) === port && rec?.key) {
             secret = String(rec.key);
             pidUrl = String(rec.url || "");
             if (rec.provider) provider = String(rec.provider);
@@ -692,6 +869,7 @@ async function findAttachableHeadlessCandidate({
         }
       } catch {}
     }
+    if (pidRecordReserved) continue;
     if (!secret && fallbackSecret) {
       secret = String(fallbackSecret);
     }
@@ -716,6 +894,7 @@ async function findAttachableHeadlessCandidate({
       secret,
       dataDir: String(cand.dataDir || ""),
       instanceId: String(cand.instanceId || "cli"),
+      profile: String(cand.profile || ""),
       provider: provider || "auto",
       publicOrigin,
       deviceId: String(admin?.data?.deviceId || health.deviceId || cand.deviceId || ""),
@@ -727,15 +906,21 @@ async function findAttachableHeadlessCandidate({
 module.exports = {
   DESKTOP_PRELOGIN_PROFILE,
   DESKTOP_PRELOGIN_TASK_NAME,
+  RESERVED_HOT_STANDBY_PORTS,
   RESERVED_PRELOGIN_NAMES,
   assertSafePreloginName,
   buildElevatedPowerShellScript,
   buildPreloginCliConfig,
   findAttachableHeadlessCandidate,
   installWindowsPreloginTunnel,
+  isReservedHeadlessCandidate,
+  isReservedHotStandbyDataDir,
+  isReservedHotStandbyIdentity,
   queryWindowsPreloginStatus,
+  resolveCurrentWindowsPrincipal,
   resolvePreloginProfileHome,
   resolvePreloginTaskName,
+  tightenWindowsFileAcl,
   uninstallWindowsPreloginTunnel,
   writePreloginCliConfigFile,
 };

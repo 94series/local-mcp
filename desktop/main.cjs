@@ -4386,7 +4386,14 @@ async function doOpenDir(){
             binDir: this.runtimePaths.binDir,
             electronAsNode: Boolean(process.versions.electron),
             elevate,
+            warnFn: (msg) => this.runtime.writeAppLog("warn", msg),
           });
+          if (result?.cliConfigAcl && !result.cliConfigAcl.ok) {
+            this.runtime.writeAppLog(
+              "warn",
+              `Pre-login cli.json ACL tightening warning: ${result.cliConfigAcl.error || "unknown error"}`
+            );
+          }
         }
         const updated = this.runtime.saveSettings({
           launchAtStartup: true,

@@ -71,6 +71,7 @@ const {
   DESKTOP_PRELOGIN_PROFILE,
   DESKTOP_PRELOGIN_TASK_NAME,
   findAttachableHeadlessCandidate,
+  isReservedHeadlessCandidate,
   resolvePreloginProfileHome,
 } = require("../src/core/prelogin-helper.cjs");
 const {
@@ -5564,7 +5565,7 @@ class RuntimeManager extends EventEmitter {
     const preferredDataDirs = [
       resolvePreloginProfileHome(os.homedir(), DESKTOP_PRELOGIN_PROFILE),
       ...(Array.isArray(opts.preferredDataDirs) ? opts.preferredDataDirs : []),
-    ];
+    ].filter((dir) => !isReservedHeadlessCandidate({ dataDir: dir }));
     const candidate = await findAttachableHeadlessCandidate({
       coordDir: this.coordDir,
       selfPid: process.pid,
@@ -5576,7 +5577,7 @@ class RuntimeManager extends EventEmitter {
       probeAdminStateFn: opts.probeAdminStateFn,
       fsMod: opts.fsMod,
     });
-    if (!candidate) {
+    if (!candidate || isReservedHeadlessCandidate(candidate)) {
       return { attached: false, snapshot: this.getSnapshot() };
     }
     this.attachedHeadless = {
