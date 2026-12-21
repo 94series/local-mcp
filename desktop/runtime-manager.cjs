@@ -440,6 +440,16 @@ const CLOUDFLARED_CLIENT_CANCEL_RE =
 const CLOUDFLARED_PROXY_CANCEL_BURST_EVENT_RE =
   /failed to proxy HTTP:\s*(?:Incoming request ended abruptly:\s*)?context canceled/i;
 const CLOUDFLARED_FAKE_IP_RE = /\bip=198\.(?:18|19)\.\d{1,3}\.\d{1,3}\b/i;
+const LEADING_ISO_TS_RE =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\s+/;
+const LEADING_ISO_TS_PREFIX_RE =
+  /^(?:\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\s+)+/;
+
+function stripLeadingIsoTimestamps(line) {
+  const text = String(line || "");
+  const stripped = text.replace(LEADING_ISO_TS_PREFIX_RE, "");
+  return stripped || text;
+}
 
 function isCloudflaredClientCancelNoise(line) {
   return CLOUDFLARED_CLIENT_CANCEL_RE.test(String(line || ""));
@@ -10640,7 +10650,13 @@ class RuntimeManager extends EventEmitter {
     const handleLine = (line) => {
       if (this.generation !== gen) return;
       const safeLine = redact(line);
-      const stamped = `${new Date().toISOString()} ${safeLine}\n`;
+      if (source === "tunnel" && isCloudflaredClientCancelNoise(safeLine)) {
+        if (onLine) onLine(line);
+        return;
+      }
+      const stamped = LEADING_ISO_TS_RE.test(safeLine)
+        ? `${safeLine}\n`
+        : `${new Date().toISOString()} ${safeLine}\n`;
       this.appendBoundedLog(logFile, stamped);
       this.emit("log-line", { source, line: stamped.trimEnd(), level: classifyLogLineLevel(source, safeLine) });
       if (onLine) onLine(line);
@@ -12653,7 +12669,7 @@ class RuntimeManager extends EventEmitter {
         id: `${source}-${idx}`,
         time: timeMatch ? timeMatch[1] : "",
         level,
-        message: clean,
+        message: timeMatch ? stripLeadingIsoTimestamps(clean) : clean,
         raw: clean,
       };
     });
@@ -12813,6 +12829,7 @@ module.exports = {
   isCloudflaredClientCancelNoise,
   isCloudflaredProxyCancelBurstEvent,
   isCloudflaredFakeIpLog,
+  stripLeadingIsoTimestamps,
   classifyLogLineLevel,
   TUNNEL_SUBDOMAIN_MAX_LENGTH,
   MAX_TUNNEL_SUBDOMAIN_PREFIX_LENGTH,

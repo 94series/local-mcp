@@ -482,6 +482,9 @@ function formatShortTime(iso) {
   return d.toTimeString().slice(0, 8);
 }
 
+const TUNNEL_CLIENT_CANCEL_NOISE_RE =
+  /(?:Incoming request ended abruptly:\s*context canceled|failed to proxy HTTP:\s*(?:Incoming request ended abruptly:\s*)?context canceled|\berror="(?:Incoming request ended abruptly:\s*)?context canceled")/i;
+
 function formatUpdateMbValue(bytes) {
   const mb = Math.max(0, Number(bytes) || 0) / (1024 * 1024);
   return mb < 1 ? mb.toFixed(2) : mb.toFixed(1);
@@ -3993,6 +3996,10 @@ export default function App() {
               r.tool?.startsWith("agent_") ||
               r.tool?.startsWith("ui_session_") ||
               /\[(?:agent_|ui_session_)/.test(r.message)
+          )
+        : logSource === "tunnel" && !kw
+        ? localizedLogRecords.filter(
+            (r) => !TUNNEL_CLIENT_CANCEL_NOISE_RE.test(String(r.raw || r.message || ""))
           )
         : localizedLogRecords;
     if (!kw) return records;
