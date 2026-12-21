@@ -108,6 +108,7 @@ export function buildWindowsLauncherScript({
   profile = "",
   lang = "en",
   logPath = path.join(profileHome, "service.log"),
+  electronAsNode = false,
   policy = DEFAULT_RECOVERY_POLICY,
 } = {}) {
   const slug = sanitizeProfileSlug(profile);
@@ -154,6 +155,7 @@ export function buildWindowsLauncherScript({
     `set "LOG_FILE=${escapedLog}"`,
     'set "TS_FILE=%LOCALMCP_RUNTIME_DIR%\\.service-ts.tmp"',
     'set "LOCALMCP_PRELOGIN_HEADLESS=1"',
+    ...(electronAsNode ? ['set "ELECTRON_RUN_AS_NODE=1"'] : []),
     'set "ALLOW_GUI=0"',
     'set "ALLOW_SCREENSHOT=0"',
     'set "ALLOW_OPEN=0"',

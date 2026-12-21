@@ -27,6 +27,21 @@ import {
   waitForUrl,
 } from "../../src/cli/tunnel.js";
 import { translate } from "../../src/cli/options.js";
+import { createRequire } from "node:module";
+import { SUPPORTED_UI_LOCALES, UI_LOCALES } from "../../src/ui/copy.js";
+
+const require = createRequire(import.meta.url);
+const {
+  DESKTOP_PRELOGIN_PROFILE,
+  DESKTOP_PRELOGIN_TASK_NAME,
+  buildElevatedPowerShellScript,
+  buildPreloginCliConfig,
+  findAttachableHeadlessCandidate,
+  installWindowsPreloginTunnel,
+  queryWindowsPreloginStatus,
+  uninstallWindowsPreloginTunnel,
+} = require("../../src/core/prelogin-helper.cjs");
+const { RuntimeManager } = require("../../desktop/runtime-manager.cjs");
 
 test("Windows pre-login task naming and reserved-name guard", () => {
   assert.equal(isWindowsPreloginTaskSupported("win32"), true);
@@ -340,7 +355,7 @@ test("generated run-service.cmd rotates oversized service.log and resets FAIL_CO
         'const next = count + 1;',
         'fs.writeFileSync(stateFile, String(next), "utf8");',
         'console.log("fake-run-" + next);',
-        'if (next === 1) { setTimeout(() => process.exit(1), 1500); }',
+        'if (next === 1) { setTimeout(() => process.exit(1), 3200); }',
         'else { process.exit(1); }',
       ].join("\n"),
       "utf8"
@@ -357,7 +372,7 @@ test("generated run-service.cmd rotates oversized service.log and resets FAIL_CO
       policy: {
         ...DEFAULT_RECOVERY_POLICY,
         backoffMs: [1000, 5000],
-        healthyResetMs: 1000,
+        healthyResetMs: 3000,
         maxLogBytes: 1024,
       },
     });
@@ -407,4 +422,311 @@ test("windows-prelogin-service.ps1 normalizes profiles and blocks reserved names
   );
   assert.notEqual(blocked.status, 0);
   assert.match(`${blocked.stdout}\n${blocked.stderr}`, /reserved/i);
+});
+
+test("buildWindowsLauncherScript emits ELECTRON_RUN_AS_NODE=1 when electronAsNode is enabled", () => {
+  const script = buildWindowsLauncherScript({
+    nodePath: "C:\\LocalMCP\\LocalMCP.exe",
+    entryPath: "C:\\LocalMCP\\resources\\app\\bin\\cli.js",
+    profileHome: "C:\\Users\\alice\\.local-mcp\\profiles\\desktop-prelogin",
+    profile: "desktop-prelogin",
+    electronAsNode: true,
+  });
+  assert.ok(script.includes('set "ELECTRON_RUN_AS_NODE=1"'));
+});
+
+test("buildPreloginCliConfig reuses public tunnel and never emits tunnel=local read-only shell", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "localmcp-prelogin-cfg-"));
+  try {
+    const localCfg = buildPreloginCliConfig(
+      {
+        connectionMode: "local",
+        tunnelProvider: "local",
+        allowedRoots: [tmp],
+        preferredLocalPort: 28888,
+        persistedSecretKey: "secret-key-123456",
+        permissions: {},
+      },
+      { userHome: tmp }
+    );
+    assert.equal(localCfg.tunnel, "auto");
+    assert.equal(localCfg.mode, "full");
+    assert.equal(localCfg.daemon, false);
+    assert.equal(localCfg.port, 28888);
+    assert.equal(localCfg.secretKey, "secret-key-123456");
+    assert.equal(localCfg.root, tmp);
+
+    const frpCfg = buildPreloginCliConfig(
+      {
+        connectionMode: "tunnel",
+        tunnelProvider: "frp_custom",
+        frpServerAddr: "frp.example.com",
+        frpServerPort: 7000,
+        frpAuthToken: "tok",
+        frpCustomDomain: "mcp.example.com",
+        allowedRoots: [tmp],
+      },
+      { userHome: tmp }
+    );
+    assert.equal(frpCfg.tunnel, "frp_custom");
+    assert.equal(frpCfg.frpServer, "frp.example.com");
+    assert.equal(frpCfg.frpDomain, "mcp.example.com");
+
+    // Tokenless cloudflare_auth falls back cleanly to configured FRP instead of crashing.
+    const cfFallbackCfg = buildPreloginCliConfig(
+      {
+        connectionMode: "tunnel",
+        tunnelProvider: "cloudflare_auth",
+        cfAuthHostname: "cf.example.com",
+        frpServerAddr: "frp.example.com",
+        frpCustomDomain: "mcp.example.com",
+        allowedRoots: [tmp],
+      },
+      { userHome: tmp }
+    );
+    assert.equal(cfFallbackCfg.tunnel, "frp_custom");
+
+    const writeOnlyCfg = buildPreloginCliConfig(
+      { permissions: { allowWrites: true, allowShell: false } },
+      { userHome: tmp }
+    );
+    assert.equal(writeOnlyCfg.mode, "write");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("install/query/uninstallWindowsPreloginTunnel prefers SCM service, falls back to ONSTART task, and handles UAC cancel", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "localmcp-prelogin-svc-"));
+  try {
+    // 1. Service priority when SCM service already exists
+    const svcCalls = [];
+    const svcExec = (bin, args) => {
+      svcCalls.push([bin, ...args]);
+      if (bin === "sc.exe" && args[0] === "query") return "SERVICE_NAME: LocalMCP-CLI-desktop-prelogin\nSTATE: 4 RUNNING";
+      return "";
+    };
+    const svcRes = await installWindowsPreloginTunnel({
+      profile: DESKTOP_PRELOGIN_PROFILE,
+      profileHome: tmp,
+      userHome: tmp,
+      cliConfig: buildPreloginCliConfig({ tunnelProvider: "cloudflare_quick", persistedSecretKey: "abc1234567" }, { userHome: tmp }),
+      platform: "win32",
+      execFn: svcExec,
+    });
+    assert.equal(svcRes.ok, true);
+    assert.equal(svcRes.backend, "service");
+    assert.equal(svcRes.state, "ready");
+    assert.ok(svcCalls.some((c) => c[0] === "sc.exe" && c[1] === "failure"));
+    assert.ok(svcCalls.some((c) => c[0] === "sc.exe" && c[1] === "failureflag" && c[3] === "1"));
+
+    const statusSvc = queryWindowsPreloginStatus({
+      profile: DESKTOP_PRELOGIN_PROFILE,
+      launchAtStartup: true,
+      platform: "win32",
+      execFn: svcExec,
+    });
+    assert.equal(statusSvc.state, "ready");
+    assert.equal(statusSvc.backend, "service");
+
+    // 2. Fallback to SYSTEM ONSTART task when no SCM service
+    const taskCalls = [];
+    const taskExec = (bin, args) => {
+      taskCalls.push([bin, ...args]);
+      if (bin === "sc.exe" && args[0] === "query") throw Object.assign(new Error("1060 not found"), { status: 1060 });
+      return "SUCCESS";
+    };
+    const taskRes = await installWindowsPreloginTunnel({
+      profile: DESKTOP_PRELOGIN_PROFILE,
+      profileHome: tmp,
+      userHome: tmp,
+      platform: "win32",
+      execFn: taskExec,
+    });
+    assert.equal(taskRes.ok, true);
+    assert.equal(taskRes.backend, "task");
+    assert.equal(taskRes.state, "ready");
+    assert.ok(taskCalls.some((c) => c[0] === "schtasks" && c[1] === "/Create" && c[3] === DESKTOP_PRELOGIN_TASK_NAME));
+
+    // 3. Access denied without elevate -> login-only fallback
+    const deniedExec = (bin, args) => {
+      if (bin === "sc.exe" && args[0] === "query") throw Object.assign(new Error("1060"), { status: 1060 });
+      throw Object.assign(new Error("ERROR: Access is denied."), { status: 1, stderr: "Access is denied." });
+    };
+    const deniedRes = await installWindowsPreloginTunnel({
+      profile: DESKTOP_PRELOGIN_PROFILE,
+      profileHome: tmp,
+      userHome: tmp,
+      platform: "win32",
+      elevate: false,
+      execFn: deniedExec,
+    });
+    assert.equal(deniedRes.ok, false);
+    assert.equal(deniedRes.state, "login-only");
+    assert.equal(deniedRes.needsElevation, true);
+
+    // 4. UAC cancel with elevate=true -> canceled=true, login-only
+    const cancelExec = (bin, args) => {
+      if (bin === "sc.exe" && args[0] === "query") throw Object.assign(new Error("1060"), { status: 1060 });
+      if (bin === "schtasks") throw Object.assign(new Error("Access is denied."), { status: 1, stderr: "Access is denied." });
+      if (bin === "powershell.exe") throw Object.assign(new Error("The operation was canceled by the user."), { status: 1223 });
+      return "";
+    };
+    const cancelRes = await installWindowsPreloginTunnel({
+      profile: DESKTOP_PRELOGIN_PROFILE,
+      profileHome: tmp,
+      userHome: tmp,
+      platform: "win32",
+      elevate: true,
+      execFn: cancelExec,
+    });
+    assert.equal(cancelRes.ok, false);
+    assert.equal(cancelRes.canceled, true);
+    assert.equal(cancelRes.state, "login-only");
+    assert.equal(cancelRes.needsElevation, true);
+
+    // 5. Uninstall refuses reserved names and removes managed files
+    assert.throws(
+      () => uninstallWindowsPreloginTunnel({ profile: "stable", profileHome: tmp, platform: "win32", execFn: taskExec }),
+      /reserved/i
+    );
+    const unRes = uninstallWindowsPreloginTunnel({
+      profile: DESKTOP_PRELOGIN_PROFILE,
+      profileHome: tmp,
+      platform: "win32",
+      execFn: taskExec,
+    });
+    assert.equal(unRes.ok, true);
+    assert.equal(unRes.state, "idle");
+    assert.equal(fs.existsSync(path.join(tmp, "run-service.cmd")), false);
+    assert.equal(fs.existsSync(path.join(tmp, "localmcp-service-task.xml")), false);
+
+    // Elevated script properly quotes arguments
+    const psBody = buildElevatedPowerShellScript([["schtasks", ["/Create", "/TN", "LocalMCP-CLI-desktop-prelogin", "/F"]]]);
+    assert.match(psBody, /& 'schtasks' @\('\/Create', '\/TN', 'LocalMCP-CLI-desktop-prelogin', '\/F'\)/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("findAttachableHeadlessCandidate prioritizes desktop-prelogin and RuntimeManager attaches without spawning or killing it", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "localmcp-attach-"));
+  const preloginDir = path.join(tmp, "profiles", "desktop-prelogin");
+  const otherDir = path.join(tmp, "profiles", "other-cli");
+  fs.mkdirSync(preloginDir, { recursive: true });
+  fs.mkdirSync(otherDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(preloginDir, "cli.pid.json"),
+    JSON.stringify({ pid: 22222, port: 36111, key: "prelogin-secret-key", provider: "cloudflare_quick", url: "https://prelogin.trycloudflare.com/mcp?secret-key=prelogin-secret-key" }),
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(otherDir, "cli.pid.json"),
+    JSON.stringify({ pid: 11111, port: 36000, key: "other-secret-key", provider: "tunnl_gg", url: "https://other.tunnl.gg/mcp?secret-key=other-secret-key" }),
+    "utf8"
+  );
+  try {
+    const candidate = await findAttachableHeadlessCandidate({
+      coordDir: tmp,
+      selfPid: 99999,
+      selfDataDir: path.join(tmp, "desktop"),
+      preferredDataDirs: [preloginDir],
+      listLiveFn: () => [
+        { pid: 11111, port: 36000, mode: "cli", instanceId: "cli:other", dataDir: otherDir, provider: "tunnl_gg", publicOrigin: "https://other.tunnl.gg" },
+        { pid: 22222, port: 36111, mode: "cli", instanceId: "cli:desktop-prelogin", dataDir: preloginDir, provider: "cloudflare_quick", publicOrigin: "https://prelogin.trycloudflare.com" },
+        { pid: 33333, port: 36222, mode: "cli", instanceId: "cli:local", dataDir: tmp, provider: "local", publicOrigin: "" },
+      ],
+      probeHealthFn: async (port) => ({ isLocalMcp: true, deviceId: `dev-${port}` }),
+      probeAdminStateFn: async (port, secret) => ({ ok: port === 36111 && secret === "prelogin-secret-key", data: { deviceId: "dev-prelogin" } }),
+    });
+    assert.ok(candidate);
+    assert.equal(candidate.port, 36111);
+    assert.equal(candidate.secret, "prelogin-secret-key");
+    assert.equal(candidate.publicOrigin, "https://prelogin.trycloudflare.com");
+
+    // Verify RuntimeManager.tryAttachHeadlessInstance sets connected state and detaches without killing.
+    const fakeRm = Object.create(RuntimeManager.prototype);
+    fakeRm.phase = "idle";
+    fakeRm.attachedHeadless = null;
+    fakeRm.coordDir = tmp;
+    fakeRm.dataDir = path.join(tmp, "desktop");
+    fakeRm.settings = { connectionMode: "local", persistedSecretKey: "" };
+    fakeRm.backendChild = null;
+    fakeRm.tunnelChild = null;
+    fakeRm.trackedTunnelChildren = new Set();
+    fakeRm.ensureBackendSse = () => {};
+    fakeRm.stopBackendSse = () => {};
+    fakeRm.stopTunnelWatchdog = () => {};
+    fakeRm._wakeTailscaleRecheckWaiters = () => {};
+    fakeRm.killTunnelOnly = async () => {};
+    fakeRm._terminateChildInstance = async () => { throw new Error("must not terminate attached headless"); };
+    fakeRm.stopIdleWorkbench = async () => {};
+    fakeRm.resetTailscaleStateForUi = () => {};
+    fakeRm.clearErrorRecovery = () => {};
+    fakeRm.writeAppLog = () => {};
+    fakeRm.emitState = () => {};
+    fakeRm.getSnapshot = () => ({
+      phase: fakeRm.phase,
+      port: fakeRm.sessionPort,
+      publicOrigin: fakeRm.publicOrigin,
+      effectiveLocalMode: fakeRm.isSessionLocalMode(),
+      attachedHeadless: fakeRm.attachedHeadless,
+    });
+
+    const attachRes = await fakeRm.tryAttachHeadlessInstance({
+      preferredDataDirs: [preloginDir],
+      listLiveFn: () => [
+        { pid: 22222, port: 36111, mode: "cli", instanceId: "cli:desktop-prelogin", dataDir: preloginDir, provider: "cloudflare_quick", publicOrigin: "https://prelogin.trycloudflare.com" },
+      ],
+      probeHealthFn: async () => ({ isLocalMcp: true, deviceId: "dev-prelogin" }),
+      probeAdminStateFn: async () => ({ ok: true, data: { deviceId: "dev-prelogin" } }),
+    });
+    assert.equal(attachRes.attached, true);
+    assert.equal(attachRes.snapshot.phase, "connected");
+    assert.equal(attachRes.snapshot.effectiveLocalMode, false);
+    assert.equal(attachRes.snapshot.attachedHeadless.port, 36111);
+
+    const stopSnap = await fakeRm.stopSession();
+    assert.equal(stopSnap.phase, "idle");
+    assert.equal(stopSnap.attachedHeadless, null);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Issue #95 startup copy parity, non-optimistic 3-state UI, and master-slave IPC wiring", () => {
+  assert.equal(UI_LOCALES.zh.desktop.settings.launchAtStartupLabel, "开机自动启动");
+  assert.equal(UI_LOCALES.zh.desktop.settings.autoConnectLabel, "启动时自动连接");
+  assert.equal(UI_LOCALES.zh.desktop.settings.preloginStatusReady, "预登录隧道已就绪");
+  assert.equal(UI_LOCALES.zh.desktop.settings.preloginStatusConfiguring, "正在配置系统服务…");
+  assert.equal(UI_LOCALES.zh.desktop.settings.preloginStatusLoginOnly, "仅登录后生效 · 提权启用");
+
+  for (const loc of SUPPORTED_UI_LOCALES) {
+    const s = UI_LOCALES[loc].desktop.settings;
+    for (const key of [
+      "launchAtStartupLabel",
+      "autoConnectLabel",
+      "preloginStatusReady",
+      "preloginStatusConfiguring",
+      "preloginStatusLoginOnly",
+      "preloginElevateFailedToast",
+    ]) {
+      assert.equal(typeof s[key], "string", `${loc}.${key} missing`);
+      assert.ok(s[key].trim().length > 0, `${loc}.${key} empty`);
+    }
+  }
+
+  const appSrc = fs.readFileSync(path.resolve("desktop/renderer-src/App.jsx"), "utf8");
+  assert.match(appSrc, /api\.invoke\("setLaunchAtStartup", \{ enabled: Boolean\(checked\) \}\)/);
+  assert.match(appSrc, /api\.invoke\("elevatePreloginStartup"\)/);
+  assert.match(appSrc, /data-prelogin-status="configuring"/);
+  assert.match(appSrc, /data-prelogin-status="ready"/);
+  assert.match(appSrc, /data-prelogin-status="login-only"/);
+  assert.match(appSrc, /disabled=\{preloginBusy\}/);
+
+  const mainSrc = fs.readFileSync(path.resolve("desktop/main.cjs"), "utf8");
+  assert.match(mainSrc, /case "setLaunchAtStartup":/);
+  assert.match(mainSrc, /case "elevatePreloginStartup":/);
+  assert.match(mainSrc, /launchAtStartup: true,\s*autoConnect: true,/);
+  assert.match(mainSrc, /await this\.runtime\.tryAttachHeadlessInstance\(\)/);
 });

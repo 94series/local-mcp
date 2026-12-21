@@ -2113,6 +2113,7 @@ function LibraryPage({
 
 export default function App() {
   const [state, setState] = useState(null);
+  const [preloginBusy, setPreloginBusy] = useState(false);
   const [view, setView] = useState("connect");
   const [customSchemes, setCustomSchemes] = useState(() => loadCustomSchemes());
   const [activeSchemeId, setActiveSchemeId] = useState(() => loadActiveSchemeId());
@@ -4439,6 +4440,38 @@ export default function App() {
     } catch (err) {
       pushToast(err.message || String(err), true);
       return null;
+    }
+  };
+
+  const handleToggleLaunchAtStartup = async (checked) => {
+    if (preloginBusy) return;
+    setPreloginBusy(true);
+    try {
+      const res = await api.invoke("setLaunchAtStartup", { enabled: Boolean(checked) });
+      if (res?.state) setState(res.state);
+      if (checked && res && !res.ok && res.canceled) {
+        pushToast(dCopy.settings.preloginElevateFailedToast, true);
+      }
+    } catch (err) {
+      pushToast(err?.message || String(err), true);
+    } finally {
+      setPreloginBusy(false);
+    }
+  };
+
+  const handleElevatePrelogin = async () => {
+    if (preloginBusy) return;
+    setPreloginBusy(true);
+    try {
+      const res = await api.invoke("elevatePreloginStartup");
+      if (res?.state) setState(res.state);
+      if (!res?.ok) {
+        pushToast(dCopy.settings.preloginElevateFailedToast, true);
+      }
+    } catch (err) {
+      pushToast(dCopy.settings.preloginElevateFailedToast, true);
+    } finally {
+      setPreloginBusy(false);
     }
   };
 
@@ -7346,11 +7379,55 @@ export default function App() {
                           onCheckedChange={(checked) => updateSetting({ autoCopyOnConnect: checked })}
                         />
                       </div>
-                      <div className="flex h-12 items-center justify-between">
-                        <span className="text-[14px] text-foreground">{dCopy.settings.launchAtStartupLabel}</span>
+                      <div className="flex h-12 items-center justify-between gap-3">
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <span className="shrink-0 text-[14px] text-foreground">{dCopy.settings.launchAtStartupLabel}</span>
+                          {(() => {
+                            const ps = state.preloginStatus || {};
+                            const isConfiguring = preloginBusy || ps.state === "configuring";
+                            if (isConfiguring) {
+                              return (
+                                <span
+                                  data-prelogin-status="configuring"
+                                  className="inline-flex shrink-0 items-center gap-1.5 font-mono text-[13px] text-muted-foreground"
+                                >
+                                  <RefreshCw className="size-3 animate-spin" strokeWidth={1.75} />
+                                  {dCopy.settings.preloginStatusConfiguring}
+                                </span>
+                              );
+                            }
+                            if (state.settings.launchAtStartup && ps.state === "ready") {
+                              return (
+                                <span
+                                  data-prelogin-status="ready"
+                                  className="inline-flex shrink-0 items-center gap-1.5 text-[13px] text-[#3fb984]"
+                                >
+                                  <span className="size-1.5 rounded-full bg-[#3fb984]" />
+                                  {dCopy.settings.preloginStatusReady}
+                                </span>
+                              );
+                            }
+                            if (state.settings.launchAtStartup && ps.state === "login-only") {
+                              return (
+                                <button
+                                  type="button"
+                                  data-prelogin-status="login-only"
+                                  disabled={preloginBusy}
+                                  onClick={() => void handleElevatePrelogin()}
+                                  className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-[3px] px-1.5 py-0.5 text-[13px] text-[#e59934] transition-colors hover:bg-[#e59934]/12 focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+                                >
+                                  <span className="size-1.5 rounded-full bg-[#e59934]" />
+                                  {dCopy.settings.preloginStatusLoginOnly}
+                                </button>
+                              );
+                            }
+                            return null;
+                          })()}
+                        </div>
                         <Switch
                           checked={Boolean(state.settings.launchAtStartup)}
-                          onCheckedChange={(checked) => updateSetting({ launchAtStartup: checked })}
+                          disabled={preloginBusy}
+                          onCheckedChange={(checked) => void handleToggleLaunchAtStartup(checked)}
                         />
                       </div>
                       <div className="flex h-12 items-center justify-between">

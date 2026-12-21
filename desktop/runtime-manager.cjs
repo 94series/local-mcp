@@ -60,11 +60,19 @@ const {
   acquireTunnelLease,
   buildFixedTunnelResourceKeys,
   inspectPortConflict,
+  listLiveInstances,
   pickAvailablePort,
+  probeLocalMcpHealth,
   registerActiveInstancePort,
   resolveCoordDir,
   unregisterActiveInstancePort,
 } = require("../src/core/instance-coordination.cjs");
+const {
+  DESKTOP_PRELOGIN_PROFILE,
+  DESKTOP_PRELOGIN_TASK_NAME,
+  findAttachableHeadlessCandidate,
+  resolvePreloginProfileHome,
+} = require("../src/core/prelogin-helper.cjs");
 const {
   detectActiveTunAdapter,
   hasActiveTunInterface,
@@ -1094,6 +1102,17 @@ class RuntimeManager extends EventEmitter {
     this.sessionSecret = "";
     this.publicOrigin = "";
     this.generation = 0;
+    this.attachedHeadless = null;
+    this.preloginStatus = {
+      supported: process.platform === "win32",
+      profile: DESKTOP_PRELOGIN_PROFILE,
+      taskName: DESKTOP_PRELOGIN_TASK_NAME,
+      serviceName: DESKTOP_PRELOGIN_TASK_NAME,
+      backend: "none",
+      state: "idle",
+      needsElevation: false,
+      lastError: "",
+    };
 
     this.backendChild = null;
     this.idleWorkbenchChild = null;
@@ -5523,7 +5542,69 @@ class RuntimeManager extends EventEmitter {
   }
 
   isSessionLocalMode() {
+    if (this.attachedHeadless && this.attachedHeadless.provider && this.attachedHeadless.provider !== "local") {
+      return false;
+    }
     return this.settings.connectionMode === "local" || Boolean(this.sessionForcedLocal);
+  }
+
+  setPreloginStatus(patch = {}, { emit = true } = {}) {
+    this.preloginStatus = {
+      ...this.preloginStatus,
+      ...patch,
+    };
+    if (emit) this.emitState();
+    return this.preloginStatus;
+  }
+
+  async tryAttachHeadlessInstance(opts = {}) {
+    if (this.phase === "connected" || this.attachedHeadless) {
+      return { attached: Boolean(this.attachedHeadless), snapshot: this.getSnapshot() };
+    }
+    const preferredDataDirs = [
+      resolvePreloginProfileHome(os.homedir(), DESKTOP_PRELOGIN_PROFILE),
+      ...(Array.isArray(opts.preferredDataDirs) ? opts.preferredDataDirs : []),
+    ];
+    const candidate = await findAttachableHeadlessCandidate({
+      coordDir: this.coordDir,
+      selfPid: process.pid,
+      selfDataDir: this.dataDir,
+      preferredDataDirs,
+      fallbackSecret: this.settings.persistedSecretKey || "",
+      listLiveFn: opts.listLiveFn || listLiveInstances,
+      probeHealthFn: opts.probeHealthFn || probeLocalMcpHealth,
+      probeAdminStateFn: opts.probeAdminStateFn,
+      fsMod: opts.fsMod,
+    });
+    if (!candidate) {
+      return { attached: false, snapshot: this.getSnapshot() };
+    }
+    this.attachedHeadless = {
+      pid: candidate.pid,
+      port: candidate.port,
+      dataDir: candidate.dataDir,
+      instanceId: candidate.instanceId,
+      provider: candidate.provider,
+      publicOrigin: candidate.publicOrigin,
+      deviceId: candidate.deviceId || "",
+    };
+    this.sessionPort = candidate.port;
+    this.sessionSecret = candidate.secret;
+    this.publicOrigin = candidate.publicOrigin;
+    this.activeProvider = candidate.provider || "auto";
+    this.sessionForcedLocal = false;
+    this.tunnelConflictNotice = null;
+    this.errorMessage = "";
+    this.phase = "connected";
+    this.phaseDetail = "";
+    this.connectedAt = new Date().toISOString();
+    this.ensureBackendSse(candidate.port, candidate.secret);
+    this.writeAppLog(
+      "info",
+      `Attached to running headless tunnel on ${candidate.publicOrigin} (pid=${candidate.pid}, port=${candidate.port}, provider=${this.activeProvider})`
+    );
+    this.emitState();
+    return { attached: true, candidate: this.attachedHeadless, snapshot: this.getSnapshot() };
   }
 
   getConnectorUrl({ masked = false } = {}) {
@@ -5728,6 +5809,8 @@ class RuntimeManager extends EventEmitter {
       sessionPort: this.sessionPort,
       publicOrigin: this.publicOrigin,
       activeProvider: this.activeProvider || "",
+      attachedHeadless: this.attachedHeadless ? { ...this.attachedHeadless } : null,
+      preloginStatus: { ...this.preloginStatus },
       connectorUrl: this.getConnectorUrl({ masked: false }),
       connectorUrlMasked: this.getConnectorUrl({ masked: true }),
       webUiUrl: this.getWebUiUrl({ masked: false }),
@@ -6045,6 +6128,12 @@ class RuntimeManager extends EventEmitter {
       return this.getSnapshot();
     }
     this.syncSettingsFromDiskIfChanged({ emit: false });
+    if (!options.forceNew) {
+      const attachRes = await this.tryAttachHeadlessInstance();
+      if (attachRes.attached) {
+        return attachRes.snapshot;
+      }
+    }
 
     if (options.permissions || options.allowedRoots) {
       this.saveSettings({
@@ -6228,16 +6317,18 @@ class RuntimeManager extends EventEmitter {
     this.clearErrorRecovery();
     if (
       this.phase === "idle" &&
+      !this.attachedHeadless &&
       !this.backendChild &&
       !this.tunnelChild &&
       (!this.trackedTunnelChildren || this.trackedTunnelChildren.size === 0)
     ) {
       return this.getSnapshot();
     }
+    const wasAttached = Boolean(this.attachedHeadless);
     this.stopTunnelWatchdog();
     this.generation += 1;
     this.phase = "disconnecting";
-    this.phaseDetail = "正在关闭隧道与本地服务";
+    this.phaseDetail = wasAttached ? "正在断开接管连接" : "正在关闭隧道与本地服务";
     this.emitState();
 
     await this.cleanupChildrenOnly();
@@ -6252,6 +6343,7 @@ class RuntimeManager extends EventEmitter {
     this.sessionForcedLocal = false;
     this.sessionPort = null;
     this.sessionSecret = "";
+    this.attachedHeadless = null;
     this.tunnelWatchdogLastCheckAt = 0;
     this.tunnelWatchdogLastReason = "";
     this.tunnelWatchdogLastResult = "";
@@ -6395,11 +6487,12 @@ class RuntimeManager extends EventEmitter {
     this.reconnectWaitSec = 0;
     this.stopBackendSse();
     this._wakeTailscaleRecheckWaiters();
+    this.attachedHeadless = null;
     const backend = this.backendChild;
     this.backendChild = null;
     await Promise.all([
       this.killTunnelOnly(),
-      this._terminateChildInstance(backend),
+      backend ? this._terminateChildInstance(backend) : Promise.resolve(),
       this.stopIdleWorkbench(),
     ]);
     unregisterActiveInstancePort({
@@ -10792,7 +10885,7 @@ class RuntimeManager extends EventEmitter {
 
     const scheduleReconnect = () => {
       if (this.disposed || this.backendHotSwapping) return;
-      if (this.sessionPort !== port || this.sessionSecret !== secret || !this.backendChild) return;
+      if (this.sessionPort !== port || this.sessionSecret !== secret || (!this.backendChild && !this.attachedHeadless)) return;
       clearTimeout(this.sseReconnectTimer);
       const attempt = Math.min(Number(this._sseReconnectAttempts || 0), 5);
       this._sseReconnectAttempts = attempt + 1;
@@ -10800,7 +10893,7 @@ class RuntimeManager extends EventEmitter {
       const delayMs = Math.round(baseMs * (0.85 + Math.random() * 0.3));
       this.sseReconnectTimer = setTimeout(() => {
         this.sseReconnectTimer = null;
-        if (!this.disposed && !this.backendHotSwapping && this.sessionPort === port && this.backendChild) {
+        if (!this.disposed && !this.backendHotSwapping && this.sessionPort === port && (this.backendChild || this.attachedHeadless)) {
           this.ensureBackendSse(port, secret);
         }
       }, delayMs);

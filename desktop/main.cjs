@@ -2057,6 +2057,12 @@ let writeInstanceLockFile;
 let LOCAL_APP_ORIGIN;
 let registerLocalAppProtocolHandler;
 let registerLocalAppScheme;
+let DESKTOP_PRELOGIN_PROFILE;
+let buildPreloginCliConfig;
+let installWindowsPreloginTunnel;
+let queryWindowsPreloginStatus;
+let resolvePreloginProfileHome;
+let uninstallWindowsPreloginTunnel;
 
 let localModulesLoaded = false;
 if (IS_ELECTRON_MAIN) {
@@ -2137,6 +2143,14 @@ if (IS_ELECTRON_MAIN) {
       releaseInstanceLockFile,
       writeInstanceLockFile,
     } = require("../src/core/instance-coordination.cjs"));
+    ({
+      DESKTOP_PRELOGIN_PROFILE,
+      buildPreloginCliConfig,
+      installWindowsPreloginTunnel,
+      queryWindowsPreloginStatus,
+      resolvePreloginProfileHome,
+      uninstallWindowsPreloginTunnel,
+    } = require("../src/core/prelogin-helper.cjs"));
     localModulesLoaded = true;
   } catch (bootLoadErr) {
     handleStartupFatalError(
@@ -2425,6 +2439,7 @@ class McpDesktopApplication {
     this.gpuFallbackActive = Boolean(STARTUP_PERF.gpuFallbackActive);
     this.gpuFallbackReason = STARTUP_PERF.gpuFallbackReason || "";
     this.directCompositionDisabled = Boolean(STARTUP_PERF.directCompositionDisabled);
+    this._preloginInFlight = false;
     const paths = resolveRuntimePaths();
     this.runtimePaths = paths;
     this.runtime = new RuntimeManager(paths.appDir, {
@@ -2822,8 +2837,10 @@ class McpDesktopApplication {
           dmgPromptTimer.unref?.();
         }
       }
+      void this.refreshPreloginStatus();
       const shouldReconnect = IS_RECONNECT_ONCE || consumeReconnectMarker(this.runtimePaths.dataDir);
-      if (this.runtime.settings.autoConnect || shouldReconnect) {
+      const attachRes = await this.runtime.tryAttachHeadlessInstance();
+      if (!attachRes.attached && (this.runtime.settings.autoConnect || shouldReconnect)) {
         void this.runtime.startSession();
       }
       if (postUpdate) {
@@ -4305,6 +4322,138 @@ async function doOpenDir(){
     }
   }
 
+  refreshPreloginStatus() {
+    try {
+      const status = queryWindowsPreloginStatus({
+        profile: DESKTOP_PRELOGIN_PROFILE,
+        launchAtStartup: Boolean(this.runtime.settings.launchAtStartup),
+      });
+      this.runtime.setPreloginStatus(status);
+      return status;
+    } catch (err) {
+      const fallback = {
+        supported: process.platform === "win32",
+        profile: DESKTOP_PRELOGIN_PROFILE,
+        backend: "none",
+        state: this.runtime.settings.launchAtStartup ? "login-only" : "idle",
+        needsElevation: Boolean(process.platform === "win32" && this.runtime.settings.launchAtStartup),
+        lastError: String(err?.message || err || ""),
+      };
+      this.runtime.setPreloginStatus(fallback);
+      return fallback;
+    }
+  }
+
+  async applyLaunchAtStartupWithPrelogin(enabled, { elevate = false } = {}) {
+    if (this._preloginInFlight) {
+      return { ok: false, busy: true, state: this.runtime.getSnapshot() };
+    }
+    this._preloginInFlight = true;
+    const wantEnabled = Boolean(enabled);
+    const prevStatus = { ...this.runtime.preloginStatus };
+    this.runtime.setPreloginStatus({
+      state: "configuring",
+      needsElevation: false,
+      lastError: "",
+    });
+    try {
+      const profileHome = resolvePreloginProfileHome(os.homedir(), DESKTOP_PRELOGIN_PROFILE);
+      if (wantEnabled) {
+        const canManageSystem = process.platform === "win32" && this.runtimePaths?.mode !== "dev" && !IS_SMOKE_TEST;
+        const cliConfig = buildPreloginCliConfig(this.runtime.settings, {
+          userHome: os.homedir(),
+          tsStateReady: Boolean(this.runtime.isTailscaleFunnelAutoReady?.()),
+        });
+        let result = {
+          ok: false,
+          backend: "none",
+          state: "login-only",
+          needsElevation: process.platform === "win32",
+          canceled: false,
+          error: canManageSystem ? "" : "Pre-login registration skipped in dev/non-Windows mode",
+        };
+        if (canManageSystem) {
+          const langRaw = String(this.runtime.settings.language || "zh");
+          const cliLang = langRaw.startsWith("zh") ? "zh" : langRaw.startsWith("ja") ? "ja" : "en";
+          result = await installWindowsPreloginTunnel({
+            profile: DESKTOP_PRELOGIN_PROFILE,
+            profileHome,
+            cliConfig,
+            nodePath: process.execPath,
+            entryPath: path.join(this.runtimePaths.appDir, "bin", "cli.js"),
+            userHome: os.homedir(),
+            lang: cliLang,
+            binDir: this.runtimePaths.binDir,
+            electronAsNode: Boolean(process.versions.electron),
+            elevate,
+          });
+        }
+        const updated = this.runtime.saveSettings({
+          launchAtStartup: true,
+          autoConnect: true,
+        });
+        this.applyAutoLaunchSetting(true, updated.silentStartup);
+        const nextStatus = {
+          supported: process.platform === "win32",
+          profile: DESKTOP_PRELOGIN_PROFILE,
+          backend: result.backend || "none",
+          state: result.ok ? "ready" : "login-only",
+          needsElevation: Boolean(!result.ok && process.platform === "win32"),
+          lastError: result.ok ? "" : String(result.error || ""),
+        };
+        this.runtime.setPreloginStatus(nextStatus);
+        return {
+          ok: Boolean(result.ok),
+          canceled: Boolean(result.canceled),
+          error: result.ok ? "" : String(result.error || ""),
+          state: this.runtime.getSnapshot(),
+        };
+      }
+
+      const canManageSystem = process.platform === "win32" && this.runtimePaths?.mode !== "dev" && !IS_SMOKE_TEST;
+      if (canManageSystem) {
+        uninstallWindowsPreloginTunnel({
+          profile: DESKTOP_PRELOGIN_PROFILE,
+          profileHome,
+          userHome: os.homedir(),
+          elevate,
+        });
+      }
+      const updated = this.runtime.saveSettings({
+        launchAtStartup: false,
+      });
+      this.applyAutoLaunchSetting(false, updated.silentStartup);
+      this.runtime.setPreloginStatus({
+        supported: process.platform === "win32",
+        profile: DESKTOP_PRELOGIN_PROFILE,
+        backend: "none",
+        state: "idle",
+        needsElevation: false,
+        lastError: "",
+      });
+      return {
+        ok: true,
+        canceled: false,
+        error: "",
+        state: this.runtime.getSnapshot(),
+      };
+    } catch (err) {
+      this.runtime.setPreloginStatus({
+        ...prevStatus,
+        state: wantEnabled ? "login-only" : prevStatus.state,
+        lastError: String(err?.message || err || ""),
+      });
+      return {
+        ok: false,
+        canceled: false,
+        error: String(err?.message || err || ""),
+        state: this.runtime.getSnapshot(),
+      };
+    } finally {
+      this._preloginInFlight = false;
+    }
+  }
+
   isMainWindowFocused() {
     return Boolean(
       this.win &&
@@ -4930,17 +5079,31 @@ async function doOpenDir(){
             icon: importCustomDeviceIcon(picked.filePaths[0], { nativeImage }),
           };
         }
+        case "setLaunchAtStartup":
+          return await this.applyLaunchAtStartupWithPrelogin(Boolean(payload?.enabled), {
+            elevate: Boolean(payload?.elevate),
+          });
+        case "elevatePreloginStartup":
+          return await this.applyLaunchAtStartupWithPrelogin(true, { elevate: true });
+        case "getPreloginStatus":
+          return this.refreshPreloginStatus();
         case "updateDesktopSettings": {
-          const updated = this.runtime.saveSettings(payload);
+          const restPayload = { ...payload };
+          const hasLaunchToggle = Object.prototype.hasOwnProperty.call(restPayload, "launchAtStartup");
+          const wantLaunch = hasLaunchToggle ? Boolean(restPayload.launchAtStartup) : undefined;
+          delete restPayload.launchAtStartup;
+          const updated = this.runtime.saveSettings(restPayload);
           await this.runtime.waitForPendingReload();
           if (
-            payload.autoUpdate !== undefined ||
-            payload.updatePolicy !== undefined ||
-            payload.policy !== undefined
+            restPayload.autoUpdate !== undefined ||
+            restPayload.updatePolicy !== undefined ||
+            restPayload.policy !== undefined
           ) {
             this.syncAutoUpdateTimers({ runInitial: false });
           }
-          if (payload.launchAtStartup !== undefined || payload.silentStartup !== undefined) {
+          if (hasLaunchToggle) {
+            await this.applyLaunchAtStartupWithPrelogin(wantLaunch);
+          } else if (restPayload.silentStartup !== undefined) {
             this.applyAutoLaunchSetting(updated.launchAtStartup, updated.silentStartup);
           }
           this.syncWindowOverlayTheme();
