@@ -956,6 +956,9 @@ export function renderMobileMeTabMarkup({
   netDiag = null,
   recentErrors = [],
   communityUrl = "",
+  diagnosticChannel = "",
+  diagnosticTransport = "",
+  diagnosticLatencyMs = null,
   automationHtml = "",
   tempFilesState = null,
   formatBytes = null,
@@ -1233,11 +1236,11 @@ export function renderMobileMeTabMarkup({
         : "";
     const feedbackCommunityHref = resolveCommunityLink(communityUrl);
     const feedbackDiagText = buildSanitizedDiagnostics({
-      version: isAndroid && appVersionName ? appVersionName : resolvedVer,
+      version: isAndroid ? appVersionName : resolvedVer,
       platform: isAndroid ? "android" : "web",
-      channel: upd?.channel || "",
-      transport: netDiag?.routeLabel || connectionMode || "",
-      latencyMs: netDiag?.lastText || netTelemetryText || "",
+      channel: diagnosticChannel,
+      transport: diagnosticTransport,
+      latencyMs: diagnosticLatencyMs,
       lang: activeLocale,
       errors: Array.isArray(recentErrors) ? recentErrors : [],
     });

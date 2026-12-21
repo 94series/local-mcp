@@ -9140,10 +9140,12 @@ export default function App() {
                         state.settings?.updateChannel ||
                         state.updateChannel ||
                         "",
-                      transport: state.tunnelMode || state.connectionMode || "local",
-                      latencyMs: state.tunnelLatencyMs ?? state.latencyMs ?? null,
+                      transport: state.phase === "connected"
+                        ? (state.effectiveLocalMode || state.activeProvider === "local" ? "local" : state.activeProvider ? "relay" : "")
+                        : "",
+                      latencyMs: null,
                       lang: resolvedLang,
-                      errors: [state.updateInfo?.error, state.lastError].filter(Boolean).slice(0, 2),
+                      errors: [state.updateInfo?.error, state.errorMessage].filter(Boolean).slice(0, 2),
                     });
                     const fbIssueUrl = buildReportIssueUrl(fbDiagText);
                     return (
@@ -9168,10 +9170,14 @@ export default function App() {
                             className="flex min-h-[46px] w-full cursor-pointer items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-muted/40"
                             onClick={async () => {
                               try {
-                                await api.invoke("copyText", { text: fbDiagText });
-                                pushToast(fbCopy.meCopiedDiagnosticsToast || "Sanitized diagnostics copied");
+                                const result = await api.invoke("copyText", { text: fbDiagText });
+                                if (result?.ok) {
+                                  pushToast(fbCopy.meCopiedDiagnosticsToast || "Sanitized diagnostics copied");
+                                } else {
+                                  pushToast(fbCopy.meCopyDiagnosticsFailedToast || "Failed to copy diagnostics", true);
+                                }
                               } catch (err) {
-                                pushToast(err?.message || String(err), true);
+                                pushToast(fbCopy.meCopyDiagnosticsFailedToast || "Failed to copy diagnostics", true);
                               }
                             }}
                           >

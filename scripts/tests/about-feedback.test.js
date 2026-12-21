@@ -15,6 +15,7 @@ const FEEDBACK_KEYS = [
   "meCopyDiagnosticsTitle",
   "meCopyDiagnosticsSub",
   "meCopiedDiagnosticsToast",
+  "meCopyDiagnosticsFailedToast",
   "meReportIssueTitle",
   "meCommunityTitle",
 ];
@@ -93,6 +94,46 @@ test("buildReportIssueUrl pre-fills GitHub issue body safely", () => {
   assert.ok(url.startsWith(`${DEFAULT_ISSUE_BASE_URL}?body=`));
   const parsed = new URL(url);
   assert.equal(parsed.searchParams.get("body"), diag);
+});
+
+test("issue body and copied diagnostics share only sanitized fields", () => {
+  const secret = "token=private-value@example.invalid";
+  const diagnostics = buildSanitizedDiagnostics({
+    platform: "android",
+    channel: "preview",
+    version: "0.3.1-beta.5",
+    errors: [secret],
+  });
+  const issueBody = new URL(buildReportIssueUrl(diagnostics)).searchParams.get("body");
+  assert.equal(issueBody, diagnostics);
+  assert.doesNotMatch(diagnostics, /private-value|example\.invalid/);
+  assert.match(diagnostics, /- Errors: error/);
+});
+
+test("diagnostics do not infer an update channel from version or unknown values", () => {
+  for (const version of ["", "0.3.1", "0.3.1-beta.5"]) {
+    for (const channel of ["", "unrecognized"]) {
+      assert.match(buildSanitizedDiagnostics({ version, channel }), /- Channel: unknown/);
+    }
+  }
+  assert.match(buildSanitizedDiagnostics({ channel: "stable" }), /- Channel: stable/);
+  assert.match(buildSanitizedDiagnostics({ channel: "preview" }), /- Channel: preview/);
+});
+
+test("latency rejects arbitrary text containing a numeric suffix", () => {
+  const diagnostics = buildSanitizedDiagnostics({ latencyMs: "token=12345ms" });
+  assert.match(diagnostics, /- Latency: --/);
+  assert.doesNotMatch(diagnostics, /12345/);
+  assert.match(buildSanitizedDiagnostics({ latencyMs: "42 ms" }), /- Latency: 42ms/);
+});
+
+test("diagnostics use route identifiers instead of translated display labels", () => {
+  for (const route of ["local", "lan", "p2p", "relay"]) {
+    assert.match(buildSanitizedDiagnostics({ transport: route }), new RegExp(`- Transport: ${route}`));
+  }
+  for (const label of ["Local Direct", "云端中转", "LAN Direct"]) {
+    assert.match(buildSanitizedDiagnostics({ transport: label }), /- Transport: unknown/);
+  }
 });
 
 test("resolveCommunityLink hides empty, hash, javascript, and placeholder links", () => {

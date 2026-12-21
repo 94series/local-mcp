@@ -19,25 +19,22 @@ export function normalizeDiagnosticPlatform(raw) {
   return "web";
 }
 
-export function normalizeDiagnosticChannel(raw, version = "") {
+export function normalizeDiagnosticChannel(raw) {
   const value = String(raw || "").trim().toLowerCase();
   if (value === "preview" || value === "beta" || value === "canary" || value === "alpha" || value === "rc") {
     return "preview";
   }
   if (value === "stable") return "stable";
-  return /-(?:alpha|beta|rc|preview)\./i.test(String(version || "")) ? "preview" : "stable";
+  return "unknown";
 }
 
 export function normalizeDiagnosticTransport(raw) {
   const value = String(raw || "").trim().toLowerCase();
   if (!value) return "unknown";
-  if (value.includes("p2p") || value.includes("udp") || value.includes("webrtc") || value.includes("direct")) {
-    return "p2p";
-  }
-  if (value.includes("relay") || value.includes("tunnel") || value.includes("proxy") || value.includes("frp")) {
-    return "relay";
-  }
-  if (value.includes("local")) return "local";
+  if (["p2p", "udp", "webrtc", "p2p_udp"].includes(value)) return "p2p";
+  if (value === "relay") return "relay";
+  if (value === "local") return "local";
+  if (value === "lan") return "lan";
   return "unknown";
 }
 
@@ -46,7 +43,7 @@ export function formatDiagnosticLatency(latencyMs) {
     return `${Math.round(latencyMs)}ms`;
   }
   const text = String(latencyMs ?? "").trim();
-  const match = text.match(/(\d+(?:\.\d+)?)\s*ms/i);
+  const match = text.match(/^(\d+(?:\.\d+)?)\s*ms$/i);
   if (match) return `${Math.round(Number(match[1]))}ms`;
   return "--";
 }
@@ -63,7 +60,7 @@ export function buildSanitizedDiagnostics({
   const versionValue = String(version || '').trim().replace(/^v/i, '');
   const cleanVer = /^\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$/.test(versionValue) ? versionValue : '';
   const cleanPlatform = normalizeDiagnosticPlatform(platform);
-  const cleanChannel = normalizeDiagnosticChannel(channel, cleanVer);
+  const cleanChannel = normalizeDiagnosticChannel(channel);
   const cleanTransport = normalizeDiagnosticTransport(transport);
   const cleanLatency = formatDiagnosticLatency(latencyMs);
   const langValue = String(lang || '').trim();
