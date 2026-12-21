@@ -18,7 +18,7 @@ test("verification HTTP route enforces owner and peer capability boundaries", ()
     for (const key of ["LOCAL_MCP_BUNDLED_APP_DIR", "LOCAL_MCP_HOT_OVERRIDE_ACTIVE", "LOCAL_MCP_DATA_DIR", "LOCALMCP_URL", "NODE_OPTIONS"]) delete env[key];
     const fixture = fileURLToPath(new URL("./fixtures/verify-result-http.mjs", import.meta.url));
     const result = spawnSync(process.execPath, [fixture, root], { cwd: root, env, encoding: "utf8", timeout: 45_000 });
-    assert.equal(result.status, 0, "isolated HTTP permission fixture failed");
+    assert.equal(result.status, 0, `isolated HTTP permission fixture failed: ${String(result.stderr || result.error?.message || "").trim()}`);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

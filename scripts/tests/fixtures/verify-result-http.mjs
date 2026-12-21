@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import http from "node:http";
 import os from "node:os";
+import { realpathSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createRuntimeConfig } from "../../../src/core/config.js";
@@ -9,19 +10,22 @@ import { createAuditLogger } from "../../../src/core/audit.js";
 import { createAgentHub, markTaskResultUnverified } from "../../../src/agents/hub.js";
 import { createUiRouter } from "../../../src/ui/api.js";
 
-const root = path.resolve(process.argv[2] || "");
+const real = (target) => {
+  try { return realpathSync(target); } catch { return path.resolve(target); }
+};
+const root = real(process.argv[2] || "");
 const dbPath = path.join(root, "ui", "test.sqlite");
-assert.equal(path.resolve(os.homedir()), root);
-assert.equal(path.resolve(process.env.USERPROFILE), root);
-assert.equal(path.resolve(process.env.LOCALMCP_UI_DB_PATH), dbPath);
+assert.equal(real(os.homedir()), root);
+assert.equal(real(process.env.USERPROFILE), root);
+assert.equal(real(process.env.LOCALMCP_UI_DB_PATH), dbPath);
 const config = createRuntimeConfig({ cwd: root, env: { SECRET_KEY: "isolated-test-key", ALLOW_AGENTS: "1", ALLOWED_ROOTS: root } });
 const auth = createAuthService({ config });
 const audit = createAuditLogger({ auditDir: path.join(root, "audit") });
 const hub = createAgentHub({ baseDir: path.join(root, "hub"), homeDir: root, defaultCwd: root, providers: new Map() });
 const router = createUiRouter({ config, auth, audit, agentHub: hub, homeDir: root, dbPath, botDataDir: path.join(root, "bot"), enableRoomScheduleTimer: false });
-assert.equal(path.resolve(router.sessionCtl.uiDb.dbPath), dbPath);
+assert.equal(real(router.sessionCtl.uiDb.dbPath), real(dbPath));
 const db = new DatabaseSync(dbPath, { readOnly: true });
-assert.equal(path.resolve(db.prepare("PRAGMA database_list").all().find((row) => row.name === "main").file), dbPath);
+assert.equal(real(db.prepare("PRAGMA database_list").all().find((row) => row.name === "main").file), real(dbPath));
 db.close();
 const server = http.createServer((req, res) => {
   const role = String(req.headers["x-test-role"] || "owner");

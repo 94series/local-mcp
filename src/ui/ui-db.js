@@ -274,6 +274,7 @@ export function openUiDb(dbPath) {
   }
 
   const db = sqliteSafeWrites(new sqlite.DatabaseSync(dbPath));
+  db.exec("PRAGMA busy_timeout = 3000;");
   if (dbPath !== ":memory:") {
     try {
       const pgCnt = Number(db.prepare("PRAGMA page_count").get()?.page_count || 0);
@@ -286,7 +287,6 @@ export function openUiDb(dbPath) {
     PRAGMA journal_mode = WAL;
     PRAGMA synchronous = NORMAL;
     PRAGMA temp_store = MEMORY;
-    PRAGMA busy_timeout = 3000;
     PRAGMA cache_size = -16384;
     PRAGMA wal_autocheckpoint = 1000;
     PRAGMA journal_size_limit = ${DEFAULT_WAL_SIZE_LIMIT_BYTES};
