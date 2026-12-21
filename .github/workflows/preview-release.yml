@@ -658,7 +658,19 @@ jobs:
         with:
           node-version: "24"
 
+      - name: Setup Python (self-hosted virtualenv)
+        if: ${{ runner.environment == 'self-hosted' }}
+        run: |
+          set -euo pipefail
+          PY_BIN="$(command -v python3 || command -v /opt/homebrew/bin/python3 || command -v /usr/local/bin/python3)"
+          test -n "$PY_BIN"
+          VENV_DIR="${{ runner.temp }}/localmcp-py-venv"
+          rm -rf "$VENV_DIR"
+          "$PY_BIN" -m venv "$VENV_DIR"
+          echo "${VENV_DIR}/bin" >> "$GITHUB_PATH"
+
       - name: Setup Python
+        if: ${{ runner.environment != 'self-hosted' }}
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"

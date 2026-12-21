@@ -123,6 +123,9 @@ function Verify([bool]$create, $req) {
     CheckPrivate $item.FullName $false
   }
 }
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+[Console]::Out.WriteLine('READY')
+[Console]::Out.Flush()
 while ($null -ne ($line = [Console]::In.ReadLine())) {
   if (-not $line) { continue }
   try {
@@ -130,17 +133,21 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     if ($inputJson.operation -eq 'verify' -or $inputJson.operation -eq 'create') {
       Verify ($inputJson.operation -eq 'create') $inputJson
       [Console]::Out.WriteLine('OK:ok')
+      [Console]::Out.Flush()
     } elseif ($inputJson.operation -eq 'seal' -or $inputJson.operation -eq 'unseal') {
       $bytes = [Convert]::FromBase64String([string]$inputJson.value)
       $scope = [Security.Cryptography.DataProtectionScope]::CurrentUser
       if ($inputJson.operation -eq 'seal') { $result = [Security.Cryptography.ProtectedData]::Protect($bytes, $null, $scope) }
       else { $result = [Security.Cryptography.ProtectedData]::Unprotect($bytes, $null, $scope) }
       [Console]::Out.WriteLine('OK:' + [Convert]::ToBase64String($result))
+      [Console]::Out.Flush()
     } else {
       [Console]::Out.WriteLine('ERR')
+      [Console]::Out.Flush()
     }
   } catch {
     [Console]::Out.WriteLine('ERR')
+    [Console]::Out.Flush()
   }
 }
 `;
