@@ -4,6 +4,7 @@ import path from "node:path";
 import { sanitizeSensitiveText } from "../../agents/store.js";
 import { listArmedEngineSessions, readArmedEngineSession } from "../../agents/zcode-inbox.js";
 import { isPlaceholderModelName } from "../copy.js";
+import { collectClaudeUsage } from "./claude-usage.js";
 import {
   enrichToolStepWithOutput,
   extractAskQuestionsPayload,
@@ -87,6 +88,7 @@ function createClaudeState({ filePath, sessionId, needFull = false, collabCtx = 
     model: "",
     contextTokens: 0,
     outputTokens: 0,
+    usageEntries: [],
     rawItems: [],
     toolMap: new Map(),
     outboundCollabHints: [],
@@ -233,6 +235,9 @@ function processClaudeLine(line, state, isTailOrFull = true) {
         Number(u.cache_creation_input_tokens || 0);
       if (inTok > 0) state.contextTokens = inTok;
       if (Number(u.output_tokens || 0) > 0) state.outputTokens = Number(u.output_tokens);
+      if (state.needFull && typeof obj.message.id === "string" && obj.message.id) {
+        state.usageEntries.push({ sessionId: state.sessionId, event: obj });
+      }
     }
     const content = obj.message.content;
     if (Array.isArray(content)) {
@@ -363,14 +368,46 @@ function finalizeClaudeState(state, { mtimeMs, size = 0, foldedTimeline } = {}) 
   const effModel = isPlaceholderModelName(rawModel) ? "" : rawModel;
   const effCtx = state.contextTokens || state.existingMeta?.usage?.contextTokens || 0;
   const effOut = state.outputTokens || state.existingMeta?.usage?.outputTokens || 0;
+  const transcriptUsage = state.needFull && state.usageEntries.length > 0 ? collectClaudeUsage(state.usageEntries) : null;
+  const hasCompleteTranscriptUsage = Boolean(transcriptUsage && transcriptUsage.requestCount > 0);
+  const previousUsage = state.existingMeta?.usage;
+  const preserveFullScan = previousUsage?.usageVersion === 2 && previousUsage?.usageSource === "claude-full-scan";
 
   const usage =
-    effModel || effCtx > 0 || effOut > 0
+    effModel || effCtx > 0 || effOut > 0 || hasCompleteTranscriptUsage || preserveFullScan
       ? {
           ...(effModel ? { model: effModel } : {}),
           ...(effCtx > 0 ? { contextTokens: effCtx } : {}),
           ...(effCtx > 0 ? { contextWindow: 200000 } : {}),
-          ...(effOut > 0 ? { outputTokens: effOut } : {}),
+          ...(hasCompleteTranscriptUsage && !preserveFullScan
+            ? {
+                inputTokens: transcriptUsage.inputTokens,
+                outputTokens: transcriptUsage.outputTokens,
+                cacheReadTokens: transcriptUsage.cacheReadTokens,
+                cacheCreationTokens: transcriptUsage.cacheCreationTokens,
+                cacheHitRate: transcriptUsage.cacheHitRate,
+                totalTokens: transcriptUsage.totalTokens,
+                requestCount: transcriptUsage.requestCount,
+                inputTokenSemantics: 2,
+                usageVersion: 2,
+                usageSource: "claude-transcript",
+              }
+            : preserveFullScan
+            ? {
+                inputTokens: previousUsage.inputTokens,
+                outputTokens: previousUsage.outputTokens,
+                cacheReadTokens: previousUsage.cacheReadTokens,
+                cacheCreationTokens: previousUsage.cacheCreationTokens,
+                cacheHitRate: previousUsage.cacheHitRate,
+                totalTokens: previousUsage.totalTokens,
+                requestCount: previousUsage.requestCount,
+                inputTokenSemantics: 2,
+                usageVersion: 2,
+                usageSource: previousUsage.usageSource,
+              }
+            : effOut > 0
+            ? { outputTokens: effOut }
+            : {}),
         }
       : undefined;
 

@@ -205,14 +205,23 @@ function buildTurnSnippet(body, allTokens = [], maxLen = 180) {
 
 const ANTIGRAVITY_USAGE_FIELDS = ["inputTokens", "outputTokens", "cacheReadTokens", "cacheCreationTokens", "cacheHitRate", "totalTokens", "inputTokenSemantics", "usageVersion", "usageSource"];
 const ZCODE_USAGE_FIELDS = ["inputTokens", "outputTokens", "cacheReadTokens", "cacheCreationTokens", "cacheHitRate", "totalTokens", "inputTokenSemantics", "requestCount", "usageVersion"];
+const OBSERVED_SCAN_USAGE_FIELDS = ["inputTokens", "outputTokens", "cacheReadTokens", "cacheCreationTokens", "cacheHitRate", "totalTokens", "inputTokenSemantics", "requestCount", "usageVersion", "usageSource"];
+const VERSIONED_USAGE_FIELDS_BY_ENGINE = new Map([
+  ["antigravity", ANTIGRAVITY_USAGE_FIELDS],
+  ["zcode", ZCODE_USAGE_FIELDS],
+  ["dsh", OBSERVED_SCAN_USAGE_FIELDS],
+  ["claude", OBSERVED_SCAN_USAGE_FIELDS],
+  ["codex", OBSERVED_SCAN_USAGE_FIELDS],
+  ["opencode", OBSERVED_SCAN_USAGE_FIELDS],
+  ["workbuddy", OBSERVED_SCAN_USAGE_FIELDS],
+  ["gemini", OBSERVED_SCAN_USAGE_FIELDS],
+]);
 
 function rowToSession(row) {
   const usage = safeJsonParse(row.usage_json, undefined);
-  if (row.engine === "antigravity" && usage && typeof usage === "object" && usage.usageVersion !== 2) {
-    for (const key of ANTIGRAVITY_USAGE_FIELDS) delete usage[key];
-  }
-  if (row.engine === "zcode" && usage && typeof usage === "object" && usage.usageVersion !== 2) {
-    for (const key of ZCODE_USAGE_FIELDS) delete usage[key];
+  const versionedFields = VERSIONED_USAGE_FIELDS_BY_ENGINE.get(row.engine);
+  if (versionedFields && usage && typeof usage === "object" && usage.usageVersion !== 2) {
+    for (const key of versionedFields) delete usage[key];
   }
   const meta = safeJsonParse(row.meta_json, {});
   const item = {
@@ -1034,6 +1043,23 @@ export function openUiDb(dbPath) {
       if (previousUsage && typeof previousUsage === "object") {
         nextUsage = { ...previousUsage };
         for (const key of ANTIGRAVITY_USAGE_FIELDS) delete nextUsage[key];
+      }
+    }
+    if (engine !== "antigravity" && engine !== "zcode" && VERSIONED_USAGE_FIELDS_BY_ENGINE.has(engine) && prevRow?.usage_json) {
+      const fields = VERSIONED_USAGE_FIELDS_BY_ENGINE.get(engine);
+      const previousUsage = safeJsonParse(prevRow.usage_json, null);
+      if (previousUsage && typeof previousUsage === "object" && !Array.isArray(previousUsage)) {
+        const keepPrevFullScan = sameSourceAsPrev && previousUsage.usageVersion === 2 &&
+          (!nextUsage || nextUsage.usageVersion !== 2 || String(previousUsage.usageSource || "").endsWith("-full-scan"));
+        if (keepPrevFullScan) {
+          nextUsage = { ...previousUsage, ...(nextUsage || {}) };
+          for (const key of fields) nextUsage[key] = previousUsage[key];
+        } else if (!sameSourceAsPrev) {
+          nextUsage = { ...(nextUsage || previousUsage) };
+          if (nextUsage.usageVersion !== 2) {
+            for (const key of fields) delete nextUsage[key];
+          }
+        }
       }
     }
     if (engine === "zcode" && !nextUsage && prevRow?.usage_json) {
@@ -2264,14 +2290,17 @@ export function openUiDb(dbPath) {
     };
   }
 
-  function replaceAntigravityUsage(bySession) {
+  function replaceObservedUsage(engine, fieldsOrBySession, maybeBySession) {
+    const isShorthand = typeof fieldsOrBySession === "object" && !Array.isArray(fieldsOrBySession);
+    const fields = isShorthand ? (VERSIONED_USAGE_FIELDS_BY_ENGINE.get(engine) || OBSERVED_SCAN_USAGE_FIELDS) : fieldsOrBySession;
+    const bySession = isShorthand ? fieldsOrBySession : maybeBySession;
     if (closed || !bySession || typeof bySession !== "object") return 0;
-    const rows = db.prepare("SELECT id, session_id, usage_json FROM sessions WHERE engine = 'antigravity'").all();
+    const rows = db.prepare("SELECT id, session_id, usage_json FROM sessions WHERE engine = ?").all(engine);
     const writes = [];
     for (const row of rows) {
       const parsed = safeJsonParse(row.usage_json, null);
       const usage = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? { ...parsed } : {};
-      for (const field of ANTIGRAVITY_USAGE_FIELDS) delete usage[field];
+      for (const field of fields) delete usage[field];
       if (Object.hasOwn(bySession, row.session_id)) Object.assign(usage, bySession[row.session_id]);
       const next = Object.keys(usage).length ? JSON.stringify(usage) : "";
       if (next !== String(row.usage_json || "")) writes.push({ id: row.id, usage: next });
@@ -2291,6 +2320,14 @@ export function openUiDb(dbPath) {
     upsertTransactions += 1;
     upsertRows += writes.length;
     return writes.length;
+  }
+
+  function replaceAntigravityUsage(bySession) {
+    return replaceObservedUsage("antigravity", ANTIGRAVITY_USAGE_FIELDS, bySession);
+  }
+
+  function replaceDshUsage(bySession) {
+    return replaceObservedUsage("dsh", OBSERVED_SCAN_USAGE_FIELDS, bySession);
   }
 
   function getEngineUsageSummary() {
@@ -2335,7 +2372,7 @@ export function openUiDb(dbPath) {
         if (!acc.latestContextTokens && ctx > 0) acc.latestContextTokens = ctx;
         const cw = Number(u.contextWindow || 0);
         if (!acc.contextWindow && cw > 0) acc.contextWindow = cw;
-        const versionedUsage = eng === "antigravity" || eng === "zcode";
+        const versionedUsage = VERSIONED_USAGE_FIELDS_BY_ENGINE.has(eng);
         const total = versionedUsage
           ? (u.usageVersion === 2 ? Number(u.totalTokens || 0) : 0)
           : Number(u.totalTokens || u.contextTokens || 0);
@@ -2715,7 +2752,9 @@ export function openUiDb(dbPath) {
     getTurnIndexStats,
     querySessions,
     getEngineUsageSummary,
+    replaceObservedUsage,
     replaceAntigravityUsage,
+    replaceDshUsage,
     getIdempotencyRecord,
     putIdempotencyRecord,
     pruneIdempotencyRecords,

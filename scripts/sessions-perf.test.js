@@ -2254,10 +2254,22 @@ test("Antigravity GetUserStatus direct RPC, GetCommandModelConfigs fallback, and
   await mkdir(daemonDir, { recursive: true });
 
   let useFallbackOnly = false;
+  let userTier = null;
+  let summaryAvailable = false;
   const server = createHttpServer((req, res) => {
     if (req.headers["x-codeium-csrf-token"] !== "test-csrf-token-ag") {
       res.writeHead(403, { "content-type": "application/json" });
       res.end(JSON.stringify({ code: "permission_denied" }));
+      return;
+    }
+    if (req.url?.endsWith("/RetrieveUserQuotaSummary") && summaryAvailable) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ response: { groups: [{ displayName: "Gemini Models", buckets: [
+        { bucketId: "gw", displayName: "Weekly", window: "weekly", remainingFraction: 0.42 },
+        { bucketId: "g5", displayName: "Five Hour", window: "5h", remainingFraction: 0.96 },
+        { bucketId: "disabled", window: "5h", remainingFraction: 1, disabled: true },
+        { bucketId: "unknown", displayName: "Unknown", remainingFraction: null },
+      ] }] } }));
       return;
     }
     if (req.url?.endsWith("/GetUserStatus")) {
@@ -2271,6 +2283,7 @@ test("Antigravity GetUserStatus direct RPC, GetCommandModelConfigs fallback, and
         JSON.stringify({
           userStatus: {
             planStatus: { planInfo: { planName: "Pro" } },
+            ...(userTier ? { userTier } : {}),
             cascadeModelConfigData: {
               clientModelConfigs: [
                 { label: "Gemini 4 Neon (High)", modelId: "gemini-4-neon-high", quotaInfo: { remainingFraction: 0.42, resetTime: "2026-12-14T01:22:04Z" } },
@@ -2324,7 +2337,13 @@ test("Antigravity GetUserStatus direct RPC, GetCommandModelConfigs fallback, and
   assert.equal(hubOnly.groups[1].name, "Claude and GPT models");
   assert.equal(hubOnly.groups[1].buckets[0].remainingPercent, 90);
 
-  // 2. With both local Hub online and agy CLI installed (normal mode), prefers lightweight local Hub HTTP without spawning heavy agy.exe
+  userTier = { id: "g1-ultra-tier", name: "Google AI Ultra" };
+  const ultraQuota = await collectAntigravityQuota({ homeDir: home, env: {}, timeoutMs: 2000 });
+  assert.equal(ultraQuota.planType, "Google AI Ultra");
+  userTier = null;
+
+  // 2. The running Hub supplies separate windows without starting the CLI.
+  summaryAvailable = true;
   const fakeAgy = path.join(home, process.platform === "win32" ? "agy.exe" : "agy");
   await writeFile(fakeAgy, "", "utf8");
   let agyCliCallsWhenHubLive = 0;
@@ -2335,12 +2354,28 @@ test("Antigravity GetUserStatus direct RPC, GetCommandModelConfigs fallback, and
     timeoutMs: 2000,
     execFileFn: async () => {
       agyCliCallsWhenHubLive += 1;
-      throw new Error("should not spawn agy CLI when local Hub is healthy");
+      throw new Error("the live Hub must not spawn the CLI");
     },
   });
   assert.equal(agyCliCallsWhenHubLive, 0);
   assert.equal(hubPreferred.quotaStatus, "ok");
   assert.equal(hubPreferred.planType, "Pro");
+  assert.equal(hubPreferred.groups[0].buckets.length, 3);
+  assert.equal(hubPreferred.groups[0].buckets[0].window, "weekly");
+  assert.equal(hubPreferred.groups[0].buckets[0].remainingPercent, 42);
+  assert.equal(hubPreferred.groups[0].buckets[1].window, "5h");
+  assert.equal(hubPreferred.groups[0].buckets[1].remainingPercent, 96);
+  assert.equal(hubPreferred.groups[0].buckets[2].remainingPercent, null);
+  assert.equal(hubPreferred.groups[0].buckets[2].usedPercent, null);
+
+  summaryAvailable = false;
+  const cliFailureFallback = await collectAntigravityQuota({
+    agProbe: { executable: fakeAgy, hasAgyCli: true }, homeDir: home,
+    env: { AGY_BIN: fakeAgy }, timeoutMs: 2000,
+    execFileFn: async () => { throw new Error("CLI unavailable"); },
+  });
+  assert.equal(cliFailureFallback.quotaStatus, "ok");
+  assert.equal(cliFailureFallback.groups[0].buckets[0].remainingPercent, 42);
 
   // 3. In officialAcpOnly mode (or when Hub is offline/failing), falls back to agy usage --json using an isolated temp cwd
   let seenAgyCwd = "";

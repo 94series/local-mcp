@@ -25,13 +25,24 @@ export function parseGeminiChatFile(fp, rootCwd = "", needFull = false) {
   const firstTxt = extractContentText(firstUser?.parts || firstUser?.content || "");
   let model = "";
   let contextTokens = 0;
+  const usageByMessage = new Map();
   const rawItems = [];
   const toolMap = new Map();
 
-  for (const m of msgs) {
+  for (const [messageIndex, m] of msgs.entries()) {
     if (!m) continue;
     if (m.model) model = String(m.model);
     if (m.usageMetadata?.promptTokenCount) contextTokens = Number(m.usageMetadata.promptTokenCount);
+    if ((m.type === "gemini" || m.role === "assistant" || m.role === "model") && m.tokens && typeof m.tokens === "object") {
+      const input = Math.max(0, Number(m.tokens.input) || 0);
+      const cacheRead = Math.max(0, Number(m.tokens.cached) || 0);
+      const output = Math.max(0, Number(m.tokens.output) || 0) + Math.max(0, Number(m.tokens.thoughts) || 0);
+      if (input || cacheRead || output) {
+        const freshInput = Math.max(0, input - cacheRead);
+        usageByMessage.set(m.id ? String(m.id) : `index:${messageIndex}`, { freshInput, output, cacheRead });
+        if (input) contextTokens = input;
+      }
+    }
     if (!needFull) continue;
     const time = m.timestamp || "";
     const role = m.role === "user" || m.type === "user" ? "user" : "assistant";
@@ -112,9 +123,30 @@ export function parseGeminiChatFile(fp, rootCwd = "", needFull = false) {
     }
   }
 
+  const totals = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, totalTokens: 0 };
+  for (const item of usageByMessage.values()) {
+    totals.inputTokens += item.freshInput;
+    totals.outputTokens += item.output;
+    totals.cacheReadTokens += item.cacheRead;
+    totals.totalTokens += item.freshInput + item.output + item.cacheRead;
+  }
+  const totalInput = totals.inputTokens + totals.cacheReadTokens + totals.cacheCreationTokens;
   const usage =
-    model || contextTokens > 0
-      ? { ...(model ? { model } : {}), ...(contextTokens > 0 ? { contextTokens } : {}) }
+    model || contextTokens > 0 || usageByMessage.size > 0
+      ? {
+          ...(model ? { model } : {}),
+          ...(contextTokens > 0 ? { contextTokens } : {}),
+          ...(usageByMessage.size
+            ? {
+                ...totals,
+                cacheHitRate: totalInput ? totals.cacheReadTokens / totalInput : null,
+                requestCount: usageByMessage.size,
+                inputTokenSemantics: 2,
+                usageVersion: 2,
+                usageSource: "gemini-session",
+              }
+            : {}),
+        }
       : undefined;
 
   return buildSessionSummary({

@@ -862,8 +862,16 @@ test("Official agy CLI is preferred for model catalog & quota probing, with hub_
     // --- D. Quota probing: agy usage --json preferred over hub_*.json ---
     let quotaHubCalls = 0;
     let quotaCliCalls = 0;
-    const mockFetchHubQuota = async () => {
+    const mockFetchHubQuota = async (url) => {
       quotaHubCalls += 1;
+      if (String(url).endsWith("/RetrieveUserQuotaSummary")) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ response: { groups: [{
+          displayName: "Gemini Models", buckets: [
+            { bucketId: "gemini-weekly", window: "weekly", remainingFraction: 0.5 },
+            { bucketId: "gemini-5h", window: "5h", remainingFraction: 0.85 },
+          ],
+        }] } }) };
+      }
       return {
         ok: true,
         status: 200,
@@ -881,20 +889,23 @@ test("Official agy CLI is preferred for model catalog & quota probing, with hub_
       };
     };
 
-    // --- D. Light-first: when local Hub is live (normal mode), uses lightweight Hub HTTP without spawning heavy agy.exe ---
+    // --- D. Hub returns both windows even when the CLI is installed ---
     const hubFirstQuota = await collectAntigravityQuota({
       homeDir: tmpHome,
       agProbe: { hasAgyCli: true, executable: "mock-agy-quota" },
       fetchFn: mockFetchHubQuota,
       execFileFn: async () => {
         quotaCliCalls += 1;
-        throw new Error("should not spawn agy CLI while local Hub is healthy");
+        throw new Error("the live Hub must not spawn the CLI");
       },
     });
-    assert.equal(quotaHubCalls, 1, "lightweight local Hub HTTP should be preferred when live in normal mode");
-    assert.equal(quotaCliCalls, 0, "heavy agy usage --json must not spawn when Hub succeeds");
+    assert.equal(quotaHubCalls, 2);
+    assert.equal(quotaCliCalls, 0);
     assert.equal(hubFirstQuota.quotaStatus, "ok");
     assert.equal(hubFirstQuota.groups[0].buckets[0].remainingPercent, 50);
+    assert.equal(hubFirstQuota.groups[0].buckets[0].window, "weekly");
+    assert.equal(hubFirstQuota.groups[0].buckets[1].remainingPercent, 85);
+    assert.equal(hubFirstQuota.groups[0].buckets[1].window, "5h");
 
     // --- E. Fallback to agy usage --json when local Hub fails (using isolated temp cwd) ---
     let cliCwdSeen = "";
