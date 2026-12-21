@@ -467,7 +467,7 @@ with sync_playwright() as p:
         // Seed a stale scrollTop=0 stickyBottom=false anchor to prove first-open ignores stale 0 anchor!
         sessionStorage.setItem('lmcp_ui_reading_anchors', JSON.stringify([[sa, { scrollTop: 0, stickyBottom: false, anchorKey: 'seq:1', anchorOffset: 0 }]]));
     }""", sid_a)
-    page.goto(origin + "/remote/chat", wait_until="networkidle")
+    page.goto(origin + "/remote/chat", wait_until="domcontentloaded")
     page.wait_for_selector(f'.session-item[data-session-key="{sid_a}"]', timeout=10000)
 
     # BUG 3: Mark DOM node reference of sid_a row; trigger background refresh via list mutation and verify DOM node identity is preserved (no innerHTML wipe!)
@@ -819,7 +819,8 @@ with sync_playwright() as p:
     page.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
     page.on("console", lambda m: errors.append(f"console: {m.text}") if m.type == "error" else None)
 
-    page.goto(origin + "/remote/chat", wait_until="networkidle")
+    page.goto(origin + "/remote/chat", wait_until="domcontentloaded")
+    page.wait_for_selector('#cockpit-shell [data-action="toggle-mobile-quick-add"]', timeout=10000)
     page.evaluate("""() => {
         localStorage.setItem('lmcp_ui_lang', 'zh');
         document.documentElement.classList.add('is-native-insets');
@@ -1808,7 +1809,7 @@ with sync_playwright() as p:
 
     page.goto(origin + "/remote/chat", wait_until="domcontentloaded")
     page.evaluate("() => { localStorage.clear(); localStorage.setItem('lmcp_ui_lang', 'zh'); localStorage.setItem('lmcp_ui_session_view', 'recent'); }")
-    page.goto(origin + "/remote/chat", wait_until="networkidle")
+    page.goto(origin + "/remote/chat", wait_until="domcontentloaded")
     page.wait_for_selector('.session-item[data-id="codex:parent-session-1"]', timeout=10000)
 
     # 1. Open New Draft Session -> verify mobile single-row icon composer + generous model button

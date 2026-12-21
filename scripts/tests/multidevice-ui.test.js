@@ -368,7 +368,7 @@ with sync_playwright() as p:
         page.on("pageerror", lambda exc: errors.append(f"pageerror: {exc}"))
         page.on("console", lambda msg: errors.append(f"console.{msg.type}: {msg.text}") if msg.type == "error" else None)
 
-        page.goto(origin, wait_until="networkidle")
+        page.goto(origin, wait_until="domcontentloaded")
         page.wait_for_selector("[data-peer-manager-trigger='true']", timeout=10000)
 
         exp_add, exp_online, exp_modal_title = expected_titles[lang_code]

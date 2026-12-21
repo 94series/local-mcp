@@ -603,6 +603,7 @@ test("Playwright E2E: streaming 6s+2s self-heal, WS 5.5s handshake SSE fallback,
   let bootDelayMs = 0;
   let offlineApiMode = false;
   let bootHits = 0;
+  let bootCompletedHits = 0;
   const openTunnelSockets = new Set();
   const openSseResponses = new Set();
 
@@ -617,6 +618,7 @@ test("Playwright E2E: streaming 6s+2s self-heal, WS 5.5s handshake SSE fallback,
             blackholeWsTraffic,
             hangWsHandshake,
             bootHits,
+            bootCompletedHits,
             bootDelayMs,
             offlineApiMode,
           })
@@ -687,8 +689,10 @@ test("Playwright E2E: streaming 6s+2s self-heal, WS 5.5s handshake SSE fallback,
       if (bootDelayMs > 0 && (u.pathname === "/api/ui/bootstrap" || u.pathname === "/api/ui/peers")) {
         if (u.pathname === "/api/ui/bootstrap") bootHits += 1;
         await delay(bootDelayMs);
+        if (u.pathname === "/api/ui/bootstrap") bootCompletedHits += 1;
       } else if (u.pathname === "/api/ui/bootstrap") {
         bootHits += 1;
+        bootCompletedHits += 1;
       }
       const chunks = [];
       for await (const ch of req) chunks.push(ch);
@@ -704,6 +708,15 @@ test("Playwright E2E: streaming 6s+2s self-heal, WS 5.5s handshake SSE fallback,
             JSON.stringify({ ok: false, error: "Simulated upstream unreachable 503" })
           );
           return;
+        }
+        if (dropSendReplyOnce && backgroundAfterSend) {
+          // Sever realtime streams and mark API offline BEFORE forwarding to the backend
+          // so the backend cannot push the new turn over a still-open WS/SSE before the 502 ACK.
+          backgroundAfterSend = false;
+          backgroundOffline = true;
+          for (const s of openTunnelSockets) { try { s.destroy(); } catch {} }
+          for (const sRes of openSseResponses) { try { sRes.destroy(); } catch {} }
+          openSseResponses.clear();
         }
       }
       const fwdHeaders = { ...req.headers };
@@ -734,7 +747,7 @@ test("Playwright E2E: streaming 6s+2s self-heal, WS 5.5s handshake SSE fallback,
         const reader = upRes.body.getReader();
         while (true) {
           const { done, value } = await reader.read();
-          if (done || outageMode) break;
+          if (done || outageMode || backgroundOffline) break;
           if (value) res.write(value);
         }
         try { reader.cancel(); } catch {}
@@ -743,13 +756,6 @@ test("Playwright E2E: streaming 6s+2s self-heal, WS 5.5s handshake SSE fallback,
       }
       if (u.pathname === "/api/ui/sessions/send" && req.method === "POST" && dropSendReplyOnce) {
         dropSendReplyOnce = false;
-        if (backgroundAfterSend) {
-          backgroundAfterSend = false;
-          backgroundOffline = true;
-          for (const s of openTunnelSockets) { try { s.destroy(); } catch {} }
-          for (const sRes of openSseResponses) { try { sRes.destroy(); } catch {} }
-          openSseResponses.clear();
-        }
         // Uplink reached server & executed, but downlink ACK was lost at gateway!
         res.writeHead(502, { "content-type": "application/json", connection: "close" }).end(
           JSON.stringify({ ok: false, error: "Simulated downlink ACK lost 502" })
@@ -776,7 +782,7 @@ test("Playwright E2E: streaming 6s+2s self-heal, WS 5.5s handshake SSE fallback,
   proxySrv.on("upgrade", (req, socket, head) => {
     openTunnelSockets.add(socket);
     socket.on("close", () => openTunnelSockets.delete(socket));
-    if (outageMode) {
+    if (outageMode || backgroundOffline) {
       socket.destroy();
       return;
     }
@@ -878,7 +884,7 @@ with sync_playwright() as p:
         diag = page.evaluate("() => ({ url: location.href, text: (document.body?.innerText || '').slice(0, 300), html: (document.getElementById('app')?.innerHTML || '').slice(0, 300) })")
         raise RuntimeError(f"wait .session-item failed: {ex}; diag={diag}; errs={errs}")
     page.evaluate("() => { localStorage.setItem('lmcp_ui_lang', 'zh'); localStorage.setItem('lmcp_ui_session_view', 'recent'); localStorage.setItem('lmcp_ui_route_pref', 'relay_only'); }")
-    page.goto(f"{proxy_origin}/remote/chat", wait_until="networkidle")
+    page.goto(f"{proxy_origin}/remote/chat", wait_until="domcontentloaded")
     page.wait_for_selector(f'.session-item[data-id="{sid_full}"]', timeout=10000)
     page.click(f'.session-item[data-id="{sid_full}"]')
     page.wait_for_selector('.desktop-only-rtt .link-rtt-pill', timeout=10000)
@@ -1103,11 +1109,14 @@ with sync_playwright() as p:
 
     # 4a. Fresh cold boot (empty localStorage) under 1.6s delayed bootstrap & peers: shell + bottom nav mount before SWR completes!
     get_json(f"{proxy_origin}/__ctrl/mode?bootDelayMs=1600&offlineApi=0")
-    t_fresh = time.monotonic()
+    fresh_completed_before = get_json(f"{proxy_origin}/__ctrl/state")["bootCompletedHits"]
     page_b.goto(f"{proxy_origin}/remote/chat?secret-key={urllib.parse.quote(secret)}", wait_until="domcontentloaded")
-    page_b.wait_for_selector("#cockpit-shell #mobile-bottom-nav", timeout=900)
+    t_fresh = time.monotonic()
+    page_b.wait_for_selector("#cockpit-shell #mobile-bottom-nav", timeout=1500)
     fresh_shell_ms = (time.monotonic() - t_fresh) * 1000.0
-    assert fresh_shell_ms < 1200, f"Fresh boot blocked on SWR bootstrap! Took {fresh_shell_ms:.1f}ms"
+    fresh_completed_after = get_json(f"{proxy_origin}/__ctrl/state")["bootCompletedHits"]
+    assert fresh_completed_after == fresh_completed_before, f"Fresh boot waited for SWR bootstrap! completed={fresh_completed_before}->{fresh_completed_after}"
+    assert fresh_shell_ms < 1200, f"Fresh boot blocked after DOMContentLoaded! Took {fresh_shell_ms:.1f}ms"
     tab_count = page_b.locator("#mobile-bottom-nav [data-action='mobile-switch-tab']").count()
     assert tab_count == 4, f"Expected 4 bottom nav tabs immediately on fresh boot, got {tab_count}"
 
@@ -1121,12 +1130,16 @@ with sync_playwright() as p:
 
     # 4b. Warm cold boot under 2.0s delayed /api/ui/bootstrap: cached sessions appear immediately before SWR responds!
     get_json(f"{proxy_origin}/__ctrl/mode?bootDelayMs=2000&offlineApi=0")
-    boot_hits_before = get_json(f"{proxy_origin}/__ctrl/state")["bootHits"]
-    t_warm = time.monotonic()
+    ctrl_before_warm = get_json(f"{proxy_origin}/__ctrl/state")
+    boot_hits_before = ctrl_before_warm["bootHits"]
+    boot_completed_before = ctrl_before_warm["bootCompletedHits"]
     page_b.goto(f"{proxy_origin}/remote/chat", wait_until="domcontentloaded")
-    page_b.wait_for_selector("#cockpit-shell .session-item", timeout=900)
+    t_warm = time.monotonic()
+    page_b.wait_for_selector("#cockpit-shell .session-item", timeout=1500)
     warm_paint_ms = (time.monotonic() - t_warm) * 1000.0
-    assert warm_paint_ms < 1200, f"Warm snapshot boot took too long ({warm_paint_ms:.1f}ms) instead of 0ms instant hydration"
+    boot_completed_after_paint = get_json(f"{proxy_origin}/__ctrl/state")["bootCompletedHits"]
+    assert boot_completed_after_paint == boot_completed_before, f"Warm snapshot boot waited for SWR bootstrap! completed={boot_completed_before}->{boot_completed_after_paint}"
+    assert warm_paint_ms < 1200, f"Warm snapshot boot took too long ({warm_paint_ms:.1f}ms) after DOMContentLoaded instead of 0ms instant hydration"
     # Verify bottom nav & cached session detail open works interactively BEFORE SWR finishes
     page_b.locator("#mobile-bottom-nav [data-mobile-tab='contacts']").click()
     page_b.wait_for_timeout(120)
@@ -1134,8 +1147,11 @@ with sync_playwright() as p:
     page_b.locator("#session-list-region .session-item").first.click()
     page_b.wait_for_selector("#timeline-region .turn-assistant, #timeline-region .turn-user", timeout=900)
     # Wait for background SWR /api/ui/bootstrap to reconcile
-    deadline_swr = time.monotonic() + 5.0
-    while time.monotonic() < deadline_swr and get_json(f"{proxy_origin}/__ctrl/state")["bootHits"] == boot_hits_before:
+    deadline_swr = time.monotonic() + 6.0
+    while time.monotonic() < deadline_swr:
+        st = get_json(f"{proxy_origin}/__ctrl/state")
+        if st["bootHits"] > boot_hits_before and st["bootCompletedHits"] > boot_completed_before:
+            break
         time.sleep(0.05)
     page_b.wait_for_timeout(300)
     assert page_b.locator("#timeline-region .turn-assistant, #timeline-region .turn-user").count() >= 1, "Detail timeline disappeared after SWR reconciliation"

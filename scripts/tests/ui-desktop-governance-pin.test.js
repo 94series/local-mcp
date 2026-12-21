@@ -171,7 +171,7 @@ with sync_playwright() as p:
         localStorage.setItem('lmcp_ui_lang', 'zh');
         localStorage.setItem('lmcp_ui_session_view', 'projects');
     }""")
-    page.goto(origin + "/remote/chat", wait_until="networkidle")
+    page.goto(origin + "/remote/chat", wait_until="domcontentloaded")
     page.wait_for_selector(f'.session-item[data-session-key="{sid_a_old}"]', timeout=10000)
 
     # Open menu on Alpha Older -> must show BOTH global and project pin options
@@ -265,7 +265,7 @@ with sync_playwright() as p:
         localStorage.setItem('lmcp_ui_lang', 'zh');
         localStorage.setItem('lmcp_ui_session_view', 'projects');
     }""")
-    mpage.goto(origin + "/remote/chat", wait_until="networkidle")
+    mpage.goto(origin + "/remote/chat", wait_until="domcontentloaded")
     mpage.wait_for_selector(f'.session-item[data-session-key="{sid_a_old}"].is-pinned-project', timeout=10000)
 
     # Open Alpha Older into detail view, tap header menu button -> opens mobile bottom sheet showing project-pin pill
