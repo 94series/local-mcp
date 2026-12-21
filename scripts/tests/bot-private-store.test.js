@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, readFileSync, realpathSync, readdirSync, renameSync, rmdirSync, unlinkSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, readdirSync, renameSync, rmSync, rmdirSync, unlinkSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -11,14 +11,12 @@ import { createPrivateExternalBotAdapter } from "../../src/bots/private-external
 import { createExternalBotHttpHandler } from "../../src/bots/external-router.js";
 import http from "node:http";
 
-throw new Error("Private Bot authority tests are disabled pending verified operating-system isolation");
-
-function sandboxPath(namespace) {
-  const profile = realpathSync(os.userInfo().homedir);
-  const name = `LocalMCP-BotAuthority-Test-${namespace}`;
-  if (process.platform === "win32") return path.join(profile, "AppData", "Local", name);
-  if (process.platform === "darwin") return path.join(profile, "Library", "Application Support", name);
-  return path.join(profile, `.localmcp-bot-authority-test-${namespace}`);
+function sandboxPath(sandboxRoot, namespace) {
+  const root = realpathSync(sandboxRoot);
+  const name = process.platform === "win32" || process.platform === "darwin"
+    ? `LocalMCP-BotAuthority-Test-${namespace}`
+    : `.localmcp-bot-authority-test-${namespace}`;
+  return path.join(root, name);
 }
 
 function removeOnlyOwnedSandbox(directory, expected) {
@@ -36,18 +34,31 @@ function removeOnlyOwnedSandbox(directory, expected) {
   rmdirSync(directory);
 }
 
-test("private authority rejects an alternate home and invalid test namespace", () => {
+test("private authority rejects an alternate home, invalid test namespace, and real-profile test sandboxes", () => {
+  const ns = randomBytes(16).toString("hex");
+  const realHome = os.userInfo().homedir;
   assert.throws(() => openPrivateBotAuthority({ homeDir: os.tmpdir() }), { code: "BOT_PRIVATE_AUTHORITY_UNAVAILABLE" });
-  assert.throws(() => openPrivateBotAuthorityTestSandbox("../escape"), { code: "BOT_PRIVATE_AUTHORITY_UNAVAILABLE" });
+  assert.throws(() => openPrivateBotAuthorityTestSandbox("../escape", { sandboxRoot: os.tmpdir() }), { code: "BOT_PRIVATE_AUTHORITY_UNAVAILABLE" });
+  assert.throws(() => openPrivateBotAuthorityTestSandbox(ns), { code: "BOT_PRIVATE_AUTHORITY_UNAVAILABLE" });
+  assert.throws(() => openPrivateBotAuthorityTestSandbox(ns, { sandboxRoot: realHome }), { code: "BOT_PRIVATE_AUTHORITY_UNAVAILABLE" });
+  const realAppDataLocal = path.join(realHome, "AppData", "Local");
+  if (existsSync(realAppDataLocal)) {
+    assert.throws(() => openPrivateBotAuthorityTestSandbox(ns, { sandboxRoot: realAppDataLocal }), { code: "BOT_PRIVATE_AUTHORITY_UNAVAILABLE" });
+  }
+  const realLocalMcp = path.join(realHome, ".local-mcp");
+  if (existsSync(realLocalMcp)) {
+    assert.throws(() => openPrivateBotAuthorityTestSandbox(ns, { sandboxRoot: realLocalMcp }), { code: "BOT_PRIVATE_AUTHORITY_UNAVAILABLE" });
+  }
 });
 
 test("private external binding seals canaries and persists only authenticated event outbox", { timeout: 180000 }, (t) => {
+  const sandboxRoot = mkdtempSync(path.join(os.tmpdir(), "localmcp-bot-auth-"));
   const namespace = randomBytes(16).toString("hex");
-  const directory = sandboxPath(namespace);
+  const directory = sandboxPath(sandboxRoot, namespace);
   assert.equal(existsSync(directory), false);
   let store;
-  t.after(() => { try { store?.close(); } finally { removeOnlyOwnedSandbox(directory, directory); } });
-  try { store = openPrivateBotAuthorityTestSandbox(namespace); } catch (error) {
+  t.after(() => { try { store?.close(); } finally { removeOnlyOwnedSandbox(directory, directory); rmSync(sandboxRoot, { recursive: true, force: true }); } });
+  try { store = openPrivateBotAuthorityTestSandbox(namespace, { sandboxRoot }); } catch (error) {
     if (process.platform === "linux" && process.env.LOCALMCP_REQUIRE_PRIVATE_AUTHORITY !== "1" && error.code === "BOT_PRIVATE_AUTHORITY_UNAVAILABLE") { t.skip("Linux private authority refused an unverifiable filesystem or ACL"); return; }
     throw error;
   }
@@ -74,17 +85,18 @@ test("private external binding seals canaries and persists only authenticated ev
 });
 
 test("isolated HTTP callbacks use real private authority without storing credential canaries", { timeout: 180000 }, async (t) => {
+  const sandboxRoot = mkdtempSync(path.join(os.tmpdir(), "localmcp-bot-http-"));
   const namespace = randomBytes(16).toString("hex");
-  const directory = sandboxPath(namespace);
+  const directory = sandboxPath(sandboxRoot, namespace);
   let store;
   let server;
   let adapter;
   t.after(async () => {
     adapter?.close();
     if (server) { server.closeAllConnections?.(); await new Promise((resolve) => server.close(resolve)); }
-    try { store?.close(); } finally { removeOnlyOwnedSandbox(directory, directory); }
+    try { store?.close(); } finally { removeOnlyOwnedSandbox(directory, directory); rmSync(sandboxRoot, { recursive: true, force: true }); }
   });
-  try { store = openPrivateBotAuthorityTestSandbox(namespace); } catch (error) {
+  try { store = openPrivateBotAuthorityTestSandbox(namespace, { sandboxRoot }); } catch (error) {
     if (process.platform === "linux" && process.env.LOCALMCP_REQUIRE_PRIVATE_AUTHORITY !== "1" && error.code === "BOT_PRIVATE_AUTHORITY_UNAVAILABLE") { t.skip("Linux private authority refused an unverifiable filesystem or ACL"); return; }
     throw error;
   }
@@ -127,14 +139,15 @@ test("isolated HTTP callbacks use real private authority without storing credent
 });
 
 test("private authority encrypts secrets, isolates credentials, and detects permission changes", (t) => {
+  const sandboxRoot = mkdtempSync(path.join(os.tmpdir(), "localmcp-bot-sec-"));
   const namespace = randomBytes(16).toString("hex");
-  const directory = sandboxPath(namespace);
+  const directory = sandboxPath(sandboxRoot, namespace);
   assert.equal(existsSync(directory), false);
   let authority;
   t.after(() => {
-    try { authority?.close(); } finally { removeOnlyOwnedSandbox(directory, directory); }
+    try { authority?.close(); } finally { removeOnlyOwnedSandbox(directory, directory); rmSync(sandboxRoot, { recursive: true, force: true }); }
   });
-  try { authority = openPrivateBotAuthorityTestSandbox(namespace); } catch (error) {
+  try { authority = openPrivateBotAuthorityTestSandbox(namespace, { sandboxRoot }); } catch (error) {
     if (process.platform === "linux" && process.env.LOCALMCP_REQUIRE_PRIVATE_AUTHORITY !== "1" && error.code === "BOT_PRIVATE_AUTHORITY_UNAVAILABLE") {
       t.skip("Linux private authority refused an unverifiable filesystem, ACL, or missing getfacl");
       return;

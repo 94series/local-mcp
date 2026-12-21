@@ -254,6 +254,14 @@ export function initGroupMeshTables(db) {
   db.exec(
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_room_messages_client_msg_id ON collab_room_messages(room_id, client_msg_id) WHERE client_msg_id != ''"
   );
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS collab_room_message_tombstones (
+      room_id TEXT NOT NULL,
+      client_msg_id TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (room_id, client_msg_id)
+    );
+  `);
 }
 
 export const DEFAULT_GLOBAL_POLICY_MD = [
@@ -931,24 +939,35 @@ export function createGroupMeshRepository(db) {
   }
 
   function removeMember(memberId) {
-    const cur = getMember(memberId);
-    if (!cur) return false;
-    const res = stmtDeleteMember.run(cur.id);
-    if (Number(res?.changes || 0) > 0) {
-      const room = getRoom(cur.roomId);
-      if (room && room.masterMemberId === cur.id) {
-        const remainingAi = listMembers(cur.roomId).filter((m) => m.kind !== "human");
-        const nextMaster = remainingAi.find((m) => m.role === "master") || remainingAi[0] || null;
-        if (nextMaster) {
-          updateMember(nextMaster.id, { role: "master" });
-          updateRoom(cur.roomId, { masterMemberId: nextMaster.id });
-        } else {
-          updateRoom(cur.roomId, { masterMemberId: "" });
-        }
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const cur = getMember(memberId);
+      if (!cur) {
+        db.exec("ROLLBACK");
+        return false;
       }
-      return true;
+      const res = stmtDeleteMember.run(cur.id);
+      if (Number(res?.changes || 0) > 0) {
+        const room = getRoom(cur.roomId);
+        if (room && room.masterMemberId === cur.id) {
+          const remainingAi = listMembers(cur.roomId).filter((m) => m.kind !== "human");
+          const nextMaster = remainingAi.find((m) => m.role === "master") || remainingAi[0] || null;
+          if (nextMaster) {
+            updateMember(nextMaster.id, { role: "master" });
+            updateRoom(cur.roomId, { masterMemberId: nextMaster.id });
+          } else {
+            updateRoom(cur.roomId, { masterMemberId: "" });
+          }
+        }
+        db.exec("COMMIT");
+        return true;
+      }
+      db.exec("ROLLBACK");
+      return false;
+    } catch (err) {
+      try { db.exec("ROLLBACK"); } catch {}
+      throw err;
     }
-    return false;
   }
 
   function clearRoomMessages(roomId) {
@@ -956,6 +975,7 @@ export function createGroupMeshRepository(db) {
     if (!id) return 0;
     db.exec("BEGIN IMMEDIATE");
     try {
+      db.prepare("INSERT OR IGNORE INTO collab_room_message_tombstones (room_id, client_msg_id, created_at) SELECT room_id, client_msg_id, ? FROM collab_room_messages WHERE room_id = ? AND client_msg_id != ''").run(new Date().toISOString(), id);
       const res = stmtDeleteRoomMsgs.run(id);
       stmtDeleteRoomChains.run(id);
       updateRoom(id, { activeChainId: "", status: "ready" });
@@ -972,6 +992,13 @@ export function createGroupMeshRepository(db) {
     const cid = String(clientMsgId || "").trim().slice(0, 128);
     if (!rid || !cid) return null;
     return rowToMessage(stmtGetMsgClientId.get(rid, cid));
+  }
+
+  function hasMessageTombstone(roomId, clientMsgId) {
+    const rid = String(roomId || "").trim();
+    const cid = String(clientMsgId || "").trim().slice(0, 128);
+    if (!rid || !cid) return false;
+    return Boolean(db.prepare("SELECT 1 FROM collab_room_message_tombstones WHERE room_id = ? AND client_msg_id = ?").get(rid, cid));
   }
 
   function appendMessage(input = {}) {
@@ -1607,6 +1634,7 @@ export function createGroupMeshRepository(db) {
     updateMessageBySeq,
     getMessageBySeq,
     getMessageByClientMsgId,
+    hasMessageTombstone,
     listMessages,
     getMessagesRange,
     listMessagesByChain,

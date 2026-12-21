@@ -1988,6 +1988,7 @@ export function createUiRouter({
       audit,
       getBotStore: () => getBotStore(),
       getExternalBotAdapter: () => getExternalBotAdapter(),
+      getExternalAuthority,
       onEvent: (ev) => broadcastLiveEvent(ev),
       enableScheduleTimer: enableRoomScheduleTimer,
     });
@@ -2009,6 +2010,7 @@ export function createUiRouter({
     if (typeof getExternalAuthority !== "function") throw new Error("External bot authority is unavailable");
     if (!externalBotPromise) {
       externalBotPromise = Promise.all([getExternalAuthority(), import("../bots/private-external-adapter.js"), import("../bots/external-router.js")]).then(([authority, adapterModule, routerModule]) => {
+        authority.bindRoomDb?.(roomService.uiDb);
         const adapter = adapterModule.createPrivateExternalBotAdapter({ authority, config,
           getOwnerId: () => roomService.getOwnerProfile()?.ownerId || "", getDeviceId: () => String(config?.state?.deviceId || ""),
           getBotStore, isCurrentMember: roomService.isExternalBotMember, post: externalBotPost, sendMail: externalBotSendMail,

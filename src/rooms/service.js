@@ -267,6 +267,7 @@ export function createRoomService({
   remoteTaskMaxPollFailures = 60,
   getBotStore = null,
   getExternalBotAdapter = null,
+  getExternalAuthority = null,
 } = {}) {
   let activeDb = uiDb?.rooms ? uiDb : null;
   let ownsDb = false;
@@ -283,6 +284,24 @@ export function createRoomService({
   let scheduleTimer = null;
   let remoteTaskPollTimer = null;
   let remoteTaskPollInFlight = false;
+  let loadedExternalAdapter = null;
+  async function resolveExternalBotAdapter() {
+    if (loadedExternalAdapter) return loadedExternalAdapter;
+    if (typeof getExternalBotAdapter !== "function") return null;
+    loadedExternalAdapter = await getExternalBotAdapter();
+    return loadedExternalAdapter;
+  }
+  function disableExternalBotMembersInAuthority(roomId, members = []) {
+    const ext = members.filter((m) => m && m.botId && m.engine === "external");
+    if (!ext.length) return;
+    const apply = (adapter) => {
+      for (const m of ext) {
+        try { adapter?.setMember?.({ roomId, botId: m.botId, memberId: m.id, alias: m.alias, enabled: false }); } catch {}
+      }
+    };
+    if (loadedExternalAdapter) apply(loadedExternalAdapter);
+    else if (typeof getExternalBotAdapter === "function") void resolveExternalBotAdapter().then(apply).catch(() => {});
+  }
 
   function emit(ev) {
     if (closed || typeof onEvent !== "function") return;
@@ -676,6 +695,7 @@ export function createRoomService({
     maybeStopRemoteTaskPoller();
     const ok = repo.deleteRoom(room.id);
     if (ok) {
+      disableExternalBotMembersInAuthority(room.id, members);
       emit({ type: "room_deleted", roomId: room.id });
       emit({ type: "room_updated", roomId: room.id, action: "deleted" });
     }
@@ -764,7 +784,7 @@ export function createRoomService({
       if (!bot.enabled || bot.homeDeviceId !== getSelfDeviceInfo().deviceId || typeof getExternalBotAdapter !== "function") throw new Error("External Bot is unavailable.");
       if (input.setAsMaster || (input.role && input.role !== "worker")) throw new Error("External Bot currently supports the worker role only.");
       if (repo.listMembers(roomId).some((member) => member.botId === botId)) throw new Error("Bot is already a member of this room.");
-      const adapter = await getExternalBotAdapter();
+      const adapter = await resolveExternalBotAdapter();
       const status = await adapter.getBot(botId);
       if (!status?.enabled || status.status !== "active") throw new Error("External Bot must be paired first.");
       const member = bindExistingSessionMember(roomId, { botId, alias: input.alias || bot.name, displayName: input.displayName || bot.name,
@@ -977,7 +997,10 @@ export function createRoomService({
     }
     maybeStopRemoteTaskPoller();
     const ok = repo.removeMember(memberId);
-    if (ok) emit({ type: "room_updated", roomId, action: "member_removed", memberId });
+    if (ok) {
+      disableExternalBotMembersInAuthority(roomId, [member]);
+      emit({ type: "room_updated", roomId, action: "member_removed", memberId });
+    }
     return ok;
   }
 
@@ -1184,7 +1207,7 @@ export function createRoomService({
     if (member.botId && member.engine === "external") {
       try {
         if (typeof getExternalBotAdapter !== "function" || !isExternalBotMember({ botId: member.botId, roomId: room.id, memberId: member.id })) throw new Error("External Bot is unavailable.");
-        const adapter = await getExternalBotAdapter();
+        const adapter = await resolveExternalBotAdapter();
         const store = await getBotStore();
         const context = [["SOUL.md", "SOUL"], ["MEMORY.md", "MEMORY"], ["AGENTS.md", "AGENTS"]].map(([file, label]) => {
           const content = store.readDocument(member.botId, file);
@@ -1945,20 +1968,42 @@ export function createRoomService({
     return Boolean(repo.getRoom(roomId) && repo.listMembers(roomId).some((item) => item.id === memberId && item.botId === botId && item.engine === "external"));
   }
 
-  function projectExternalBotReply({ botId, deliveryId, roomId, memberId, content, status, clientMsgId }) {
-    const room = repo.getRoom(roomId);
-    const member = room && repo.listMembers(roomId).find((item) => item.id === memberId && item.botId === botId);
-    if (!room || !member || !/^[a-zA-Z0-9_-]{1,128}$/.test(String(deliveryId || "")) ||
-        !/^external_[a-f0-9]{48}$/.test(String(clientMsgId || "")) || typeof content !== "string" || !content.trim() || content.length > 64000 || !["done", "failed"].includes(status)) throw new Error("External bot reply cannot be projected.");
-    const previous = repo.getMessageByClientMsgId(roomId, clientMsgId);
-    if (previous) {
-      if (previous.senderId !== memberId || previous.content !== content || previous.meta?.originBotId !== botId || previous.meta?.deliveryId !== deliveryId) throw new Error("External bot reply projection conflict.");
-      return previous;
+  async function projectExternalBotReply({ botId, credentialHash = "", deliveryId, roomId, memberId, content, status, clientMsgId }) {
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(String(deliveryId || "")) ||
+        !/^external_[a-f0-9]{48}$/.test(String(clientMsgId || "")) || typeof content !== "string" || !content.trim() || content.length > 64000 || !["done", "failed"].includes(status)) {
+      throw new Error("External bot reply cannot be projected.");
     }
-    const message = repo.appendMessage({ roomId, senderKind: "agent", senderId: memberId, senderAlias: member.alias, role: "assistant", kind: "result", content, status: status === "done" ? "ok" : "failed", clientMsgId, meta: { origin: "external_bot", originBotId: botId, deliveryId } });
-    if (message.senderId !== memberId || message.content !== content || message.meta?.originBotId !== botId || message.meta?.deliveryId !== deliveryId) throw new Error("External bot reply projection conflict.");
-    emit({ type: "room_message", roomId, message });
-    return message;
+    const projectDirect = () => {
+      const room = repo.getRoom(roomId);
+      const member = room && repo.listMembers(roomId).find((item) => item.id === memberId && item.botId === botId && item.engine === "external");
+      if (!room || !member) throw new Error("External bot reply cannot be projected.");
+      const previous = repo.getMessageByClientMsgId(roomId, clientMsgId);
+      if (previous) {
+        if (previous.senderId !== memberId || previous.content !== content || previous.meta?.originBotId !== botId || previous.meta?.deliveryId !== deliveryId) throw new Error("External bot reply projection conflict.");
+        return { message: previous, inserted: false };
+      }
+      if (repo.hasMessageTombstone?.(roomId, clientMsgId)) {
+        return { message: null, inserted: false, cleared: true };
+      }
+      const message = repo.appendMessage({ roomId, senderKind: "agent", senderId: memberId, senderAlias: member.alias, role: "assistant", kind: "result", content, status: status === "done" ? "ok" : "failed", clientMsgId, meta: { origin: "external_bot", originBotId: botId, deliveryId } });
+      if (message.senderId !== memberId || message.content !== content || message.meta?.originBotId !== botId || message.meta?.deliveryId !== deliveryId) throw new Error("External bot reply projection conflict.");
+      return { message, inserted: true };
+    };
+    let outcome;
+    if (typeof getExternalAuthority === "function") {
+      const authority = await getExternalAuthority();
+      authority.bindRoomDb?.(activeDb);
+      if (typeof authority.projectInboxReply === "function" && credentialHash) {
+        outcome = authority.projectInboxReply({ botId, credentialHash, deliveryId, clientMsgId, isCurrentMember: isExternalBotMember, projectInMemory: projectDirect });
+      } else {
+        if (credentialHash && !authority.isScopeAuthorized?.(botId, credentialHash, "bot_reply")) throw new Error("Inbox reply is not authorized");
+        outcome = projectDirect();
+      }
+    } else {
+      outcome = projectDirect();
+    }
+    if (outcome?.inserted && outcome.message) emit({ type: "room_message", roomId, message: outcome.message });
+    return outcome?.message || null;
   }
 
   async function postAgentMessage(
@@ -3341,6 +3386,7 @@ export function createRoomService({
   }
 
   return {
+    uiDb: activeDb,
     repo,
     listRooms,
     getRoomDetail,

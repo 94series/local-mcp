@@ -18,8 +18,6 @@ import { authenticateExternalBotBearer } from "../../src/bots/auth.js";
 import { handleClassicStatelessRpc, readRpcBody } from "../../src/core/protocol.js";
 import { randomInt } from "node:crypto";
 
-throw new Error("Bot API integration tests are disabled pending verified operating-system isolation");
-
 async function listenIsolated(server) {
   for (let tries = 0; tries < 40; tries += 1) {
     const port = randomInt(40000, 60000);
@@ -52,7 +50,7 @@ test("external bot creation, wake, signal, claim and reply close through real lo
     });
     await listenIsolated(receiver);
     const receiverUrl = `http://127.0.0.1:${receiver.address().port}/wake`;
-    const config = createRuntimeConfig({ cwd: root, env: { SECRET_KEY: "integration-secret", ALLOW_AGENTS: "1", LOCALMCP_INSTANCE_ID: "external-e2e", LOCAL_MCP_DATA_DIR: path.join(root, "bots-data"), SENSITIVE_PATH_GUARD: "0" } });
+    const config = createRuntimeConfig({ cwd: root, env: { HOME: root, USERPROFILE: root, LOCALMCP_RUNTIME_DIR: root, SECRET_KEY: "integration-secret", ALLOW_AGENTS: "1", LOCALMCP_INSTANCE_ID: "external-e2e", LOCAL_MCP_DATA_DIR: path.join(root, "bots-data"), SENSITIVE_PATH_GUARD: "0" } });
     config.state.publicMcpUrl = "https://localmcp.example/mcp";
     const auth = createAuthService({ config });
     const audit = createAuditLogger({ auditDir: config.state.auditDir });
@@ -252,12 +250,12 @@ test("bot HTTP API permits the owner and blocks peer access to private documents
   let router;
   let server;
   try {
-    const config = createRuntimeConfig({ cwd: root, env: { SECRET_KEY: "bot-test-secret", ALLOW_AGENTS: "1", LOCALMCP_INSTANCE_ID: "bot-api-test" } });
+    const config = createRuntimeConfig({ cwd: root, env: { HOME: root, USERPROFILE: root, LOCALMCP_RUNTIME_DIR: root, SECRET_KEY: "bot-test-secret", ALLOW_AGENTS: "1", LOCALMCP_INSTANCE_ID: "bot-api-test" } });
     const peerStore = createPeerStore({ config, artifactDir: path.join(root, ".mcp-artifacts") });
     peerStore.upsertPeer({ deviceId: "external", contactType: "contact", alias: "External" });
     const auth = createAuthService({ config, peerStore });
     const audit = createAuditLogger({ auditDir: config.state.auditDir });
-    router = createUiRouter({ config, auth, audit, agentHub: {}, peerStore, homeDir: root, botDataDir: path.join(root, "bots-data"), dbPath: "", enableRoomScheduleTimer: false });
+    router = createUiRouter({ config, auth, audit, agentHub: {}, peerStore, homeDir: root, botDataDir: path.join(root, "bots-data"), dbPath: ":memory:", enableRoomScheduleTimer: false });
     server = http.createServer((req, res) => {
       const peer = req.headers["x-test-peer"] ? { peerDeviceId: "external", permission: "readonly", localRecord: peerStore.getPeer("external") } : null;
       void router.handle(req, res, new URL(req.url, "http://localhost"), { peerContext: peer }).catch(() => res.writeHead(500).end());
@@ -290,7 +288,7 @@ test("bot HTTP API permits the owner and blocks peer access to private documents
 test("UI restart reconciles a pending private memory task before permitting shares", async () => {
   const root = mkdtempSync(path.join(os.tmpdir(), "localmcp-bot-recovery-"));
   const dataDir = path.join(root, "bot-data");
-  const config = createRuntimeConfig({ cwd: root, env: { SECRET_KEY: "bot-recovery-secret", ALLOW_AGENTS: "1", LOCALMCP_INSTANCE_ID: "bot-recovery" } });
+  const config = createRuntimeConfig({ cwd: root, env: { HOME: root, USERPROFILE: root, LOCALMCP_RUNTIME_DIR: root, SECRET_KEY: "bot-recovery-secret", ALLOW_AGENTS: "1", LOCALMCP_INSTANCE_ID: "bot-recovery" } });
   let bots = createBotStore({ dataDir, deviceId: config.state.deviceId || "local" });
   let router;
   let server;
@@ -301,7 +299,7 @@ test("UI restart reconciles a pending private memory task before permitting shar
     bots.close();
     bots = null;
     const agentHub = { store: { getTask: (id) => id === "task-recovered" ? { taskId: id, engine: "codex", sessionId: "private-after-restart", status: "completed" } : null, onTaskUpdate: () => () => {} } };
-    router = createUiRouter({ config, auth: createAuthService({ config }), audit: createAuditLogger({ auditDir: config.state.auditDir }), agentHub, homeDir: root, botDataDir: dataDir, dbPath: "", enableRoomScheduleTimer: false });
+    router = createUiRouter({ config, auth: createAuthService({ config }), audit: createAuditLogger({ auditDir: config.state.auditDir }), agentHub, homeDir: root, botDataDir: dataDir, dbPath: ":memory:", enableRoomScheduleTimer: false });
     server = http.createServer((req, res) => { void router.handle(req, res, new URL(req.url, "http://localhost")).catch(() => res.writeHead(500).end()); });
     await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
     const response = await fetch(`http://127.0.0.1:${server.address().port}/api/ui/bots/privacy`, { headers: { "x-secret-key": "bot-recovery-secret" } });

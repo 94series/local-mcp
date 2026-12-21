@@ -5637,6 +5637,7 @@ function closeActiveModal({ patch = true } = {}) {
   state.externalBotCreate = null;
   state.externalBotCaps = null;
   state.externalBotDetail = null;
+  stopExternalBotDetailPoll();
   state.botPermissionState = null;
   state.externalContactEditingId = "";
   state.externalContactDraft = "";
@@ -6432,6 +6433,7 @@ async function resetWorkbenchForNativeOriginSwitch(nextDeviceId = "", { hasPendi
   state.externalBotCreate = null;
   state.externalBotCaps = null;
   state.externalBotDetail = null;
+  stopExternalBotDetailPoll();
   state.selectedId = "";
   state.activeDetail = null;
   state.activeRoomId = "";
@@ -23664,6 +23666,7 @@ async function switchActiveDevice(nextDeviceId, { preserveTab = false } = {}) {
   state.externalBotCreate = null;
   state.externalBotCaps = null;
   state.externalBotDetail = null;
+  stopExternalBotDetailPoll();
   state.pendingQuestions = [];
   state.pendingQuestionCount = 0;
   state.pendingRoute = null;
@@ -24220,6 +24223,64 @@ function scheduleBotChatRefresh() {
     scheduleBotChatRefresh();
   }, 3000);
 }
+let externalBotDetailPollTimer = null;
+function stopExternalBotDetailPoll() {
+  clearTimeout(externalBotDetailPollTimer);
+  externalBotDetailPollTimer = null;
+}
+async function refreshExternalBotDetail(detail) {
+  if (!detail || state.externalBotDetail !== detail || isRemoteDeviceSelected()) return;
+  const deviceId = state.activeDeviceId || state.deviceId || "";
+  let changed = false;
+  try {
+    const status = await apiFetch(`/api/ui/bots/${encodeURIComponent(detail.id)}/external`, { timeoutMs: HTTP_EXTERNAL_BOT_TIMEOUT_MS });
+    if (state.externalBotDetail !== detail || isRemoteDeviceSelected() || (deviceId && (state.activeDeviceId || state.deviceId || "") !== deviceId)) return;
+    if (status.ok && status.data?.ok && status.data.bot?.botId === detail.id) {
+      const nextStatus = String(status.data.external?.status || "");
+      const nextOnline = typeof status.data.external?.online === "boolean" ? status.data.external.online : null;
+      const nextTransports = Array.isArray(status.data.external?.transports) ? status.data.external.transports : [];
+      const nextTools = Array.isArray(status.data.external?.tools) ? status.data.external.tools : [];
+      if (detail.status !== nextStatus || detail.online !== nextOnline ||
+          JSON.stringify(detail.transports) !== JSON.stringify(nextTransports) ||
+          JSON.stringify(detail.tools) !== JSON.stringify(nextTools)) {
+        changed = true;
+      }
+      detail.status = nextStatus;
+      detail.online = nextOnline;
+      detail.transports = nextTransports;
+      detail.tools = nextTools;
+      if (detail.status === "active") {
+        if (detail.guide) { detail.guide = ""; detail.expiresAt = null; changed = true; }
+        if (detail.rooms === null) {
+          const rooms = await apiFetch("/api/ui/rooms");
+          if (state.externalBotDetail !== detail || isRemoteDeviceSelected() || (deviceId && (state.activeDeviceId || state.deviceId || "") !== deviceId)) return;
+          if (rooms.ok && Array.isArray(rooms.data?.rooms)) {
+            detail.rooms = rooms.data.rooms.filter((room) => typeof room?.id === "string" && room.id);
+            changed = true;
+          }
+        }
+      } else if (detail.rooms !== null) {
+        detail.rooms = null;
+        changed = true;
+      }
+    }
+  } catch { /* Keep the status unknown if it cannot be verified. */ }
+  finally {
+    if (state.externalBotDetail === detail && (detail.loading || changed)) {
+      detail.loading = false;
+      render({ skipHistorySync: true });
+    }
+  }
+}
+function scheduleExternalBotDetailPoll() {
+  stopExternalBotDetailPoll();
+  const detail = state.externalBotDetail;
+  if (!state.botManagerOpen || !detail || state.botSaving || isRemoteDeviceSelected()) return;
+  externalBotDetailPollTimer = setTimeout(async () => {
+    await refreshExternalBotDetail(detail);
+    if (state.externalBotDetail === detail) scheduleExternalBotDetailPoll();
+  }, 4000);
+}
 async function refreshBotList() {
   const deviceId = state.activeDeviceId || state.deviceId || "";
   if (isRemoteDeviceSelected()) {
@@ -24292,7 +24353,7 @@ function renderModalsMarkup() {
           <div class="modal-head hg-hatch"><div class="modal-head-left"><h3 class="modal-title">${esc(externalDetail?.name || (external ? c.externalBotCreate : chat ? chat.name : d ? c.botEdit || "Edit Bot" : c.botsTitle || "My Bots"))}</h3></div>
             <button type="button" class="btn btn-icon btn-compact" data-action="close-modals" aria-label="${esc(c.cancelBtn || "Cancel")}" ${state.botSaving ? "disabled" : ""}>${ICONS.close}</button>
           </div>
-          ${externalDetail ? `<div class="modal-body"><div class="field-group"><span class="field-label">${esc(c.externalBotStatus)}</span><span role="status">${esc(externalDetail.loading ? c.externalBotUnknown : externalStatus[externalDetail.status] || c.externalBotUnknown)}${externalDetail.status === "active" && typeof externalDetail.online === "boolean" ? ` · ${esc(externalDetail.online ? c.externalBotOnline : c.externalBotOffline)}` : ""}</span></div>${externalDetail.status === "active" ? externalDetail.rooms === null ? `<span>${esc(c.botUnavailable)}</span>` : externalDetail.rooms.length ? `<form id="external-bot-add-room-form" class="field-group"><label class="field-label" for="external-bot-room">${esc(c.externalBotGroup)}</label><select id="external-bot-room" class="field-input" name="roomId" required>${externalDetail.rooms.map((room) => `<option value="${esc(room.id)}">${esc(room.title || room.id)}</option>`).join("")}</select><button type="submit" class="btn btn-gold" ${state.botSaving ? "disabled" : ""}>${esc(c.addToRoomBtn)}</button></form>` : `<span>${esc(c.emptyRoomsTitle)}</span>` : ""}</div><div class="modal-foot"><button type="button" class="btn" data-action="close-modals" ${state.botSaving ? "disabled" : ""}>${esc(c.cancelBtn)}</button></div>` : external?.guide ? `<div class="modal-body"><div class="field-group"><label class="field-label" for="external-bot-guide">${esc(c.externalBotGuide)}</label><span class="field-hint">${esc(c.externalBotGuideWarning)}</span><span class="field-hint">${esc((UI_COPY.share.metaExpires || "Expires {time}").replace("{time}", new Date(external.expiresAt).toLocaleString()))}</span><textarea id="external-bot-guide" class="field-input field-textarea" rows="6" readonly>${esc(external.guide)}</textarea></div></div><div class="modal-foot"><button type="button" class="btn btn-gold" data-action="copy-external-bot-guide">${esc(c.externalBotCopyGuide)}</button></div>` : external?.uncertain ? `<div class="modal-body" role="alert">${esc(c.externalBotCreateUncertain)}</div><div class="modal-foot"><button type="button" class="btn" data-action="close-modals">${esc(c.cancelBtn)}</button></div>` : external ? renderExternalBotCreate({ copy: c, capabilities: state.externalBotCaps, escape: esc, saving: state.botSaving }) : chat ? `<form id="bot-chat-form" class="modal-form"><div class="modal-body">
+          ${externalDetail ? `<div class="modal-body"><div class="field-group"><span class="field-label">${esc(c.externalBotStatus)}</span><span role="status">${esc(externalDetail.loading ? c.externalBotUnknown : externalStatus[externalDetail.status] || c.externalBotUnknown)}${externalDetail.status === "active" && typeof externalDetail.online === "boolean" ? ` · ${esc(externalDetail.online ? c.externalBotOnline : c.externalBotOffline)}` : ""}</span></div>${externalDetail.transports?.length ? `<div class="field-group"><span class="field-label">${esc(c.externalBotAdapters)}</span><span>${esc(externalDetail.transports.join(", "))}</span></div>` : ""}${externalDetail.tools?.length ? `<div class="field-group"><span class="field-label">${esc(c.externalBotTools)}</span><span>${esc(externalDetail.tools.join(", "))}</span></div>` : ""}${externalDetail.guide ? `<div class="field-group"><label class="field-label" for="external-bot-guide">${esc(c.externalBotGuide)}</label><span class="field-hint">${esc(c.externalBotGuideWarning)}</span>${externalDetail.expiresAt ? `<span class="field-hint">${esc((UI_COPY.share.metaExpires || "Expires {time}").replace("{time}", new Date(externalDetail.expiresAt).toLocaleString()))}</span>` : ""}<textarea id="external-bot-guide" class="field-input field-textarea" rows="5" readonly>${esc(externalDetail.guide)}</textarea><button type="button" class="btn btn-gold" data-action="copy-external-bot-guide">${esc(c.externalBotCopyGuide)}</button></div>` : ""}${externalDetail.status === "active" ? externalDetail.rooms === null ? `<span>${esc(c.botUnavailable)}</span>` : externalDetail.rooms.length ? `<form id="external-bot-add-room-form" class="field-group"><label class="field-label" for="external-bot-room">${esc(c.externalBotGroup)}</label><select id="external-bot-room" class="field-input" name="roomId" required>${externalDetail.rooms.map((room) => `<option value="${esc(room.id)}">${esc(room.title || room.id)}</option>`).join("")}</select><button type="submit" class="btn btn-gold" ${state.botSaving ? "disabled" : ""}>${esc(c.addToRoomBtn)}</button></form>` : `<span>${esc(c.emptyRoomsTitle)}</span>` : ""}<div class="field-group" style="display:flex;flex-wrap:wrap;gap:8px;flex-direction:row"><button type="button" class="btn btn-compact" data-action="external-bot-reset" ${state.botSaving ? "disabled" : ""}>${esc(c.externalBotReset)}</button>${externalDetail.status !== "revoked" ? `<button type="button" class="btn btn-compact" data-action="external-bot-revoke" ${state.botSaving ? "disabled" : ""}>${esc(c.externalBotRevoke)}</button>` : ""}</div></div><div class="modal-foot"><button type="button" class="btn" data-action="close-modals" ${state.botSaving ? "disabled" : ""}>${esc(c.cancelBtn)}</button></div>` : external?.guide ? `<div class="modal-body"><div class="field-group"><label class="field-label" for="external-bot-guide">${esc(c.externalBotGuide)}</label><span class="field-hint">${esc(c.externalBotGuideWarning)}</span><span class="field-hint">${esc((UI_COPY.share.metaExpires || "Expires {time}").replace("{time}", new Date(external.expiresAt).toLocaleString()))}</span><textarea id="external-bot-guide" class="field-input field-textarea" rows="6" readonly>${esc(external.guide)}</textarea></div></div><div class="modal-foot"><button type="button" class="btn btn-gold" data-action="copy-external-bot-guide">${esc(c.externalBotCopyGuide)}</button></div>` : external?.uncertain ? `<div class="modal-body" role="alert">${esc(c.externalBotCreateUncertain)}</div><div class="modal-foot"><button type="button" class="btn" data-action="close-modals">${esc(c.cancelBtn)}</button></div>` : external ? renderExternalBotCreate({ copy: c, capabilities: state.externalBotCaps, escape: esc, saving: state.botSaving }) : chat ? `<form id="bot-chat-form" class="modal-form"><div class="modal-body">
             <div id="bot-chat-history">${renderBotChatHistory(chat)}</div>
             <div class="field-group"><label class="field-label" for="bot-chat-input">${esc(c.botChatInput || "Type a message")}</label><textarea class="field-input field-textarea" id="bot-chat-input" name="content" rows="3" ${chat.pending || !chat.permissionReady ? "disabled" : ""} required>${esc(chat.draft || "")}</textarea></div>
             <div class="field-hint" id="bot-chat-status">${esc(chat.pending ? chat.pendingStatus === "running" ? c.botChatWorking || "Working" : c.botChatUncertain || "Result unconfirmed; refresh the status first" : chat.permissionReady ? "" : c.botPermissionUnverified || "Session permissions cannot be verified; sending is unavailable")}</div>
@@ -27422,6 +27483,7 @@ document.addEventListener("click", async (e) => {
 
   if (action === "create-external-bot") {
     if (!state.externalBotCaps || isRemoteDeviceSelected() || state.botSaving) return;
+    stopExternalBotDetailPoll();
     state.botEditor = null;
     state.botChat = null;
     state.externalBotDetail = null;
@@ -27432,8 +27494,14 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "copy-external-bot-guide") {
-    const ext = state.externalBotCreate;
-    if (ext?.guide && ext.expiresAt && Date.now() >= ext.expiresAt) { ext.guide = ""; ext.uncertain = true; render({ skipHistorySync: true }); return; }
+    const ext = state.externalBotCreate?.guide ? state.externalBotCreate : state.externalBotDetail?.guide ? state.externalBotDetail : null;
+    if (ext?.guide && ext.expiresAt && Date.now() >= ext.expiresAt) {
+      ext.guide = "";
+      ext.expiresAt = null;
+      if (ext === state.externalBotCreate) ext.uncertain = true;
+      render({ skipHistorySync: true });
+      return;
+    }
     if (ext?.guide && await copyPlainText(ext.guide)) pushToast(UI_COPY.session.copiedText || "Copied");
     return;
   }
@@ -27442,26 +27510,62 @@ document.addEventListener("click", async (e) => {
     const id = String(actionEl.dataset.botId || "");
     const bot = state.botList.find((item) => item.botId === id && item.runtimeKind === "external");
     if (!bot || !state.externalBotCaps || isRemoteDeviceSelected()) return;
-    const deviceId = state.activeDeviceId || state.deviceId || "";
-    const detail = { id, name: bot.name || id, loading: true, status: "", online: null, rooms: null };
+    stopExternalBotDetailPoll();
+    const detail = { id, name: bot.name || id, loading: true, status: "", online: null, transports: [], tools: [], rooms: null, guide: "", expiresAt: null };
     state.externalBotCreate = null;
     state.externalBotDetail = detail;
     render({ skipHistorySync: true });
+    await refreshExternalBotDetail(detail);
+    scheduleExternalBotDetailPoll();
+    return;
+  }
+
+  if (action === "external-bot-reset" || action === "external-bot-revoke") {
+    const detail = state.externalBotDetail;
+    if (!detail || state.botSaving || isRemoteDeviceSelected()) return;
+    const deviceId = state.activeDeviceId || state.deviceId || "";
+    const kind = action === "external-bot-reset" ? "reset" : "revoke";
+    stopExternalBotDetailPoll();
+    state.botSaving = true;
+    detail.guide = "";
+    detail.expiresAt = null;
+    render({ skipHistorySync: true });
     try {
-      const status = await apiFetch(`/api/ui/bots/${encodeURIComponent(id)}/external`, { timeoutMs: HTTP_EXTERNAL_BOT_TIMEOUT_MS });
+      const response = await apiFetch(`/api/ui/bots/${encodeURIComponent(detail.id)}/external/${kind}`, { method: "POST", timeoutMs: HTTP_EXTERNAL_BOT_TIMEOUT_MS, retries: 0, body: JSON.stringify({}) });
       if (state.externalBotDetail !== detail || isRemoteDeviceSelected() || (deviceId && (state.activeDeviceId || state.deviceId || "") !== deviceId)) return;
-      if (status.ok && status.data?.ok && status.data.bot?.botId === id) {
-        detail.status = String(status.data.external?.status || "");
-        if (typeof status.data.external?.online === "boolean") detail.online = status.data.external.online;
-        if (detail.status === "active") {
-          const rooms = await apiFetch("/api/ui/rooms");
-          if (state.externalBotDetail !== detail || isRemoteDeviceSelected() || (deviceId && (state.activeDeviceId || state.deviceId || "") !== deviceId)) return;
-          if (rooms.ok && Array.isArray(rooms.data?.rooms)) detail.rooms = rooms.data.rooms.filter((room) => typeof room?.id === "string" && room.id);
+      if (!response.ok || !response.data?.ok) throw new Error("Action failed");
+      if (kind === "reset") {
+        if (response.data?.bot?.botId !== detail.id || typeof response.data.guide !== "string" || !response.data.guide) throw new Error("Invalid response");
+        detail.guide = response.data.guide;
+        detail.expiresAt = Number(response.data.expiresAt || 0) || null;
+        detail.status = String(response.data.bot.status || "pending_enroll");
+        detail.online = false;
+        detail.rooms = null;
+        if (detail.expiresAt && detail.expiresAt > Date.now()) {
+          setTimeout(() => {
+            if (state.externalBotDetail === detail && detail.expiresAt && Date.now() >= detail.expiresAt) {
+              detail.guide = "";
+              detail.expiresAt = null;
+              render({ skipHistorySync: true });
+            }
+          }, Math.min(2147483647, detail.expiresAt - Date.now()));
         }
+      } else {
+        detail.guide = "";
+        detail.expiresAt = null;
+        detail.status = "revoked";
+        detail.online = false;
+        detail.rooms = null;
+        void refreshBotList();
       }
-    } catch { /* Keep the status unknown if it cannot be verified. */ }
-    finally {
-      if (state.externalBotDetail === detail) { detail.loading = false; render({ skipHistorySync: true }); }
+    } catch {
+      if (state.externalBotDetail === detail) pushToast(roomCopy().externalBotError || "Action failed", true);
+    } finally {
+      state.botSaving = false;
+      if (state.externalBotDetail === detail) {
+        render({ skipHistorySync: true });
+        scheduleExternalBotDetailPoll();
+      }
     }
     return;
   }

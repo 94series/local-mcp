@@ -113,15 +113,62 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
   if (!db.prepare("PRAGMA table_info(ext_bot_inbox)").all().some((column) => column.name === "claim_key_hash")) db.exec("ALTER TABLE ext_bot_inbox ADD COLUMN claim_key_hash TEXT NOT NULL DEFAULT ''");
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_ext_bot_claim_key ON ext_bot_inbox(bot_id,claim_key_hash) WHERE claim_key_hash != ''");
   verify();
+  let boundUiDb = null;
+  function bindRoomDb(uiDb) {
+    if (!uiDb) return false;
+    boundUiDb = uiDb;
+    if (uiDb.dbPath && uiDb.dbPath !== ":memory:" && typeof privateStore.attachRoomDb === "function") {
+      return privateStore.attachRoomDb(uiDb.dbPath);
+    }
+    return false;
+  }
   function transaction(fn) {
     verify();
     db.exec("BEGIN IMMEDIATE");
     try { verify(); const result = fn(); verify(); db.exec("COMMIT"); return result; }
     catch (error) { try { db.exec("ROLLBACK"); } catch {} throw error; }
   }
+  function readTransaction(fn) {
+    verify();
+    db.exec("BEGIN");
+    try { verify(); const result = fn(); verify(); db.exec("COMMIT"); return result; }
+    catch (error) { try { db.exec("ROLLBACK"); } catch {} throw error; }
+  }
   const digest = (value) => createHash("sha256").update(value, "utf8").digest("hex");
   const sameDigest = (a, b) => /^[a-f0-9]{64}$/.test(String(a)) && /^[a-f0-9]{64}$/.test(String(b)) && timingSafeEqual(Buffer.from(a, "hex"), Buffer.from(b, "hex"));
   const validBotId = (value) => typeof value === "string" && /^[a-zA-Z0-9_-]{1,100}$/.test(value);
+  const replyClientMsgId = (botId, deliveryId) => `external_${digest(JSON.stringify([botId, deliveryId])).slice(0, 48)}`;
+  function attachedRowToMessage(row) {
+    if (!row) return null;
+    let meta = {};
+    try { meta = JSON.parse(row.meta_json || "{}"); } catch {}
+    let mentions = [];
+    try { mentions = JSON.parse(row.mentions_json || "[]"); } catch {}
+    let telemetry = {};
+    try { telemetry = JSON.parse(row.telemetry_json || "{}"); } catch {}
+    return {
+      roomId: row.room_id, seq: Number(row.seq), msgId: row.msg_id, parentSeq: Number(row.parent_seq) || 0,
+      anchorUri: row.anchor_uri, senderKind: row.sender_kind || "human", senderId: row.sender_id || "",
+      senderAlias: row.sender_alias || "", senderDeviceId: row.sender_device_id || "",
+      senderEngine: row.sender_engine || "", senderSessionKey: row.sender_session_key || "",
+      role: row.role || "user", kind: row.kind || "chat", content: row.content || "",
+      summary: row.summary || "", mentions, chainId: row.chain_id || "", chainStep: Number(row.chain_step) || 0,
+      taskId: row.task_id || "", status: row.status || "ok", telemetry, meta,
+      ...(row.client_msg_id ? { clientMsgId: row.client_msg_id } : {}), createdAt: row.created_at,
+    };
+  }
+  function roomMemberExists({ botId, roomId, memberId }, isCurrentMember = null) {
+    if (privateStore.isRoomDbAttached?.()) {
+      const room = db.prepare("SELECT id FROM ui_db.collab_rooms WHERE id=?").get(roomId);
+      if (!room) return false;
+      return Boolean(db.prepare("SELECT id FROM ui_db.collab_room_members WHERE id=? AND room_id=? AND bot_id=? AND engine='external'").get(memberId, roomId, botId));
+    }
+    if (typeof isCurrentMember === "function") return Boolean(isCurrentMember({ botId, roomId, memberId }));
+    if (boundUiDb?.rooms) {
+      return Boolean(boundUiDb.rooms.getRoom(roomId) && boundUiDb.rooms.listMembers(roomId).some((item) => item.id === memberId && item.botId === botId && item.engine === "external"));
+    }
+    return true;
+  }
   function createIdentity({ botId, name, ownerId, homeDeviceId, type = "external_webhook" }) {
     if (!validBotId(botId) || !String(name || "").trim() || String(name).length > 100 || !ownerId || !homeDeviceId || !["external_bot", "external_webhook"].includes(type)) throw new Error("Invalid external bot identity");
     const profile = JSON.stringify({ botId, type, name: String(name).trim(), ownerId: String(ownerId), homeDeviceId: String(homeDeviceId) });
@@ -312,7 +359,7 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
       if (!authorizedHash(botId, credentialHash, "bot_heartbeat")) throw new Error("Bot heartbeat is not authorized");
       if (deliveryId) {
         const row = db.prepare("SELECT * FROM ext_bot_inbox WHERE bot_id=? AND delivery_id=?").get(botId, deliveryId);
-        if (!row || !inboxAuthority(row) || !authorizedHash(botId, credentialHash, "bot_inbox_claim") || (isCurrentMember && !isCurrentMember({ botId, roomId: row.room_id, memberId: row.member_id })) || !["claimed", "running"].includes(row.state)) throw new Error("Inbox heartbeat is not authorized");
+        if (!row || !inboxAuthority(row) || !authorizedHash(botId, credentialHash, "bot_inbox_claim") || !roomMemberExists({ botId, roomId: row.room_id, memberId: row.member_id }, isCurrentMember) || !["claimed", "running"].includes(row.state)) throw new Error("Inbox heartbeat is not authorized");
         db.prepare("UPDATE ext_bot_inbox SET state='running',updated_at=? WHERE bot_id=? AND delivery_id=? AND state='claimed'").run(now(), botId, deliveryId);
       }
       const time = now();
@@ -519,11 +566,13 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
     return settings;
   }
   function countSignal(token, isCurrentMember = null) {
-    verify();
-    if (typeof token !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(token)) return null;
-    const row = db.prepare("SELECT s.bot_id,s.signal_hash FROM ext_bot_wake_settings s JOIN ext_bot_identity i ON i.bot_id=s.bot_id WHERE s.signal_hash=? AND i.enabled=1").get(digest(token));
-    if (!row || !sameDigest(row.signal_hash, digest(token))) return null;
-    return pendingInboxCount(row.bot_id, isCurrentMember);
+    if (typeof token !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(token)) { verify(); return null; }
+    return readTransaction(() => {
+      const row = db.prepare("SELECT s.bot_id,s.signal_hash FROM ext_bot_wake_settings s JOIN ext_bot_identity i ON i.bot_id=s.bot_id WHERE s.signal_hash=? AND i.enabled=1").get(digest(token));
+      if (!row || !sameDigest(row.signal_hash, digest(token))) return null;
+      return db.prepare("SELECT * FROM ext_bot_inbox WHERE bot_id=? AND state IN ('queued','waking')").all(row.bot_id)
+        .filter((item) => inboxAuthority(item) && roomMemberExists({ botId: row.bot_id, roomId: item.room_id, memberId: item.member_id }, isCurrentMember)).length;
+    });
   }
   function queueInbox({ botId, deliveryId, roomId, memberId, content }) {
     if (!validBotId(botId) || !/^[a-zA-Z0-9_-]{1,128}$/.test(String(deliveryId || "")) ||
@@ -587,27 +636,28 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
     });
   }
   function dueInboxWakes(isCurrentMember = null, retryAfterMs = 60000) {
-    verify();
-    const cutoff = now() - Math.max(30000, Number(retryAfterMs) || 60000);
-    const rows = db.prepare(`SELECT i.* FROM ext_bot_inbox i
-      WHERE i.updated_at<=? AND (i.state='queued' OR (i.state='waking' AND
-        COALESCE((SELECT a.status FROM ext_bot_wake_attempts a WHERE a.bot_id=i.bot_id AND a.delivery_id=i.delivery_id ORDER BY a.id DESC LIMIT 1),'started') IN ('started','failed')))
-      ORDER BY i.updated_at`).iterate(cutoff);
-    const deliveries = [];
-    for (const row of rows) {
-      if (!inboxAuthority(row) || (isCurrentMember && !isCurrentMember({ botId: row.bot_id, roomId: row.room_id, memberId: row.member_id }))) continue;
-      const content = privateStore.unseal(row.content_sealed);
-      if (digest(content) !== row.content_hash) throw new Error("Inbox delivery integrity failure");
-      deliveries.push({ botId: row.bot_id, deliveryId: row.delivery_id, roomId: row.room_id, memberId: row.member_id, content });
-      if (deliveries.length >= 20) break;
-    }
-    return deliveries;
+    return readTransaction(() => {
+      const cutoff = now() - Math.max(30000, Number(retryAfterMs) || 60000);
+      const rows = db.prepare(`SELECT i.* FROM ext_bot_inbox i
+        WHERE i.updated_at<=? AND (i.state='queued' OR (i.state='waking' AND
+          COALESCE((SELECT a.status FROM ext_bot_wake_attempts a WHERE a.bot_id=i.bot_id AND a.delivery_id=i.delivery_id ORDER BY a.id DESC LIMIT 1),'started') IN ('started','failed')))
+        ORDER BY i.updated_at`).iterate(cutoff);
+      const deliveries = [];
+      for (const row of rows) {
+        if (!inboxAuthority(row) || !roomMemberExists({ botId: row.bot_id, roomId: row.room_id, memberId: row.member_id }, isCurrentMember)) continue;
+        const content = privateStore.unseal(row.content_sealed);
+        if (digest(content) !== row.content_hash) throw new Error("Inbox delivery integrity failure");
+        deliveries.push({ botId: row.bot_id, deliveryId: row.delivery_id, roomId: row.room_id, memberId: row.member_id, content });
+        if (deliveries.length >= 20) break;
+      }
+      return deliveries;
+    });
   }
   function claimInboxHash(botId, credentialHash, deliveryId = "", isCurrentMember = null, claimId = "") {
     if (claimId && !/^[a-zA-Z0-9_-]{1,128}$/.test(claimId)) throw new Error("Invalid claim id");
     return transaction(() => {
       if (!authorizedHash(botId, credentialHash, "bot_inbox_claim")) throw new Error("Inbox claim is not authorized");
-      const valid = (candidate) => inboxAuthority(candidate) && (!isCurrentMember || isCurrentMember({ botId, roomId: candidate.room_id, memberId: candidate.member_id }));
+      const valid = (candidate) => inboxAuthority(candidate) && roomMemberExists({ botId, roomId: candidate.room_id, memberId: candidate.member_id }, isCurrentMember);
       const claimHash = claimId ? digest(claimId) : "";
       const prior = claimHash ? db.prepare("SELECT * FROM ext_bot_inbox WHERE bot_id=? AND claim_key_hash=?").get(botId, claimHash) : null;
       if (prior) {
@@ -647,11 +697,19 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
     if (!sealed || sealed === content) throw new Error("Private reply sealing failed");
     return transaction(() => {
       const row = db.prepare("SELECT * FROM ext_bot_inbox WHERE bot_id=? AND delivery_id=?").get(botId, deliveryId);
-      if (!row || !inboxAuthority(row) || !authorizedHash(botId, credentialHash, "bot_reply") || (isCurrentMember && !isCurrentMember({ botId, roomId: row.room_id, memberId: row.member_id }))) throw new Error("Inbox reply is not authorized");
+      if (!row || !inboxAuthority(row) || !authorizedHash(botId, credentialHash, "bot_reply") || !roomMemberExists({ botId, roomId: row.room_id, memberId: row.member_id }, isCurrentMember)) throw new Error("Inbox reply is not authorized");
       const previous = db.prepare("SELECT * FROM ext_bot_inbox_replies WHERE bot_id=? AND delivery_id=?").get(botId, deliveryId);
       if (previous) {
         if (previous.content_hash !== hash || previous.final_state !== finalState) throw new Error("Inbox reply conflict");
-        return { roomId: row.room_id, memberId: row.member_id, content: privateStore.unseal(previous.content_sealed), projected: Boolean(previous.projected) };
+        let alreadyProjected = Boolean(previous.projected);
+        if (!alreadyProjected && privateStore.isRoomDbAttached?.()) {
+          const clientMsgId = replyClientMsgId(botId, deliveryId);
+          alreadyProjected = Boolean(
+            db.prepare("SELECT 1 FROM ui_db.collab_room_messages WHERE room_id=? AND client_msg_id=?").get(row.room_id, clientMsgId) ||
+            db.prepare("SELECT 1 FROM ui_db.collab_room_message_tombstones WHERE room_id=? AND client_msg_id=?").get(row.room_id, clientMsgId)
+          );
+        }
+        return { roomId: row.room_id, memberId: row.member_id, content: privateStore.unseal(previous.content_sealed), projected: alreadyProjected };
       }
       if (!["claimed", "running"].includes(row.state)) throw new Error("Inbox delivery is not running");
       db.prepare("UPDATE ext_bot_inbox SET state='running',updated_at=? WHERE bot_id=? AND delivery_id=? AND state='claimed'").run(now(), botId, deliveryId);
@@ -659,21 +717,74 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
       return { roomId: row.room_id, memberId: row.member_id, content, projected: false };
     });
   }
+  function projectInboxReply({ botId, credentialHash, deliveryId, clientMsgId, isCurrentMember = null, projectInMemory = null }) {
+    return transaction(() => {
+      const row = db.prepare("SELECT * FROM ext_bot_inbox WHERE bot_id=? AND delivery_id=?").get(botId, deliveryId);
+      const reply = db.prepare("SELECT * FROM ext_bot_inbox_replies WHERE bot_id=? AND delivery_id=?").get(botId, deliveryId);
+      if (!row || !reply || !inboxAuthority(row) || !authorizedHash(botId, credentialHash, "bot_reply")) throw new Error("Inbox reply is not authorized");
+      if (clientMsgId !== replyClientMsgId(botId, deliveryId)) throw new Error("External bot reply projection conflict.");
+      const replyContent = privateStore.unseal(reply.content_sealed);
+      if (digest(replyContent) !== reply.content_hash) throw new Error("Inbox reply integrity failure");
+      if (!["running", "done", "failed"].includes(row.state)) throw new Error("Inbox delivery is not running");
+      if (!privateStore.isRoomDbAttached?.()) {
+        if (!roomMemberExists({ botId, roomId: row.room_id, memberId: row.member_id }, isCurrentMember)) throw new Error("Inbox reply is not authorized");
+        if (typeof projectInMemory !== "function") throw new Error("Bot reply projection is unavailable.");
+        return projectInMemory();
+      }
+      const room = db.prepare("SELECT id FROM ui_db.collab_rooms WHERE id=?").get(row.room_id);
+      const member = room ? db.prepare("SELECT id, alias FROM ui_db.collab_room_members WHERE id=? AND room_id=? AND bot_id=? AND engine='external'").get(row.member_id, row.room_id, botId) : null;
+      if (!member) throw new Error("Inbox reply is not authorized");
+      const existing = db.prepare("SELECT * FROM ui_db.collab_room_messages WHERE room_id=? AND client_msg_id=?").get(row.room_id, clientMsgId);
+      if (existing) {
+        let meta = {};
+        try { meta = JSON.parse(existing.meta_json || "{}"); } catch {}
+        if (existing.sender_id !== row.member_id || existing.content !== replyContent || meta?.originBotId !== botId || meta?.deliveryId !== deliveryId) throw new Error("External bot reply projection conflict.");
+        return { message: attachedRowToMessage(existing), inserted: false };
+      }
+      if (db.prepare("SELECT 1 FROM ui_db.collab_room_message_tombstones WHERE room_id=? AND client_msg_id=?").get(row.room_id, clientMsgId)) {
+        return { message: null, inserted: false, cleared: true };
+      }
+      const nextSeq = Number(db.prepare("SELECT COALESCE(MAX(seq), 0) + 1 AS next_seq FROM ui_db.collab_room_messages WHERE room_id=?").get(row.room_id)?.next_seq || 1);
+      const msgId = `msg_${randomBytes(6).toString("hex")}`;
+      const anchorUri = `room://${row.room_id}#seq=${nextSeq}`;
+      const createdAt = new Date().toISOString();
+      const summary = replyContent.replace(/\s+/g, " ").trim().slice(0, 140);
+      const metaJson = JSON.stringify({ origin: "external_bot", originBotId: botId, deliveryId });
+      db.prepare(`INSERT INTO ui_db.collab_room_messages (
+        room_id, seq, msg_id, parent_seq, anchor_uri,
+        sender_kind, sender_id, sender_alias, sender_device_id, sender_engine, sender_session_key,
+        role, kind, content, summary, mentions_json,
+        chain_id, chain_step, task_id, status, telemetry_json, meta_json, client_msg_id, created_at
+      ) VALUES (?,?,?,0,?,'agent',?,?, '', '', '', 'assistant', 'result', ?, ?, '[]', '', 0, '', ?, '{}', ?, ?, ?)`)
+        .run(row.room_id, nextSeq, msgId, anchorUri, row.member_id, member.alias, replyContent, summary, reply.final_state === "done" ? "ok" : "failed", metaJson, clientMsgId, createdAt);
+      db.prepare("UPDATE ui_db.collab_rooms SET updated_at=? WHERE id=?").run(createdAt, row.room_id);
+      const insertedRow = db.prepare("SELECT * FROM ui_db.collab_room_messages WHERE room_id=? AND seq=?").get(row.room_id, nextSeq);
+      return { message: attachedRowToMessage(insertedRow), inserted: true };
+    });
+  }
   function finishInboxReply(botId, credentialHash, deliveryId, isCurrentMember = null) {
     return transaction(() => {
       const row = db.prepare("SELECT * FROM ext_bot_inbox WHERE bot_id=? AND delivery_id=?").get(botId, deliveryId);
       const reply = db.prepare("SELECT * FROM ext_bot_inbox_replies WHERE bot_id=? AND delivery_id=?").get(botId, deliveryId);
-      if (!row || !reply || !inboxAuthority(row) || !authorizedHash(botId, credentialHash, "bot_reply") || (isCurrentMember && !isCurrentMember({ botId, roomId: row.room_id, memberId: row.member_id }))) throw new Error("Inbox reply is not authorized");
+      if (!row || !reply || !inboxAuthority(row) || !authorizedHash(botId, credentialHash, "bot_reply") || !roomMemberExists({ botId, roomId: row.room_id, memberId: row.member_id }, isCurrentMember)) throw new Error("Inbox reply is not authorized");
       if (reply.projected) return true;
       if (row.state !== "running") throw new Error("Inbox delivery is not running");
+      if (privateStore.isRoomDbAttached?.()) {
+        const clientMsgId = replyClientMsgId(botId, deliveryId);
+        const present = db.prepare("SELECT 1 FROM ui_db.collab_room_messages WHERE room_id=? AND client_msg_id=?").get(row.room_id, clientMsgId) ||
+          db.prepare("SELECT 1 FROM ui_db.collab_room_message_tombstones WHERE room_id=? AND client_msg_id=?").get(row.room_id, clientMsgId);
+        if (!present) throw new Error("External bot reply has not been projected");
+      }
       db.prepare("UPDATE ext_bot_inbox_replies SET projected=1 WHERE bot_id=? AND delivery_id=?").run(botId, deliveryId);
       db.prepare("UPDATE ext_bot_inbox SET state=?,updated_at=? WHERE bot_id=? AND delivery_id=?").run(reply.final_state, now(), botId, deliveryId);
       return true;
     });
   }
   function pendingInboxCount(botId, isCurrentMember = null) {
-    verify();
-    return db.prepare("SELECT * FROM ext_bot_inbox WHERE bot_id=? AND state IN ('queued','waking')").all(botId).filter((row) => inboxAuthority(row) && (!isCurrentMember || isCurrentMember({ botId, roomId: row.room_id, memberId: row.member_id }))).length;
+    return readTransaction(() => {
+      return db.prepare("SELECT * FROM ext_bot_inbox WHERE bot_id=? AND state IN ('queued','waking')").all(botId)
+        .filter((row) => inboxAuthority(row) && roomMemberExists({ botId, roomId: row.room_id, memberId: row.member_id }, isCurrentMember)).length;
+    });
   }
   function inboxStatus(botId, deliveryId) {
     verify();
@@ -860,5 +971,5 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
     if (!previouslyProjected) markProjected(botId, eventId);
     return { projected: true, deduplicated: previouslyProjected };
   }
-  return { verify, transaction, createIdentity, setEnabled, publicStatus, listIdentities, setAgentGrant, reserveRequest, reserveCreationFingerprint, findRequest, findOwnerRequestByBot, issueEnrollment, bindEnrollment, bindSimpleEnrollment, canEnroll, enrollmentPhase, authenticate, resolveBotToken, setBotScopes, getBotScopes, isScopeAuthorized, heartbeatBot, startChallenge, completeChallenge, dueChallenges, privateBinding, revoke, setMember, member, startHumanChain, reserveDelivery, transitionDelivery, getDelivery, validateWakeSettings, setWakeSettings, wakeSettings, countSignal, queueInbox, beginInboxWake, finishInboxWake, requeueInboxWake, dueInboxWakes, claimInbox, claimInboxHash, advanceInbox, advanceInboxHash, prepareInboxReply, finishInboxReply, pendingInboxCount, inboxStatus, getRatePolicy, setRatePolicy, recordEvent, eventStatus, pendingEvents, pendingRoutes, claimRoute, routeAuthorityState, finishRoute, eventsForReconcile, projectEvent };
+  return { verify, bindRoomDb, transaction, createIdentity, setEnabled, publicStatus, listIdentities, setAgentGrant, reserveRequest, reserveCreationFingerprint, findRequest, findOwnerRequestByBot, issueEnrollment, bindEnrollment, bindSimpleEnrollment, canEnroll, enrollmentPhase, authenticate, resolveBotToken, setBotScopes, getBotScopes, isScopeAuthorized, heartbeatBot, startChallenge, completeChallenge, dueChallenges, privateBinding, revoke, setMember, member, startHumanChain, reserveDelivery, transitionDelivery, getDelivery, validateWakeSettings, setWakeSettings, wakeSettings, countSignal, queueInbox, beginInboxWake, finishInboxWake, requeueInboxWake, dueInboxWakes, claimInbox, claimInboxHash, advanceInbox, advanceInboxHash, prepareInboxReply, projectInboxReply, finishInboxReply, pendingInboxCount, inboxStatus, getRatePolicy, setRatePolicy, recordEvent, eventStatus, pendingEvents, pendingRoutes, claimRoute, routeAuthorityState, finishRoute, eventsForReconcile, projectEvent };
 }

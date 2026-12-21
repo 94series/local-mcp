@@ -8,8 +8,6 @@ import { chromium } from "playwright";
 import { UI_LOCALES } from "../../src/ui/copy.js";
 import { externalBotCapabilities, renderExternalBotCreate } from "../../src/ui/public/external-bot-create.js";
 
-throw new Error("External Bot browser tests are disabled pending verified operating-system isolation");
-
 const caps = externalBotCapabilities({ ok: true, enabled: true,
   transports: [{ type: "webhook", available: true }, { type: "signal_poll", available: true }],
   tools: ["bot_inbox_claim", "bot_reply", "bot_heartbeat"].map((name) => ({ name, defaultEnabled: true })),

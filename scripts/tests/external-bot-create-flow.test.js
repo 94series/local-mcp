@@ -9,8 +9,6 @@ import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { chromium } from "playwright";
 
-throw new Error("External Bot browser service tests are disabled pending verified operating-system isolation");
-
 test("external Bot creation keeps one-time guide private and stops on uncertain delivery", { timeout: 120000 }, async (t) => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "lmcp-external-ui-"));
   let port = 0;

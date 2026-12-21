@@ -4,6 +4,7 @@ import { constants, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, open
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { Worker } from "node:worker_threads";
 
 const ERROR_CODE = "BOT_PRIVATE_AUTHORITY_UNAVAILABLE";
 
@@ -14,10 +15,10 @@ function unavailable() {
 }
 
 // The PowerShell program is constant. The requested path or protected value is
-// sent over stdin, never interpolated into the command line or environment.
+// sent over stdin as one JSON line per request, never interpolated into the command line or environment.
 const WINDOWS_SCRIPT = String.raw`
 $ErrorActionPreference = 'Stop'
-$inputJson = [Console]::In.ReadToEnd() | ConvertFrom-Json
+Add-Type -AssemblyName System.Security
 $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
 $user = $identity.User
 $system = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')
@@ -60,30 +61,47 @@ function CheckPrivate([string]$p, [bool]$directory) {
   }
   if (-not $seenUser) { throw 'missing owner access' }
 }
-function Verify([bool]$create) {
-  $profile = [Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)
-  if (-not $profile -or -not (SamePath $profile $inputJson.home)) { throw 'invalid profile' }
-  $root = [IO.Path]::GetPathRoot($profile)
-  $drive = New-Object IO.DriveInfo($root)
-  if ($drive.DriveType -ne [IO.DriveType]::Fixed -or $root.StartsWith('\\')) { throw 'non-local drive' }
-  $local = Join-Path $profile 'AppData\Local'
-  $name = 'LocalMCP-BotAuthority'
-  if ($inputJson.testNamespace) {
-    if ([string]$inputJson.testNamespace -notmatch '^[a-f0-9]{32}$') { throw 'invalid test namespace' }
-    $name = "LocalMCP-BotAuthority-Test-$($inputJson.testNamespace)"
+function Verify([bool]$create, $req) {
+  $realProfile = [Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)
+  if (-not $realProfile) { throw 'invalid profile' }
+  $sandboxRoot = [string]$req.testSandboxRoot
+  if ($sandboxRoot) {
+    if ([string]$req.testNamespace -notmatch '^[a-f0-9]{32}$') { throw 'invalid test namespace' }
+    if ((SamePath $sandboxRoot $realProfile) -or (SamePath $sandboxRoot (Join-Path $realProfile 'AppData\Local'))) { throw 'unsafe sandbox root' }
+    $realDot = (Join-Path $realProfile '.local-mcp').TrimEnd('\') + '\'
+    $sandboxFull = [IO.Path]::GetFullPath($sandboxRoot).TrimEnd('\') + '\'
+    if ($sandboxFull.StartsWith($realDot, [StringComparison]::OrdinalIgnoreCase)) { throw 'unsafe sandbox root' }
+    $sandboxItem = Get-Item -LiteralPath $sandboxRoot -Force
+    if (-not $sandboxItem.PSIsContainer -or (($sandboxItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)) { throw 'unsafe sandbox root' }
+    $root = [IO.Path]::GetPathRoot($sandboxRoot)
+    $drive = New-Object IO.DriveInfo($root)
+    if ($drive.DriveType -ne [IO.DriveType]::Fixed -or $root.StartsWith('\\')) { throw 'non-local drive' }
+    $sandboxAcl = Get-Acl -LiteralPath $sandboxRoot
+    $sandboxOwner = $sandboxAcl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+    if ($sandboxOwner -ne $user.Value -and $sandboxOwner -ne $system.Value -and $sandboxOwner -ne $admin) { throw 'unsafe sandbox owner' }
+    $private = Join-Path $sandboxRoot "LocalMCP-BotAuthority-Test-$($req.testNamespace)"
+    if (-not (SamePath $private $req.directory)) { throw 'invalid private path' }
+  } else {
+    if (-not (SamePath $realProfile $req.home)) { throw 'invalid profile' }
+    $root = [IO.Path]::GetPathRoot($realProfile)
+    $drive = New-Object IO.DriveInfo($root)
+    if ($drive.DriveType -ne [IO.DriveType]::Fixed -or $root.StartsWith('\\')) { throw 'non-local drive' }
+    $local = Join-Path $realProfile 'AppData\Local'
+    $name = 'LocalMCP-BotAuthority'
+    if ($req.testNamespace) { throw 'unexpected test namespace' }
+    $private = Join-Path $local $name
+    if (-not (SamePath $private $req.directory)) { throw 'invalid private path' }
+    $parts = @()
+    $cursor = $local
+    while ($cursor) {
+      $parts += $cursor
+      $parent = [IO.Directory]::GetParent($cursor)
+      if (-not $parent) { break }
+      $cursor = $parent.FullName
+    }
+    [array]::Reverse($parts)
+    foreach ($part in $parts) { CheckParent $part (SamePath $part $root) }
   }
-  $private = Join-Path $local $name
-  if (-not (SamePath $private $inputJson.directory)) { throw 'invalid private path' }
-  $parts = @()
-  $cursor = $local
-  while ($cursor) {
-    $parts += $cursor
-    $parent = [IO.Directory]::GetParent($cursor)
-    if (-not $parent) { break }
-    $cursor = $parent.FullName
-  }
-  [array]::Reverse($parts)
-  foreach ($part in $parts) { CheckParent $part (SamePath $part $root) }
   if (-not (Test-Path -LiteralPath $private)) {
     if (-not $create) { throw 'missing private directory' }
     [IO.Directory]::CreateDirectory($private) | Out-Null
@@ -103,31 +121,61 @@ function Verify([bool]$create) {
     CheckPrivate $item.FullName $false
   }
 }
-try {
-  if ($inputJson.operation -eq 'verify' -or $inputJson.operation -eq 'create') {
-    Verify ($inputJson.operation -eq 'create')
-    [Console]::Out.Write('ok')
-  } elseif ($inputJson.operation -eq 'seal' -or $inputJson.operation -eq 'unseal') {
-    Add-Type -AssemblyName System.Security
-    $bytes = [Convert]::FromBase64String([string]$inputJson.value)
-    $scope = [Security.Cryptography.DataProtectionScope]::CurrentUser
-    if ($inputJson.operation -eq 'seal') { $result = [Security.Cryptography.ProtectedData]::Protect($bytes, $null, $scope) }
-    else { $result = [Security.Cryptography.ProtectedData]::Unprotect($bytes, $null, $scope) }
-    [Console]::Out.Write([Convert]::ToBase64String($result))
-  } else { throw 'unknown operation' }
-} catch { exit 1 }
+while ($null -ne ($line = [Console]::In.ReadLine())) {
+  if (-not $line) { continue }
+  try {
+    $inputJson = $line | ConvertFrom-Json
+    if ($inputJson.operation -eq 'verify' -or $inputJson.operation -eq 'create') {
+      Verify ($inputJson.operation -eq 'create') $inputJson
+      [Console]::Out.WriteLine('OK:ok')
+    } elseif ($inputJson.operation -eq 'seal' -or $inputJson.operation -eq 'unseal') {
+      $bytes = [Convert]::FromBase64String([string]$inputJson.value)
+      $scope = [Security.Cryptography.DataProtectionScope]::CurrentUser
+      if ($inputJson.operation -eq 'seal') { $result = [Security.Cryptography.ProtectedData]::Protect($bytes, $null, $scope) }
+      else { $result = [Security.Cryptography.ProtectedData]::Unprotect($bytes, $null, $scope) }
+      [Console]::Out.WriteLine('OK:' + [Convert]::ToBase64String($result))
+    } else {
+      [Console]::Out.WriteLine('ERR')
+    }
+  } catch {
+    [Console]::Out.WriteLine('ERR')
+  }
+}
 `;
 
-function powershell(input) {
+function createWindowsBridge() {
   const systemRoot = process.env.SystemRoot || process.env.SYSTEMROOT || "C:\\Windows";
-  const executable = path.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-  const encoded = Buffer.from(WINDOWS_SCRIPT, "utf16le").toString("base64");
-  const result = spawnSync(executable, ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], {
-    input: JSON.stringify(input), encoding: "utf8", windowsHide: true, timeout: 15000, maxBuffer: 64 * 1024,
-    env: { ...process.env, PSModulePath: path.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "Modules") },
+  const scriptEncoded = Buffer.from(WINDOWS_SCRIPT, "utf16le").toString("base64");
+  const sab = new SharedArrayBuffer(512 * 1024);
+  const ctrl = new Int32Array(sab, 0, 4);
+  const payload = new Uint8Array(sab, 16);
+  let closed = false;
+  const worker = new Worker(new URL("./win-ps-bridge.worker.mjs", import.meta.url), {
+    workerData: { sab, systemRoot, scriptEncoded },
   });
-  if (result.status !== 0 || result.error) throw unavailable();
-  return String(result.stdout || "").trim();
+  worker.unref();
+  worker.on("error", () => { closed = true; });
+  worker.on("exit", () => { closed = true; });
+  return {
+    call(input) {
+      if (closed) throw unavailable();
+      const line = JSON.stringify(input);
+      Atomics.store(ctrl, 1, 0);
+      Atomics.store(ctrl, 0, 0);
+      worker.postMessage(line);
+      const waitResult = Atomics.wait(ctrl, 0, 0, 15000);
+      if (waitResult === "timed-out" || Atomics.load(ctrl, 0) !== 2) throw unavailable();
+      const len = Atomics.load(ctrl, 1);
+      if (len < 0 || len > payload.byteLength) throw unavailable();
+      return Buffer.from(payload.subarray(0, len)).toString("utf8").trim();
+    },
+    close() {
+      if (closed) return;
+      closed = true;
+      try { worker.postMessage(null); } catch {}
+      try { void worker.terminate(); } catch {}
+    },
+  };
 }
 
 function assertNoLinks(file) {
@@ -237,23 +285,48 @@ function loadPrivateFileKey(directory) {
   return key;
 }
 
-function openAuthority({ homeDir = os.userInfo().homedir, testNamespace = "" } = {}) {
+function openAuthority({ homeDir = os.userInfo().homedir, testNamespace = "", testSandboxRoot = "" } = {}) {
   let db;
   let fileKey;
+  let winBridge = null;
+  const runWindows = (input) => {
+    if (!winBridge) winBridge = createWindowsBridge();
+    return winBridge.call(input);
+  };
   try {
-    const profile = realpathSync(os.userInfo().homedir);
-    const supplied = realpathSync(String(homeDir));
-    const same = process.platform === "win32" ? profile.toLowerCase() === supplied.toLowerCase() : profile === supplied;
-    if (!same) throw unavailable();
-    if (testNamespace && !/^[a-f0-9]{32}$/.test(testNamespace)) throw unavailable();
-    const name = testNamespace ? `LocalMCP-BotAuthority-Test-${testNamespace}` : "LocalMCP-BotAuthority";
-    const directory = process.platform === "win32"
-      ? path.join(profile, "AppData", "Local", name)
-      : process.platform === "darwin"
-        ? path.join(profile, "Library", "Application Support", name)
-        : path.join(profile, testNamespace ? `.localmcp-bot-authority-test-${testNamespace}` : ".localmcp-bot-authority");
+    const realHome = realpathSync(os.userInfo().homedir);
+    const samePath = (a, b) => (process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b);
+    let profile;
+    let directory;
+    let verifiedSandbox = "";
+    if (testNamespace) {
+      if (!/^[a-f0-9]{32}$/.test(testNamespace) || typeof testSandboxRoot !== "string" || !testSandboxRoot.trim()) throw unavailable();
+      if (lstatSync(testSandboxRoot).isSymbolicLink() || !lstatSync(testSandboxRoot).isDirectory()) throw unavailable();
+      profile = realpathSync(testSandboxRoot);
+      const realLocalMcp = path.join(realHome, ".local-mcp");
+      const relToLocalMcp = path.relative(realLocalMcp, profile);
+      const insideRealLocalMcp = relToLocalMcp === "" || (!relToLocalMcp.startsWith(`..${path.sep}`) && relToLocalMcp !== ".." && !path.isAbsolute(relToLocalMcp));
+      if (samePath(profile, realHome) || samePath(profile, path.join(realHome, "AppData", "Local")) || samePath(profile, path.join(realHome, "Library", "Application Support")) || insideRealLocalMcp) {
+        throw unavailable();
+      }
+      verifiedSandbox = profile;
+      const folderName = process.platform === "win32" || process.platform === "darwin"
+        ? `LocalMCP-BotAuthority-Test-${testNamespace}`
+        : `.localmcp-bot-authority-test-${testNamespace}`;
+      directory = path.join(profile, folderName);
+    } else {
+      if (testSandboxRoot) throw unavailable();
+      profile = realHome;
+      const supplied = realpathSync(String(homeDir));
+      if (!samePath(profile, supplied)) throw unavailable();
+      directory = process.platform === "win32"
+        ? path.join(profile, "AppData", "Local", "LocalMCP-BotAuthority")
+        : process.platform === "darwin"
+          ? path.join(profile, "Library", "Application Support", "LocalMCP-BotAuthority")
+          : path.join(profile, ".localmcp-bot-authority");
+    }
     if (process.platform === "win32") {
-      if (powershell({ operation: "create", home: profile, directory, testNamespace }) !== "ok") throw unavailable();
+      if (runWindows({ operation: "create", home: profile, directory, testNamespace, testSandboxRoot: verifiedSandbox }) !== "ok") throw unavailable();
     } else if (["linux", "darwin"].includes(process.platform)) {
       // Verify existing parents before creating even an empty private directory.
       const parent = path.dirname(directory);
@@ -261,15 +334,16 @@ function openAuthority({ homeDir = os.userInfo().homedir, testNamespace = "" } =
       if (!existsSync(directory)) mkdirSync(directory, { mode: 0o700 });
     } else throw unavailable();
     const identities = new Map();
+    let attachedUiDb = null;
     let closed = false;
     const verify = () => {
       try {
         if (closed) throw unavailable();
         if (process.platform === "win32") {
-          if (powershell({ operation: "verify", home: profile, directory, testNamespace }) !== "ok") throw unavailable();
+          if (runWindows({ operation: "verify", home: profile, directory, testNamespace, testSandboxRoot: verifiedSandbox }) !== "ok") throw unavailable();
           privateFiles(directory);
         } else verifyPosix(directory, profile);
-        for (const file of [directory, ...["authority.sqlite", "authority.sqlite-wal", "authority.sqlite-shm", ".authority.key"].map((name) => path.join(directory, name))]) {
+        for (const file of [directory, ...["authority.sqlite", ".authority.key"].map((name) => path.join(directory, name))]) {
           if (!existsSync(file)) {
             if (identities.has(file)) throw unavailable();
             continue;
@@ -278,6 +352,20 @@ function openAuthority({ homeDir = os.userInfo().homedir, testNamespace = "" } =
           const identity = `${st.dev}:${st.ino}`;
           if (st.ino === 0n || (identities.has(file) && identities.get(file) !== identity)) throw unavailable();
           identities.set(file, identity);
+        }
+        if (attachedUiDb) {
+          const uiDir = path.dirname(attachedUiDb.path);
+          if (lstatSync(uiDir).isSymbolicLink() || !lstatSync(uiDir).isDirectory()) throw unavailable();
+          assertNoLinks(attachedUiDb.path);
+          const uiStat = statSync(attachedUiDb.path, { bigint: true });
+          if (uiStat.ino === 0n || `${uiStat.dev}:${uiStat.ino}` !== attachedUiDb.identity) throw unavailable();
+          for (const suffix of ["-wal", "-shm", "-journal"]) {
+            const sidecar = `${attachedUiDb.path}${suffix}`;
+            if (existsSync(sidecar)) {
+              assertNoLinks(sidecar);
+              if (!lstatSync(sidecar).isFile()) throw unavailable();
+            }
+          }
         }
       } catch { throw unavailable(); }
     };
@@ -290,7 +378,7 @@ function openAuthority({ homeDir = os.userInfo().homedir, testNamespace = "" } =
     }
     verify();
     db = new DatabaseSync(filePath);
-    db.exec("PRAGMA temp_store = MEMORY; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 3000;");
+    db.exec("PRAGMA temp_store = MEMORY; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeout = 3000;");
     verify();
     const seal = (value) => {
       verify();
@@ -302,7 +390,7 @@ function openAuthority({ homeDir = os.userInfo().homedir, testNamespace = "" } =
         return `private-file:v1:${Buffer.concat([iv, cipher.getAuthTag(), ciphertext]).toString("base64")}`;
       }
       const encoded = Buffer.from(String(value), "utf8").toString("base64");
-      return `dpapi:v1:${powershell({ operation: "seal", value: encoded })}`;
+      return `dpapi:v1:${runWindows({ operation: "seal", value: encoded })}`;
     };
     const unseal = (value) => {
       verify();
@@ -318,12 +406,34 @@ function openAuthority({ homeDir = os.userInfo().homedir, testNamespace = "" } =
         } catch { throw unavailable(); }
       }
       if (!String(value).startsWith("dpapi:v1:")) throw unavailable();
-      const encoded = powershell({ operation: "unseal", value: String(value).slice(9) });
+      const encoded = runWindows({ operation: "unseal", value: String(value).slice(9) });
       return Buffer.from(encoded, "base64").toString("utf8");
     };
-    return { db, filePath, verify, seal, unseal, close() { if (!closed) { closed = true; try { db.close(); } finally { fileKey?.fill(0); } } } };
+    const attachRoomDb = (uiDbPath) => {
+      if (!uiDbPath || uiDbPath === ":memory:") return false;
+      if (typeof uiDbPath !== "string" || !path.isAbsolute(uiDbPath)) throw unavailable();
+      const uiDir = path.dirname(uiDbPath);
+      if (lstatSync(uiDir).isSymbolicLink() || !lstatSync(uiDir).isDirectory()) throw unavailable();
+      assertNoLinks(uiDbPath);
+      const resolvedUi = realpathSync(uiDbPath);
+      if (attachedUiDb) {
+        if (samePath(attachedUiDb.path, resolvedUi)) { verify(); return true; }
+        throw unavailable();
+      }
+      const st = statSync(resolvedUi, { bigint: true });
+      if (st.ino === 0n) throw unavailable();
+      attachedUiDb = { path: resolvedUi, identity: `${st.dev}:${st.ino}` };
+      verify();
+      db.exec(`ATTACH DATABASE '${resolvedUi.replace(/'/g, "''")}' AS ui_db;`);
+      db.exec("PRAGMA ui_db.synchronous = FULL; PRAGMA ui_db.busy_timeout = 3000;");
+      if (String(db.prepare("PRAGMA ui_db.journal_mode").get()?.journal_mode || "").toLowerCase() !== "wal") throw unavailable();
+      verify();
+      return true;
+    };
+    return { db, filePath, verify, seal, unseal, attachRoomDb, isRoomDbAttached: () => Boolean(attachedUiDb), close() { if (!closed) { closed = true; try { db.close(); } finally { fileKey?.fill(0); winBridge?.close(); } } } };
   } catch {
     try { db?.close(); } catch {}
+    winBridge?.close();
     fileKey?.fill(0);
     throw unavailable();
   }
@@ -342,9 +452,9 @@ export function hasPrivateBotAuthority() {
   return existsSync(path.join(directory, "authority.sqlite"));
 }
 
-// Test sandboxes use a separate, random sibling under the same verified OS
-// profile. The production entry point never accepts this namespace.
-export function openPrivateBotAuthorityTestSandbox(testNamespace) {
-  if (!/^[a-f0-9]{32}$/.test(String(testNamespace || ""))) throw unavailable();
-  return openAuthority({ testNamespace });
+// Test sandboxes use an explicit verified temporary directory and never
+// touch the real OS user profile. The production entry point never accepts these.
+export function openPrivateBotAuthorityTestSandbox(testNamespace, { sandboxRoot = "" } = {}) {
+  if (!/^[a-f0-9]{32}$/.test(String(testNamespace || "")) || typeof sandboxRoot !== "string" || !sandboxRoot.trim()) throw unavailable();
+  return openAuthority({ testNamespace, testSandboxRoot: sandboxRoot });
 }

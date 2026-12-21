@@ -12,16 +12,15 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { openPrivateBotAuthorityTestSandbox } from "../../src/bots/private-store.js";
 
-throw new Error("External Bot service tests are disabled pending verified operating-system isolation");
-
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "../..");
 
-function sandboxPath(namespace) {
-  const profile = realpathSync(os.userInfo().homedir);
-  if (process.platform === "win32") return path.join(profile, "AppData", "Local", `LocalMCP-BotAuthority-Test-${namespace}`);
-  if (process.platform === "darwin") return path.join(profile, "Library", "Application Support", `LocalMCP-BotAuthority-Test-${namespace}`);
-  return path.join(profile, `.localmcp-bot-authority-test-${namespace}`);
+function sandboxPath(sandboxRoot, namespace) {
+  const dir = realpathSync(sandboxRoot);
+  const name = process.platform === "win32" || process.platform === "darwin"
+    ? `LocalMCP-BotAuthority-Test-${namespace}`
+    : `.localmcp-bot-authority-test-${namespace}`;
+  return path.join(dir, name);
 }
 function removeSandbox(directory) {
   if (!existsSync(directory)) return;
@@ -40,7 +39,7 @@ test("isolated production server authenticates an external bot over MCP", { time
   const temporary = mkdtempSync(path.join(os.tmpdir(), "localmcp-external-server-"));
   writeFileSync(path.join(temporary, "allowed.txt"), "server allowed", "utf8");
   const namespace = randomBytes(16).toString("hex");
-  const privateDir = sandboxPath(namespace);
+  const privateDir = sandboxPath(temporary, namespace);
   let port = 0;
   for (let tries = 0; tries < 40 && !port; tries += 1) {
     const candidate = 40000 + (randomBytes(2).readUInt16BE() % 20000);
@@ -127,7 +126,7 @@ test("isolated production server authenticates an external bot over MCP", { time
     const stopped = new Promise((resolve) => child.once("exit", resolve));
     child.kill();
     await stopped;
-    const sandbox = openPrivateBotAuthorityTestSandbox(namespace);
+    const sandbox = openPrivateBotAuthorityTestSandbox(namespace, { sandboxRoot: temporary });
     try {
       sandbox.verify();
       assert.equal(sandbox.db.prepare("UPDATE ext_bot_inbox SET state='waking',updated_at=0 WHERE bot_id=? AND delivery_id=?").run(created.bot.botId, interruptedId).changes, 1);
@@ -154,6 +153,14 @@ test("isolated production server authenticates an external bot over MCP", { time
     assert.equal(wokeAfterRestart, true, "startup recovery did not wake the interrupted delivery");
     const recoveredWake = await request(`/api/ui/bots/${created.bot.botId}/deliveries/${interruptedId}`, { headers: owner });
     assert.deepEqual(recoveredWake.attempts.map((attempt) => attempt.status), ["started", "available"]);
+    assert.equal(existsSync(path.join(temporary, "ui-cache.sqlite")), true);
+    const realProfile = os.userInfo().homedir;
+    const leakedAuthorityDir = process.platform === "win32"
+      ? path.join(realProfile, "AppData", "Local", `LocalMCP-BotAuthority-Test-${namespace}`)
+      : process.platform === "darwin"
+        ? path.join(realProfile, "Library", "Application Support", `LocalMCP-BotAuthority-Test-${namespace}`)
+        : path.join(realProfile, `.localmcp-bot-authority-test-${namespace}`);
+    assert.equal(existsSync(leakedAuthorityDir), false, "real user profile must never receive test private authority");
     assert.equal(output.includes(paired.callbackToken), false);
     assert.equal(output.includes(registration.enrollToken), false);
     assert.equal(output.includes(signal), false);

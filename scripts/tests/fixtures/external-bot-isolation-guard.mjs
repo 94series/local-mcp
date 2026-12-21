@@ -3,13 +3,17 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 
-export function assertTestIsolation(env = process.env, { homeDir = os.homedir(), realpath = realpathSync, lstat = lstatSync, exists = existsSync } = {}) {
+export function assertTestIsolation(env = process.env, { homeDir = os.homedir(), realUserHome = os.userInfo().homedir, realpath = realpathSync, lstat = lstatSync, exists = existsSync } = {}) {
   const fail = () => { throw new Error("External Bot test isolation is invalid"); };
   const same = (a, b) => process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+  const isInsideOrEqual = (parentDir, candidate) => {
+    const rel = path.relative(parentDir, candidate);
+    return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+  };
   let root;
   let parent;
   try {
-    const allowed = new Set(["SystemRoot", "SYSTEMROOT", "WINDIR", "ComSpec", "PATHEXT", "PATH", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "CODEX_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "TEMP", "TMP", "TMPDIR", "LOCALMCP_TEST_TEMP_PARENT", "LOCALMCP_UI_DB_PATH", "LOCALMCP_TEST_BOT_NAMESPACE", "LOCALMCP_RUNTIME_DIR", "LOCAL_MCP_DATA_DIR", "LOCALMCP_INSTANCE_ID", "CONNECTION_MODE", "HOST", "PORT", "MCP_PATH", "SECRET_KEY", "PUBLIC_MCP_URL", "LOCAL_CONTROL_ROOTS", "ALLOW_AGENTS", "LOCAL_MCP_PEER_DISABLE_UDP_PUNCH", "LOCAL_MCP_PEER_DISABLE_DIRECT", "LOCAL_MCP_PEER_DISABLE_DISCOVERY"]);
+    const allowed = new Set(["SystemRoot", "SYSTEMROOT", "WINDIR", "ComSpec", "PATHEXT", "PATH", "LANG", "LC_ALL", "SYSTEMDRIVE", "HOMEDRIVE", "HOMEPATH", "USERDOMAIN", "USERDOMAIN_ROAMINGPROFILE", "USERNAME", "LOGONSERVER", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "CODEX_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "TEMP", "TMP", "TMPDIR", "LOCALMCP_TEST_TEMP_PARENT", "LOCALMCP_UI_DB_PATH", "LOCALMCP_TEST_BOT_NAMESPACE", "LOCALMCP_TEST_ALLOWED_PORT", "LOCALMCP_RUNTIME_DIR", "LOCAL_MCP_DATA_DIR", "LOCALMCP_INSTANCE_ID", "CONNECTION_MODE", "HOST", "PORT", "MCP_PATH", "SECRET_KEY", "PUBLIC_MCP_URL", "LOCAL_CONTROL_ROOTS", "ALLOW_AGENTS", "LOCAL_MCP_PEER_DISABLE_UDP_PUNCH", "LOCAL_MCP_PEER_DISABLE_DIRECT", "LOCAL_MCP_PEER_DISABLE_DISCOVERY"]);
     if (Object.keys(env).some((key) => !allowed.has(key))) fail();
     const systemRoot = env.SystemRoot || env.SYSTEMROOT || "C:\\Windows";
     const expectedPath = process.platform === "win32" ? path.join(systemRoot, "System32") : "/usr/bin:/bin";
@@ -18,12 +22,15 @@ export function assertTestIsolation(env = process.env, { homeDir = os.homedir(),
     if (lstat(env.LOCALMCP_RUNTIME_DIR).isSymbolicLink()) fail();
     root = realpath(env.LOCALMCP_RUNTIME_DIR);
     parent = realpath(env.LOCALMCP_TEST_TEMP_PARENT);
-    if (!same(path.dirname(root), parent) || !/^(?:localmcp-external-server|lmcp-external-ui)-[a-zA-Z0-9]+$/.test(path.basename(root))) fail();
+    if (!same(path.dirname(root), parent) || !/^(?:localmcp-external-server|lmcp-external-ui|localmcp-real-ui|localmcp-bot-race)-[a-zA-Z0-9_-]+$/.test(path.basename(root))) fail();
+    const realProfile = realpath(realUserHome);
+    if (same(root, realProfile) || same(root, path.join(realProfile, "AppData", "Local")) || same(path.dirname(root), path.join(realProfile, "AppData", "Local")) || isInsideOrEqual(path.join(realProfile, ".local-mcp"), root)) fail();
     if (!same(realpath(homeDir), root)) fail();
     for (const key of ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "CODEX_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "TEMP", "TMP", "TMPDIR", "LOCAL_MCP_DATA_DIR", "LOCAL_CONTROL_ROOTS"]) {
       if (!env[key] || !path.isAbsolute(env[key]) || !same(realpath(env[key]), root)) fail();
     }
     if (!env.LOCALMCP_UI_DB_PATH || !path.isAbsolute(env.LOCALMCP_UI_DB_PATH) || !same(realpath(path.dirname(env.LOCALMCP_UI_DB_PATH)), root) || path.basename(env.LOCALMCP_UI_DB_PATH) !== "ui-cache.sqlite") fail();
+    if (isInsideOrEqual(path.join(realProfile, ".local-mcp"), realpath(path.dirname(env.LOCALMCP_UI_DB_PATH)))) fail();
     for (const name of ["ui-cache.sqlite", "ui-cache.sqlite-wal", "ui-cache.sqlite-shm", "ui-cache.sqlite-journal", "bots.sqlite", "bots.sqlite-wal", "bots.sqlite-shm"]) {
       const target = path.join(root, name);
       if (exists(target) && (lstat(target).isSymbolicLink() || !lstat(target).isFile())) fail();
@@ -38,6 +45,7 @@ export function assertTestIsolation(env = process.env, { homeDir = os.homedir(),
     if (env.ALLOW_AGENTS === "1" && env.PUBLIC_MCP_URL !== "https://localmcp.example/mcp") fail();
     const port = Number(env.PORT);
     if (!Number.isInteger(port) || port < 40000 || port > 59999 || env.HOST !== "127.0.0.1") fail();
+    if (env.LOCALMCP_TEST_ALLOWED_PORT !== undefined && Number(env.LOCALMCP_TEST_ALLOWED_PORT) !== port) fail();
     return { root, port };
   } catch { return fail(); }
 }

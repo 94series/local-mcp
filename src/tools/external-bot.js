@@ -17,6 +17,7 @@ export function createExternalBotTools({ getExternalAuthority, projectBotReply, 
         const { authority, botId, credentialHash } = await context(authContext, "bot_inbox_claim");
         const rooms = await ensureRoomService?.();
         if (!rooms?.isExternalBotMember) throw new Error("Room authorization is unavailable.");
+        authority.bindRoomDb?.(rooms.uiDb);
         const item = authority.claimInboxHash(botId, credentialHash, deliveryId, rooms.isExternalBotMember, claimId);
         return result({ ok: Boolean(item), delivery: item });
       },
@@ -29,10 +30,11 @@ export function createExternalBotTools({ getExternalAuthority, projectBotReply, 
         if (typeof projectBotReply !== "function") throw new Error("Bot reply projection is unavailable.");
         const rooms = await ensureRoomService?.();
         if (!rooms?.isExternalBotMember) throw new Error("Room authorization is unavailable.");
+        authority.bindRoomDb?.(rooms.uiDb);
         const reply = authority.prepareInboxReply(botId, credentialHash, deliveryId, content, status, rooms.isExternalBotMember);
         if (!reply.projected) {
           const clientMsgId = `external_${createHash("sha256").update(JSON.stringify([botId, deliveryId])).digest("hex").slice(0, 48)}`;
-          await projectBotReply({ botId, deliveryId, roomId: reply.roomId, memberId: reply.memberId, content: reply.content, status, clientMsgId });
+          await projectBotReply({ botId, credentialHash, deliveryId, roomId: reply.roomId, memberId: reply.memberId, content: reply.content, status, clientMsgId });
           authority.finishInboxReply(botId, credentialHash, deliveryId, rooms.isExternalBotMember);
         }
         return result({ ok: true, deliveryId, status });
@@ -45,6 +47,7 @@ export function createExternalBotTools({ getExternalAuthority, projectBotReply, 
         const { authority, botId, credentialHash } = await context(authContext, "bot_heartbeat");
         const rooms = deliveryId ? await ensureRoomService?.() : null;
         if (deliveryId && !rooms?.isExternalBotMember) throw new Error("Room authorization is unavailable.");
+        if (rooms?.uiDb) authority.bindRoomDb?.(rooms.uiDb);
         return result(authority.heartbeatBot(botId, credentialHash, deliveryId, rooms?.isExternalBotMember));
       },
     },

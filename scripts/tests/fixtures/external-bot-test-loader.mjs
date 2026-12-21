@@ -14,11 +14,13 @@ registerHooks({
     const existence = "export function hasPrivateBotAuthority() {";
     if (!source.includes(existence)) throw new Error("Private authority existence hook is out of date");
     const sandboxName = JSON.stringify(namespace);
-    const rewritten = source.replace(before, `return openPrivateBotAuthorityTestSandbox(${sandboxName});`).replace(existence, `${existence}
-      const testProfile = os.userInfo().homedir;
-      const testDirectory = process.platform === "win32" ? path.join(testProfile, "AppData", "Local", "LocalMCP-BotAuthority-Test-" + ${sandboxName}) :
-        process.platform === "darwin" ? path.join(testProfile, "Library", "Application Support", "LocalMCP-BotAuthority-Test-" + ${sandboxName}) :
-        path.join(testProfile, ".localmcp-bot-authority-test-" + ${sandboxName});
+    const rewritten = source
+      .replace(before, `return openPrivateBotAuthorityTestSandbox(${sandboxName}, { sandboxRoot: process.env.LOCALMCP_RUNTIME_DIR });`)
+      .replace(existence, `${existence}
+      const sandboxRoot = realpathSync(String(process.env.LOCALMCP_RUNTIME_DIR || ""));
+      const testDirectory = path.join(sandboxRoot, process.platform === "win32" || process.platform === "darwin"
+        ? "LocalMCP-BotAuthority-Test-" + ${sandboxName}
+        : ".localmcp-bot-authority-test-" + ${sandboxName});
       return existsSync(path.join(testDirectory, "authority.sqlite"));`);
     return { ...loaded, source: rewritten };
   },
