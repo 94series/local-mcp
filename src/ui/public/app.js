@@ -819,6 +819,28 @@ function saveUserToggledGroups(map) {
   } catch {}
 }
 
+function activeUiDeviceId() {
+  return String(state.activeDeviceId || state.hostDeviceId || state.deviceId || "");
+}
+
+class DeviceScopedMap {
+  constructor() { this.storage = new Map(); }
+  key(key, deviceId = activeUiDeviceId()) { return JSON.stringify([deviceId, String(key)]); }
+  get(key) { return this.storage.get(this.key(key)); }
+  has(key) { return this.storage.has(this.key(key)); }
+  set(key, value) { this.storage.set(this.key(key), value); return this; }
+  delete(key) { return this.storage.delete(this.key(key)); }
+  clear() { this.storage.clear(); }
+  values() { return this.storage.values(); }
+  getForDevice(deviceId, key) { return this.storage.get(this.key(key, deviceId)); }
+  setForDevice(deviceId, key, value) { this.storage.set(this.key(key, deviceId), value); }
+  deleteForDevice(deviceId, key) { return this.storage.delete(this.key(key, deviceId)); }
+}
+
+class DeviceScopedSet extends DeviceScopedMap {
+  add(key) { this.set(key, true); return this; }
+}
+
 const state = {
   booting: true,
   authenticated: false,
@@ -1013,12 +1035,12 @@ const state = {
   mentionError: "",
   skills: [],
   skillsLoaded: false,
-  selectedSkillsBySession: new Map(),
-  selectedCapabilitiesBySession: new Map(),
-  selectedPresetsBySession: new Map(),
-  selectedAskOptionsBySession: new Map(),
-  attachmentsBySession: new Map(),
-  pastedSnippetsBySession: new Map(),
+  selectedSkillsBySession: new DeviceScopedMap(),
+  selectedCapabilitiesBySession: new DeviceScopedMap(),
+  selectedPresetsBySession: new DeviceScopedMap(),
+  selectedAskOptionsBySession: new DeviceScopedMap(),
+  attachmentsBySession: new DeviceScopedMap(),
+  pastedSnippetsBySession: new DeviceScopedMap(),
   ringPopoverOpen: false,
   ringPopoverPinned: false,
   modelByEngine: readJsonStorage(MODEL_PREFS_KEY, {}),
@@ -1038,9 +1060,9 @@ const state = {
   stickyBottom: true,
   hasUnreadBelow: false,
   openedSessions: new Set(),
-  optimisticMessagesBySession: new Map(),
-  pendingHandoffTargetBySession: new Map(),
-  pendingHandoffInflightBySession: new Map(),
+  optimisticMessagesBySession: new DeviceScopedMap(),
+  pendingHandoffTargetBySession: new DeviceScopedMap(),
+  pendingHandoffInflightBySession: new DeviceScopedMap(),
   rawSegmentViewBySession: new Map(),
   drawerTimelineLock: null,
   rightTabScrollByKey: new Map(),
@@ -1059,8 +1081,8 @@ const state = {
   subagentError: "",
   subagentDraft: "",
   subagentSending: false,
-  draftBySession: new Map(),
-  pendingClientMsgBySession: new Map(),
+  draftBySession: new DeviceScopedMap(),
+  pendingClientMsgBySession: new DeviceScopedMap(),
   sending: false,
   sendingSessionId: "",
   steeringQueue: false,
@@ -1153,12 +1175,12 @@ const state = {
     qrSvgById: {},
   },
   connectAddOpen: false,
-  inflightSendSessions: new Set(),
-  inflightRoomSends: new Set(),
+  inflightSendSessions: new DeviceScopedSet(),
+  inflightRoomSends: new DeviceScopedSet(),
   pendingCreateClientMsg: null,
   pendingSubagentClientMsg: null,
   pendingAskClientMsg: null,
-  confirmedClientMsgIdsBySession: new Map(),
+  confirmedClientMsgIdsBySession: new DeviceScopedMap(),
   highlightedQuestionId: (() => {
     try {
       return String(new URLSearchParams(window.location.search).get("questionId") || "").trim();
@@ -1173,11 +1195,11 @@ const state = {
   globalPolicy: null,
   policyDraft: null,
   allRoomsTriggers: new Map(),
-  roomDraftById: new Map(),
-  roomSkillsById: new Map(),
-  roomAttachmentsById: new Map(),
-  roomOptimisticMsgsById: new Map(),
-  pendingRoomClientMsgById: new Map(),
+  roomDraftById: new DeviceScopedMap(),
+  roomSkillsById: new DeviceScopedMap(),
+  roomAttachmentsById: new DeviceScopedMap(),
+  roomOptimisticMsgsById: new DeviceScopedMap(),
+  pendingRoomClientMsgById: new DeviceScopedMap(),
   roomSending: false,
   roomSendingId: "",
   roomKilling: false,
@@ -1250,6 +1272,7 @@ const markdownHtmlCache = new Map();
 const inflightPrefetch = new Set();
 const inflightPrefetchPromises = new Map();
 const prefetchCooldown = new Map();
+function sessionPrefetchKey(deviceId, sessionId) { return JSON.stringify([deviceId, sessionId]); }
 const readingAnchorMemMap = loadReadingAnchorsMap(getSafeSessionStorage());
 const workspaceContextMemMap = loadWorkspaceContextsMap(getSafeLocalStorage());
 
@@ -4871,6 +4894,7 @@ async function probeAndSwitchMobileEndpoint({ reason = "auto", force = false } =
         return { switched: false, origin: currentOrigin, bestRttMs: best.rttMs };
       }
 
+      abortAttachmentUploads();
       mobileActiveOriginOverride = { deviceId: dev.deviceId || "", origin: best.origin };
       bootedMobileOrigin = best.origin;
       selectMobileDeviceEndpoint(dev.deviceId, best.origin);
@@ -6396,6 +6420,8 @@ const mobileHistory = createMobileHistoryController({
 let bootedMobileOrigin = "";
 
 async function resetWorkbenchForNativeOriginSwitch(nextDeviceId = "", { hasPendingRoute = false } = {}) {
+  abortAttachmentUploads();
+  activePrefetchCtl?.abort();
   stopExternalContactCamera();
   const cleanId = String(nextDeviceId || "").trim();
   stopLiveTransport();
@@ -7013,6 +7039,7 @@ async function switchSavedMobileDeviceInApp(deviceId) {
   }
   const bestOrigin = await probeBestMobileOrigin(saved.lanCandidates || [], saved.origin || saved.publicUrl || "");
   const chosenOrigin = bestOrigin || saved.origin || saved.publicUrl || "";
+  if (chosenOrigin) abortAttachmentUploads();
   if (!chosenOrigin || !selectMobileDeviceEndpoint(cleanId, chosenOrigin)) {
     return false;
   }
@@ -7113,6 +7140,7 @@ async function performInAppMobileConnect(rawEndpoint, rawKey = "") {
       peerToken: "",
       lastActiveAt: Date.now(),
     };
+    abortAttachmentUploads();
     saveAndConnectMobileDevice(record);
     mobileActiveOriginOverride = { deviceId: resolvedDeviceId, origin: chosenOrigin };
     bootedMobileOrigin = chosenOrigin;
@@ -9579,6 +9607,7 @@ function abortOlderLoad() {
 }
 
 async function fetchSessionDetail(sessionId, opts = {}) {
+  const deviceAtStart = activeUiDeviceId();
   const silent = typeof opts === "object" ? Boolean(opts.silent) : false;
   const forceFresh = typeof opts === "object" ? Boolean(opts.forceFresh) : false;
   const limit = typeof opts === "object" && opts.limit > 0 ? opts.limit : DEFAULT_DETAIL_LIMIT;
@@ -9612,7 +9641,7 @@ async function fetchSessionDetail(sessionId, opts = {}) {
     }, 90);
   };
 
-  const inflightPrefetchPromise = !forceFresh ? inflightPrefetchPromises.get(sessionId) : null;
+  const inflightPrefetchPromise = !forceFresh ? inflightPrefetchPromises.get(sessionPrefetchKey(deviceAtStart, sessionId)) : null;
   if (inflightPrefetchPromise) {
     if (detailAbort) {
       try { detailAbort.abort(); } catch {}
@@ -9625,7 +9654,7 @@ async function fetchSessionDetail(sessionId, opts = {}) {
     }
     try {
       const prefetchedSession = await inflightPrefetchPromise;
-      if (seq === detailLoadSeq && prefetchedSession && state.selectedId === sessionId) {
+      if (seq === detailLoadSeq && prefetchedSession && state.selectedId === sessionId && activeUiDeviceId() === deviceAtStart) {
         clearTimeout(detailSkeletonTimer);
         if (state.loadingDetailFor === sessionId) state.loadingDetailFor = "";
         if (state.showDetailSkeleton === sessionId) state.showDetailSkeleton = "";
@@ -9638,6 +9667,10 @@ async function fetchSessionDetail(sessionId, opts = {}) {
         return { unchanged: false, session: merged };
       }
     } catch {}
+    if (activeUiDeviceId() !== deviceAtStart) {
+      clearForegroundMarker();
+      return { aborted: true };
+    }
   }
 
   if (detailAbort) {
@@ -9676,7 +9709,7 @@ async function fetchSessionDetail(sessionId, opts = {}) {
       ...(knownVersion && !wantRawSegment ? { headers: { "If-None-Match": `"${knownVersion}"` } } : {}),
     };
     const detail = await apiFetch(`/api/ui/sessions?${qs.toString()}`, fetchOpts);
-    if (ctl.signal.aborted || seq !== detailLoadSeq) return { aborted: true };
+    if (ctl.signal.aborted || seq !== detailLoadSeq || activeUiDeviceId() !== deviceAtStart) return { aborted: true };
     clearTimeout(detailSkeletonTimer);
     if (state.loadingDetailFor === sessionId) state.loadingDetailFor = "";
     if (state.showDetailSkeleton === sessionId) state.showDetailSkeleton = "";
@@ -9723,19 +9756,21 @@ async function fetchSessionDetail(sessionId, opts = {}) {
 }
 
 async function prefetchSessionDetail(sessionId) {
-  if (!sessionId || getDetailCache(sessionId)?.session || inflightPrefetch.has(sessionId)) {
+  const deviceId = activeUiDeviceId();
+  const prefetchKey = sessionPrefetchKey(deviceId, sessionId);
+  if (!sessionId || !deviceId || getDetailCache(sessionId)?.session || inflightPrefetch.has(prefetchKey)) {
     return getDetailCache(sessionId)?.session || null;
   }
-  const lastTry = prefetchCooldown.get(sessionId) || 0;
+  const lastTry = prefetchCooldown.get(prefetchKey) || 0;
   if (Date.now() - lastTry < 10_000) return null;
-  if (activePrefetchCtl && activePrefetchId !== sessionId) {
+  if (activePrefetchCtl && activePrefetchId !== prefetchKey) {
     try { activePrefetchCtl.abort(); } catch {}
   }
   const ctl = new AbortController();
   activePrefetchCtl = ctl;
-  activePrefetchId = sessionId;
-  inflightPrefetch.add(sessionId);
-  prefetchCooldown.set(sessionId, Date.now());
+  activePrefetchId = prefetchKey;
+  inflightPrefetch.add(prefetchKey);
+  prefetchCooldown.set(prefetchKey, Date.now());
   const promise = (async () => {
     try {
       const res = await apiFetch(
@@ -9744,6 +9779,7 @@ async function prefetchSessionDetail(sessionId) {
           signal: ctl.signal,
         }
       );
+      if (activeUiDeviceId() !== deviceId || ctl.signal.aborted) return null;
       if (res.ok && res.data?.session && !getDetailCache(sessionId)?.session) {
         putDetailCache(sessionId, { session: res.data.session });
         return res.data.session;
@@ -9752,15 +9788,15 @@ async function prefetchSessionDetail(sessionId) {
     } catch {
       return null;
     } finally {
-      inflightPrefetch.delete(sessionId);
-      inflightPrefetchPromises.delete(sessionId);
+      inflightPrefetch.delete(prefetchKey);
+      inflightPrefetchPromises.delete(prefetchKey);
       if (activePrefetchCtl === ctl) {
         activePrefetchCtl = null;
         activePrefetchId = "";
       }
     }
   })();
-  inflightPrefetchPromises.set(sessionId, promise);
+  inflightPrefetchPromises.set(prefetchKey, promise);
   return promise;
 }
 
@@ -10932,13 +10968,31 @@ function trackAttachmentProgress(localId, updateJobItem) {
   };
 }
 
+const activeAttachmentUploads = new Set();
+
+function abortAttachmentUploads() {
+  for (const controller of activeAttachmentUploads) controller.abort();
+}
+
+window.addEventListener("pagehide", () => {
+  abortAttachmentUploads();
+});
+
 async function uploadSingleOrChunkedAttachment({
   uploadFile,
   signal,
   sessionId,
   cwd = "",
   onProgress = null,
+  deviceId,
+  origin,
 }) {
+  const toUploadUrl = (url) => {
+    if (signal.aborted || activeUiDeviceId() !== deviceId || getMobileApiBaseUrl() !== origin) {
+      throw new DOMException("Device changed during upload", "AbortError");
+    }
+    return toActiveDeviceUiUrl(url);
+  };
   const nextName = uploadFile.name || "attachment";
   const nextMime = uploadFile.type || "application/octet-stream";
   if (Number(uploadFile.size || 0) > CHUNKED_UPLOAD_THRESHOLD_BYTES && typeof uploadFile.slice === "function") {
@@ -10948,7 +11002,7 @@ async function uploadSingleOrChunkedAttachment({
       sessionId,
       cwd,
       weakNet: isWeakOrSaveDataNetwork(),
-      toUrl: toActiveDeviceUiUrl,
+      toUrl: toUploadUrl,
       fetchFn: unifiedFetch,
       onProgress,
     });
@@ -10965,7 +11019,7 @@ async function uploadSingleOrChunkedAttachment({
     "X-Attachment-Name": encodeURIComponent(nextName),
   };
   if (cwd) headers["X-Workspace-Cwd"] = encodeURIComponent(cwd);
-  const resp = await unifiedFetch(toActiveDeviceUiUrl(`/api/ui/attachments/upload?${qs.toString()}`), {
+  const resp = await unifiedFetch(toUploadUrl(`/api/ui/attachments/upload?${qs.toString()}`), {
     method: "POST",
     headers,
     body: uploadFile,
@@ -10984,6 +11038,8 @@ async function uploadSingleOrChunkedAttachment({
 
 async function handleComposerFiles(fileList, sid) {
   if (!sid || !state.capabilities?.agents || !state.activeDetail?.canReply) return;
+  const deviceId = activeUiDeviceId();
+  const origin = getMobileApiBaseUrl();
   const files = Array.from(fileList || []).filter(Boolean);
   if (files.length === 0) return;
   const existing = [...(state.attachmentsBySession.get(sid) || [])];
@@ -11019,16 +11075,21 @@ async function handleComposerFiles(fileList, sid) {
   patchComposerSendButton();
 
   const updateJobItem = (localId, updater, progressOnly = false) => {
-    const listNow = state.attachmentsBySession.get(sid) || [];
+    const listNow = state.attachmentsBySession.getForDevice(deviceId, sid) || [];
     const next = listNow
       .map((item) => (item.localId === localId ? updater(item) : item))
       .filter(Boolean);
-    state.attachmentsBySession.set(sid, next);
-    if (state.activeDetail?.id !== sid || (progressOnly && patchVideoProgress(next, localId))) return;
+    state.attachmentsBySession.setForDevice(deviceId, sid, next);
+    if (activeUiDeviceId() !== deviceId || state.activeDetail?.id !== sid || (progressOnly && patchVideoProgress(next, localId))) return;
     patchComposerAttachmentTray();
     patchComposerSendButton();
   };
 
+  for (const { localId, pendingItem } of jobs) {
+    activeAttachmentUploads.add(pendingItem.controller);
+    pendingItem.controller.signal.addEventListener("abort", () => updateJobItem(localId, () => null), { once: true });
+  }
+  try {
   await runWithConcurrency(jobs, UPLOAD_CONCURRENCY, async ({ localId, rawFile, pendingItem }) => {
     const { signal } = pendingItem.controller;
     if (signal.aborted) return;
@@ -11050,6 +11111,7 @@ async function handleComposerFiles(fileList, sid) {
     const uploadFile = processed.file;
     if (uploadFile.size > MAX_CLIENT_ATTACHMENT_BYTES) {
       updateJobItem(localId, () => null);
+      activeAttachmentUploads.delete(pendingItem.controller);
       pushToast(wbCopy().uploadTooLarge || "File exceeds size limit", true);
       return;
     }
@@ -11079,6 +11141,8 @@ async function handleComposerFiles(fileList, sid) {
         sessionId: sid,
         cwd: sessionCwd,
         signal,
+        deviceId,
+        origin,
         onProgress: ({ percent }) => progress("upload", percent),
       });
       if (signal.aborted) return;
@@ -11103,14 +11167,19 @@ async function handleComposerFiles(fileList, sid) {
         previewUrl: localPreviewUrl || rawServerPreviewUrl,
         uploading: false,
       }));
+      activeAttachmentUploads.delete(pendingItem.controller);
     } catch (err) {
       if (localPreviewUrl) {
         try { URL.revokeObjectURL(localPreviewUrl); } catch {}
       }
       updateJobItem(localId, () => null);
+      activeAttachmentUploads.delete(pendingItem.controller);
       if (!signal.aborted) pushToast(err?.message || wbCopy().uploadFailed || "Attachment upload failed", true);
     }
   });
+  } finally {
+    for (const { pendingItem } of jobs) activeAttachmentUploads.delete(pendingItem.controller);
+  }
 }
 
 function deriveRelativeWorkspacePath(absPath, baseCwd) {
@@ -14429,6 +14498,7 @@ async function updateRoomMemberCwd(rid, mid, rawCwd) {
 
 async function loadRoomDetailById(roomId, { silent = false } = {}) {
   const cleanId = String(roomId || "").trim();
+  const deviceAtStart = activeUiDeviceId();
   if (!cleanId) return null;
   let res = null;
   try {
@@ -14437,6 +14507,7 @@ async function loadRoomDetailById(roomId, { silent = false } = {}) {
     if (!silent) pushToast("Room load failed", true);
     return null;
   }
+  if (activeUiDeviceId() !== deviceAtStart) return null;
   if (!res.ok) {
     if (!silent) pushToast(res.data?.error || "Room load failed", true);
     return null;
@@ -14698,6 +14769,8 @@ function pickRoomSkillItem(skillName) {
 
 async function handleRoomComposerFiles(fileList, rid) {
   if (!rid || !state.capabilities?.agents) return;
+  const deviceId = activeUiDeviceId();
+  const origin = getMobileApiBaseUrl();
   const files = Array.from(fileList || []).filter(Boolean);
   if (files.length === 0) return;
   const existing = [...getRoomAttachments(rid)];
@@ -14732,15 +14805,20 @@ async function handleRoomComposerFiles(fileList, rid) {
   patchRoomComposerChipsOnly();
 
   const updateJobItem = (localId, updater, progressOnly = false) => {
-    const listNow = getRoomAttachments(rid);
+    const listNow = state.roomAttachmentsById.getForDevice(deviceId, rid) || [];
     const next = listNow
       .map((item) => (item.localId === localId ? updater(item) : item))
       .filter(Boolean);
-    state.roomAttachmentsById.set(rid, next);
-    if (state.activeRoomId !== rid || (progressOnly && patchVideoProgress(next, localId))) return;
+    state.roomAttachmentsById.setForDevice(deviceId, rid, next);
+    if (activeUiDeviceId() !== deviceId || state.activeRoomId !== rid || (progressOnly && patchVideoProgress(next, localId))) return;
     patchRoomComposerChipsOnly();
   };
 
+  for (const { localId, pendingItem } of jobs) {
+    activeAttachmentUploads.add(pendingItem.controller);
+    pendingItem.controller.signal.addEventListener("abort", () => updateJobItem(localId, () => null), { once: true });
+  }
+  try {
   await runWithConcurrency(jobs, UPLOAD_CONCURRENCY, async ({ localId, rawFile, pendingItem }) => {
     const { signal } = pendingItem.controller;
     if (signal.aborted) return;
@@ -14762,6 +14840,7 @@ async function handleRoomComposerFiles(fileList, rid) {
     const uploadFile = processed.file;
     if (uploadFile.size > MAX_CLIENT_ATTACHMENT_BYTES) {
       updateJobItem(localId, () => null);
+      activeAttachmentUploads.delete(pendingItem.controller);
       pushToast(wbCopy().uploadTooLarge || "File exceeds size limit", true);
       return;
     }
@@ -14791,6 +14870,8 @@ async function handleRoomComposerFiles(fileList, rid) {
         sessionId: `room:${rid}`,
         cwd: roomCwd,
         signal,
+        deviceId,
+        origin,
         onProgress: ({ percent }) => progress("upload", percent),
       });
       if (signal.aborted) return;
@@ -14815,14 +14896,19 @@ async function handleRoomComposerFiles(fileList, rid) {
         previewUrl: localPreviewUrl || rawServerPreviewUrl,
         uploading: false,
       }));
+      activeAttachmentUploads.delete(pendingItem.controller);
     } catch (err) {
       if (localPreviewUrl) {
         try { URL.revokeObjectURL(localPreviewUrl); } catch {}
       }
       updateJobItem(localId, () => null);
+      activeAttachmentUploads.delete(pendingItem.controller);
       if (!signal.aborted) pushToast(err?.message || wbCopy().uploadFailed || "Attachment upload failed", true);
     }
   });
+  } finally {
+    for (const { pendingItem } of jobs) activeAttachmentUploads.delete(pendingItem.controller);
+  }
 }
 
 function closeActiveSocketsOnly() {
@@ -23610,6 +23696,9 @@ async function switchActiveDevice(nextDeviceId, { preserveTab = false } = {}) {
     return;
   }
 
+  abortAttachmentUploads();
+  activePrefetchCtl?.abort();
+
   const targetMeta = (state.peersDevices || []).find((d) => d.deviceId === cleanId);
   const currentNativeOrigin = getMobileApiBaseUrl();
   if (
@@ -23632,6 +23721,7 @@ async function switchActiveDevice(nextDeviceId, { preserveTab = false } = {}) {
   listLoadSeq += 1;
   detailLoadSeq += 1;
   detailCache.clear();
+  roomDetailCache.clear();
   markdownHtmlCache.clear();
   wkDisposeMedia(state.openFile);
 
@@ -29500,6 +29590,8 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "logout") {
+    abortAttachmentUploads();
+    activePrefetchCtl?.abort();
     clearBootSnapshot(getSafeLocalStorage(), collectBootSnapshotHints());
     await apiFetch("/api/ui/logout", { method: "POST" });
     stopLiveTransport();
@@ -29509,6 +29601,23 @@ document.addEventListener("click", async (e) => {
     markdownHtmlCache.clear();
     state.optimisticMessagesBySession.clear();
     state.pendingHandoffInflightBySession.clear();
+    state.pendingClientMsgBySession.clear();
+    state.confirmedClientMsgIdsBySession.clear();
+    state.roomOptimisticMsgsById.clear();
+    state.pendingRoomClientMsgById.clear();
+    state.draftBySession.clear();
+    state.attachmentsBySession.clear();
+    state.pastedSnippetsBySession.clear();
+    state.selectedSkillsBySession.clear();
+    state.selectedCapabilitiesBySession.clear();
+    state.selectedPresetsBySession.clear();
+    state.selectedAskOptionsBySession.clear();
+    state.pendingHandoffTargetBySession.clear();
+    state.roomDraftById.clear();
+    state.roomSkillsById.clear();
+    state.roomAttachmentsById.clear();
+    state.inflightSendSessions.clear();
+    state.inflightRoomSends.clear();
     state.openedSessions.clear();
     state.hasUnreadBelow = false;
     state.batchMode = false;
@@ -31720,6 +31829,7 @@ async function submitDraftNewSession(
 async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true, overrideExtras = null } = {}) {
   const detail = state.activeDetail;
   if (!detail || detail.id !== sid || state.sending) return false;
+  const sendDeviceId = activeUiDeviceId();
   const prompt = String(promptText || "").trim();
   const atts = overrideExtras?.attachments
     ? [...overrideExtras.attachments]
@@ -31893,14 +32003,15 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
     } catch (err) {
       hRes = { ok: false, error: err?.message || UI_COPY.session.sendFailed || "Handoff failed", data: {} };
     } finally {
-      if (sendInflightSeq === mySeq) {
+      if (activeUiDeviceId() === sendDeviceId && sendInflightSeq === mySeq) {
         state.sending = false;
         state.sendingSessionId = "";
       }
-      if (state.pendingHandoffInflightBySession.get(sid) === inflightEntry) {
-        state.pendingHandoffInflightBySession.delete(sid);
+      if (state.pendingHandoffInflightBySession.getForDevice(sendDeviceId, sid) === inflightEntry) {
+        state.pendingHandoffInflightBySession.deleteForDevice(sendDeviceId, sid);
       }
     }
+    if (activeUiDeviceId() !== sendDeviceId) return false;
     if (hRes.ok || inflightEntry.settledByLive) {
       state.pendingClientMsgBySession.delete(sid);
       state.pendingHandoffTargetBySession.delete(sid);
@@ -32094,12 +32205,13 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
   } catch (err) {
     res = { ok: false, data: { error: err?.message || UI_COPY.session.sendFailed || "Send failed" } };
   } finally {
-    state.inflightSendSessions.delete(sid);
-    if (sendInflightSeq === mySeq || state.selectedId === sid) {
+    state.inflightSendSessions.deleteForDevice(sendDeviceId, sid);
+    if (activeUiDeviceId() === sendDeviceId && (sendInflightSeq === mySeq || state.selectedId === sid)) {
       state.sending = state.inflightSendSessions.has(state.selectedId);
       state.sendingSessionId = state.sending ? state.selectedId : "";
     }
   }
+  if (activeUiDeviceId() !== sendDeviceId) return false;
 
   if (res.ok) {
     state.pendingClientMsgBySession.delete(sid);
@@ -32262,6 +32374,7 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
     try {
       await fetchSessionDetail(sid, { silent: true, forceFresh: true });
     } catch {}
+    if (activeUiDeviceId() !== sendDeviceId) return false;
     alreadyDelivered = isSessionSendConfirmedLocally(sid, deliveryProbe);
   }
   if (alreadyDelivered) {
@@ -32487,6 +32600,7 @@ document.addEventListener("submit", async (e) => {
   if (e.target.id === "room-composer-form" && state.activeRoomId) {
     e.preventDefault();
     const rid = state.activeRoomId;
+    const sendDeviceId = activeUiDeviceId();
     const text = String(state.roomDraftById.get(rid) || "").trim();
     const prevSkills = [...getRoomSkills(rid)];
     const prevAtts = [...getRoomAttachments(rid)];
@@ -32565,12 +32679,13 @@ document.addEventListener("submit", async (e) => {
     } catch (err) {
       res = { ok: false, data: { error: err?.message || "Failed to send room message" } };
     } finally {
-      state.inflightRoomSends.delete(rid);
-      if (roomSendInflightSeq === myRoomSeq || state.activeRoomId === rid) {
+      state.inflightRoomSends.deleteForDevice(sendDeviceId, rid);
+      if (activeUiDeviceId() === sendDeviceId && (roomSendInflightSeq === myRoomSeq || state.activeRoomId === rid)) {
         state.roomSending = state.inflightRoomSends.has(state.activeRoomId);
         state.roomSendingId = state.roomSending ? state.activeRoomId : "";
       }
     }
+    if (activeUiDeviceId() !== sendDeviceId) return;
     const isRoomMsgConfirmed = () => {
       if (!state.pendingRoomClientMsgById.has(rid)) return true;
       const msgs = Array.isArray(state.activeRoomDetail?.messages) ? state.activeRoomDetail.messages : [];
@@ -32587,6 +32702,7 @@ document.addEventListener("submit", async (e) => {
         try {
           await loadRoomDetailById(rid, { silent: true });
         } catch {}
+        if (activeUiDeviceId() !== sendDeviceId) return;
         roomDelivered = isRoomMsgConfirmed();
       }
     }

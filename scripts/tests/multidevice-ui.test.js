@@ -659,6 +659,7 @@ test("Web /remote/chat Device Selector progressive disclosure, remote device swi
 
   const hostSessId = "11111111-1111-4111-8111-aaaaaaaaaaaa";
   const macSessId = "22222222-2222-4222-8222-bbbbbbbbbbbb";
+  const alternateSessId = "33333333-3333-4333-8333-cccccccccccc";
   mkdirSync(path.join(hostHome, ".gemini", "antigravity", "brain", hostSessId, ".system_generated", "logs"), { recursive: true });
   writeFileSync(
     path.join(hostHome, ".gemini", "antigravity", "brain", hostSessId, ".system_generated", "logs", "transcript.jsonl"),
@@ -666,6 +667,19 @@ test("Web /remote/chat Device Selector progressive disclosure, remote device swi
       JSON.stringify({ type: "USER_INPUT", source: "USER", status: "DONE", content: "Host Windows session prompt" }),
       JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", content: "Host Windows session reply" }),
     ].join("\n") + "\n",
+    "utf8"
+  );
+  mkdirSync(path.join(hostHome, ".gemini", "antigravity", "brain", alternateSessId, ".system_generated", "logs"), { recursive: true });
+  writeFileSync(
+    path.join(hostHome, ".gemini", "antigravity", "brain", alternateSessId, ".system_generated", "logs", "transcript.jsonl"),
+    JSON.stringify({ type: "USER_INPUT", source: "USER", status: "DONE", content: "Alternate host session" }) + "\n",
+    "utf8"
+  );
+  // Same session identifier on remote Mac must not inherit Host draft/attachments/prefetch.
+  mkdirSync(path.join(macHome, ".gemini", "antigravity", "brain", hostSessId, ".system_generated", "logs"), { recursive: true });
+  writeFileSync(
+    path.join(macHome, ".gemini", "antigravity", "brain", hostSessId, ".system_generated", "logs", "transcript.jsonl"),
+    JSON.stringify({ type: "USER_INPUT", source: "USER", status: "DONE", content: "Mac same-id session" }) + "\n",
     "utf8"
   );
   mkdirSync(path.join(macHome, ".gemini", "antigravity", "brain", macSessId, ".system_generated", "logs"), { recursive: true });
@@ -712,7 +726,8 @@ test("Web /remote/chat Device Selector progressive disclosure, remote device swi
   const macNode = createNodeRouter("Studio-Mac", "mac_peer_2", macHome, macRepo);
 
   let modeMulti = false;
-  let webCalls = { lease: 0, stop: 0, macUiHits: [] };
+  let webCalls = { lease: 0, stop: 0, macUiHits: [], chunkStarts: 0, delayedPrefetches: 0 };
+  let delayHostPrefetch = false;
   const selfInfo = {
     deviceId: "win_host_1",
     alias: "Office-Win",
@@ -764,9 +779,38 @@ test("Web /remote/chat Device Selector progressive disclosure, remote device swi
       res.end(JSON.stringify({ ok: true, modeMulti }));
       return;
     }
+    if (u.pathname === "/__test/prefetch-delay") {
+      delayHostPrefetch = u.searchParams.get("enabled") === "1";
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ok: true }));
+      return;
+    }
+    if (
+      delayHostPrefetch &&
+      u.pathname === "/api/ui/sessions" &&
+      u.searchParams.get("prefetch") === "1" &&
+      u.searchParams.get("detail") === `antigravity:${hostSessId}`
+    ) {
+      webCalls.delayedPrefetches += 1;
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+      if (res.destroyed) return;
+    }
     if (u.pathname === "/__test/calls") {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify(webCalls));
+      return;
+    }
+    if (u.pathname === "/api/ui/attachments/upload/init") {
+      req.resume();
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, uploadId: "switch-test", chunkSize: 1024 * 1024, totalChunks: 5 }));
+      return;
+    }
+    if (u.pathname === "/api/ui/attachments/upload/chunk") {
+      webCalls.chunkStarts += 1;
+      req.resume();
+      setTimeout(() => {
+        if (!res.destroyed) res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ok: true }));
+      }, 3000);
       return;
     }
     if (u.pathname === "/api/ui/peers") {
@@ -989,6 +1033,29 @@ with sync_playwright() as p:
             check_page_gate(page, f"{lang_code}-{label}")
 
             if lang_code == "zh" and label in ("desktop", "phone"):
+                if label == "desktop":
+                    page.wait_for_selector('.session-item[data-id="antigravity:11111111-1111-4111-8111-aaaaaaaaaaaa"]', timeout=10000)
+                    page.locator('.session-item[data-id="antigravity:11111111-1111-4111-8111-aaaaaaaaaaaa"]').first.click()
+                    page.wait_for_selector('#composer-input', timeout=10000)
+                    page.locator('#composer-input').fill('host-only-draft-identity-test')
+                    uploads = []
+                    page.on('request', lambda req: uploads.append(req.url) if '/attachments/upload' in req.url else None)
+                    page.evaluate("""() => {
+                        const decode = window.createImageBitmap;
+                        window.createImageBitmap = async (...args) => {
+                            window.__uploadDecodeStarted = true;
+                            await new Promise(resolve => { window.__releaseUploadDecode = resolve; });
+                            return decode(...args);
+                        };
+                    }""")
+                    page.locator('#composer-file-input').set_input_files({
+                        'name': 'slow-image.png', 'mimeType': 'image/png', 'buffer': bytes(300 * 1024)
+                    })
+                    page.wait_for_function('() => window.__uploadDecodeStarted === true', timeout=10000)
+                    page.locator('#composer-file-input').set_input_files({
+                        'name': 'chunked.bin', 'mimeType': 'application/octet-stream', 'buffer': bytes(5 * 1024 * 1024)
+                    })
+                    page.wait_for_function("async () => (await (await fetch('/__test/calls')).json()).chunkStarts >= 1", timeout=10000)
                 # Open switcher dropdown -> verify online/waiting + direct/relay badges
                 page.click("#device-switcher-trigger", timeout=5000)
                 page.wait_for_selector("#device-switcher-popover", timeout=5000)
@@ -1003,6 +1070,16 @@ with sync_playwright() as p:
                 assert "/bootstrap" in get_calls()["macUiHits"]
 
                 if label == "desktop":
+                    page.wait_for_selector('.session-item[data-id="antigravity:11111111-1111-4111-8111-aaaaaaaaaaaa"]', timeout=10000)
+                    page.locator('.session-item[data-id="antigravity:11111111-1111-4111-8111-aaaaaaaaaaaa"]').first.click()
+                    page.wait_for_function("() => document.querySelector('#timeline-region')?.textContent.includes('Mac same-id session')", timeout=10000)
+                    assert 'Host Windows session prompt' not in page.locator('#timeline-region').inner_text(), "Another device's conversation text leaked"
+                    assert 'host-only-draft-identity-test' not in page.locator('#composer-input').input_value(), "Host draft leaked to a session with the same id on another device"
+                    chunks_at_switch = get_calls()['chunkStarts']
+                    page.evaluate('() => window.__releaseUploadDecode()')
+                    page.wait_for_timeout(3500)
+                    assert get_calls()['chunkStarts'] == chunks_at_switch, "Chunk upload continued after switching device"
+                    assert not any('/api/peers/mac_peer_2/ui/attachments/upload' in url for url in uploads), f"Host attachment uploaded to Mac: {uploads}"
                     # Open right panel -> default blank launcher -> click Files -> loads Mac repo file + HTML preview URL prefixed with /api/peers/mac_peer_2/ui/
                     if page.locator(".right-pane .right-tabs").count() == 0:
                         page.click('[data-action="toggle-right-panel"]', timeout=5000)
@@ -1038,6 +1115,37 @@ with sync_playwright() as p:
             assert errs == [], f"{lang_code}-{label} page errors: {errs}"
             ctx.close()
 
+    # Hold a real host prefetch open while switching to the same session id on Mac.
+    race_ctx = browser.new_context(viewport={'width': 1440, 'height': 900})
+    race_ctx.add_cookies([{'name': ck_name, 'value': ck_val, 'url': origin + '/'}])
+    race_ctx.add_init_script("try { Object.defineProperty(navigator.connection, 'saveData', {value:true, configurable:true}); } catch {}")
+    race_page = race_ctx.new_page()
+    race_page.goto(f'{origin}/remote/chat', wait_until='domcontentloaded')
+    race_page.wait_for_selector('#device-switcher-trigger', timeout=10000)
+    assert race_page.evaluate('() => navigator.connection?.saveData === true'), 'Test must disable automatic prefetch'
+    race_page.click('#device-switcher-trigger')
+    race_page.click('#device-switcher-popover .device-switcher-option[data-device-id="mac_peer_2"]')
+    race_page.wait_for_function("() => window.location.pathname.includes('/remote/chat/mac_peer_2')", timeout=10000)
+    race_page.click('#device-switcher-trigger')
+    race_page.click('#device-switcher-popover .device-switcher-option[data-device-id="win_host_1"]')
+    race_page.wait_for_selector('.session-item[data-id="antigravity:33333333-3333-4333-8333-cccccccccccc"]', timeout=10000)
+    race_page.locator('.session-item[data-id="antigravity:33333333-3333-4333-8333-cccccccccccc"]').first.click()
+    race_page.wait_for_function("() => document.body.innerText.includes('Alternate host session')", timeout=10000)
+    race_page.evaluate("() => fetch('/__test/prefetch-delay?enabled=1')")
+    target = race_page.locator('.session-item[data-id="antigravity:11111111-1111-4111-8111-aaaaaaaaaaaa"]').first
+    target.hover()
+    race_page.mouse.down()
+    race_page.wait_for_function("async () => (await (await fetch('/__test/calls')).json()).delayedPrefetches >= 1", timeout=10000)
+    race_page.mouse.move(1, 1)
+    race_page.mouse.up()
+    race_page.click('#device-switcher-trigger')
+    race_page.click('#device-switcher-popover .device-switcher-option[data-device-id="mac_peer_2"]')
+    race_page.wait_for_selector('.session-item[data-id="antigravity:11111111-1111-4111-8111-aaaaaaaaaaaa"]', timeout=10000)
+    race_page.locator('.session-item[data-id="antigravity:11111111-1111-4111-8111-aaaaaaaaaaaa"]').first.click()
+    race_page.wait_for_function("() => document.querySelector('#timeline-region')?.textContent.includes('Mac same-id session')", timeout=10000)
+    race_page.wait_for_timeout(3500)
+    assert 'Host Windows session prompt' not in race_page.locator('#timeline-region').inner_text(), 'Delayed host prefetch leaked into Mac session'
+    race_ctx.close()
     browser.close()
 print("WEB_OK")
 `;
@@ -1045,7 +1153,7 @@ print("WEB_OK")
   const pyFile = path.join(os.tmpdir(), `lmcp-p5-web-${Date.now()}.py`);
   writeFileSync(pyFile, pyScript, "utf8");
   t.after(() => rmSync(pyFile, { force: true }));
-  const res = await runPythonAsync(pyBin, [pyFile, origin, cookiePair], 45000);
+  const res = await runPythonAsync(pyBin, [pyFile, origin, cookiePair], 60000);
   assert.equal(res.status, 0, `Web Playwright failed: ${res.stderr}\n${res.stdout}`);
   if (String(res.stdout).includes("NO_BROWSER")) {
     skipOrFailPlaywright(t, "No Chromium/Edge/Chrome browser available for Playwright");
