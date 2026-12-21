@@ -196,7 +196,14 @@ export function createBotConnectorStore({ dataDir, now = () => Date.now() }) {
     const item = loadRaw(botId).find((c) => c.kind === kind);
     if (!item || !item.enabled) return false;
     if (!item.secretHash) return true;
-    if (!secretPlain || hashSecret(secretPlain) !== item.secretHash) return false;
+    if (!secretPlain) return false;
+    try {
+      const a = Buffer.from(hashSecret(secretPlain), "hex");
+      const b = Buffer.from(String(item.secretHash), "hex");
+      if (a.length !== b.length || a.length === 0 || !timingSafeEqual(a, b)) return false;
+    } catch {
+      return false;
+    }
     return headerValue ? verifyWebhookSignature({ rawBody, secret: secretPlain, headerValue }) : true;
   }
 

@@ -155,6 +155,7 @@ test("Batch 4: Worktree worker isolation + PR return, 9 unified connectors, webh
     });
     assert.equal(prUpdated.prNumber, 42);
     assert.equal(prUpdated.status, "pr-open");
+    assert.throws(() => store.workers.create({ botId: bot.botId, repoPath: repo, slug: "bad-ref", baseRef: "--orphan" }), /Invalid git base ref/);
     store.workers.remove(bot.botId, worker.id, { deleteWorktree: true });
 
     // Connectors include all 9 kinds (preserving builtin email and agent_enroll)
@@ -191,7 +192,7 @@ test("Batch 4: Worktree worker isolation + PR return, 9 unified connectors, webh
     assert.deepEqual(matchEventAutomations(autos, ghEvt).map((a) => a.id), ["a3"]);
   } finally {
     store.close();
-    rmSync(tmp, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
@@ -248,6 +249,6 @@ test("Batch 5: Cross-app importer discovers apps, strips secrets, builds plan, a
     assert.ok(store.readDocument(applied.bot.botId, "SOUL.md").includes("User custom edit"));
   } finally {
     store.close();
-    rmSync(tmp, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });

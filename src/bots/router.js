@@ -188,10 +188,27 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
         sendJson(res, 200, { ok: true, sources, exportPrompt: BOT_IMPORT_EXPORT_PROMPT });
         return true;
       }
+      const resolveImportFolder = async (rawPath) => {
+        const clean = String(rawPath || "").trim();
+        if (!clean) throw new Error("Import folder path is required.");
+        const discovered = findBotImportSources({ existingBots: store.list() });
+        const resolvedClean = path.resolve(clean);
+        const matchKey = process.platform === "win32" ? resolvedClean.toLowerCase() : resolvedClean;
+        for (const src of discovered) {
+          for (const b of src.bots || []) {
+            const candidate = path.resolve(String(b.folderPath || ""));
+            const candKey = process.platform === "win32" ? candidate.toLowerCase() : candidate;
+            if (candKey && candKey === matchKey) return candidate;
+          }
+        }
+        if (typeof resolveAllowedPath === "function") {
+          return await resolveAllowedPath(clean, { mustExist: true });
+        }
+        return resolvedClean;
+      };
       if (pathname === "/api/ui/bots/import/plan" && req.method === "POST") {
         const body = await readJsonBody(req, 64 * 1024);
-        const folderPath = String(body?.folderPath || "").trim();
-        if (!folderPath) throw new Error("Import folder path is required.");
+        const folderPath = await resolveImportFolder(body?.folderPath);
         const existingBot = body?.targetBotId ? store.get(String(body.targetBotId)) : null;
         const plan = buildImportPlan({ app: body?.app || "export", folderPath, botName: body?.botName || "", existingBot });
         const { _scanned, ...publicPlan } = plan;
@@ -201,8 +218,7 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
       if (pathname === "/api/ui/bots/import/apply" && req.method === "POST") {
         const body = await readJsonBody(req, 64 * 1024);
         if (body?.confirmed !== true) throw new Error("Import requires explicit confirmation.");
-        const folderPath = String(body?.folderPath || "").trim();
-        if (!folderPath) throw new Error("Import folder path is required.");
+        const folderPath = await resolveImportFolder(body?.folderPath);
         const ownerId = String(getOwnerId?.() || "owner").trim();
         const defaultCwd = body?.defaultCwd ? await normalizeBotCwd(body.defaultCwd) : "";
         const applied = applyImportPlan({

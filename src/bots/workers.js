@@ -93,6 +93,10 @@ export function createBotWorkerRegistry({ db, dataDir, now = () => Date.now(), r
   function create({ botId, repoPath, slug, taskPrompt = "", baseRef = "HEAD", sessionKey = "" }) {
     const cleanRepo = String(repoPath || "").trim();
     if (!cleanRepo || !existsSync(cleanRepo)) throw new Error("Repository path does not exist");
+    const cleanBaseRef = String(baseRef || "HEAD").trim();
+    if (!cleanBaseRef || cleanBaseRef.startsWith("-") || !/^[A-Za-z0-9._/~^@-]{1,128}$/.test(cleanBaseRef)) {
+      throw new Error("Invalid git base ref");
+    }
     const cleanSlug = normalizeWorkerSlug(slug);
     const id = `wrk_${randomUUID().slice(0, 12)}`;
     const branch = `bot/${botId.slice(0, 16)}/${cleanSlug}-${id.slice(-4)}`;
@@ -101,7 +105,7 @@ export function createBotWorkerRegistry({ db, dataDir, now = () => Date.now(), r
     const worktreePath = path.join(wtRoot, `${cleanSlug}-${id.slice(-4)}`);
     // Verify repoPath is a git repository first
     execGit(["rev-parse", "--is-inside-work-tree"], cleanRepo);
-    execGit(["worktree", "add", "-b", branch, worktreePath, String(baseRef || "HEAD")], cleanRepo);
+    execGit(["worktree", "add", "-b", branch, "--", worktreePath, cleanBaseRef], cleanRepo);
     const ts = now();
     db.prepare(
       `INSERT INTO bot_workers (id, bot_id, slug, branch, repo_path, worktree_path, session_key, task_prompt, status, created_at, updated_at)
@@ -132,7 +136,7 @@ export function createBotWorkerRegistry({ db, dataDir, now = () => Date.now(), r
     if (!cur) return false;
     if (deleteWorktree && existsSync(cur.worktreePath) && existsSync(cur.repoPath)) {
       try {
-        execGit(["worktree", "remove", cur.worktreePath], cur.repoPath);
+        execGit(["worktree", "remove", "--", cur.worktreePath], cur.repoPath);
       } catch {
         // Keep DB state clean if user already modified/removed directory
       }

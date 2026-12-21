@@ -342,6 +342,9 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
     if (width === 375) {
       await botForm.locator("#bot-name").fill("Test Bot");
+      if (!(await botForm.locator("#bot-engine").isVisible())) {
+        await botForm.locator('[data-action="bot-toggle-run-picker"]').click();
+      }
       await botForm.locator("#bot-advanced > summary").click();
       permissionFail = true;
       const failedPermission = page.waitForResponse((response) => response.url().includes("/permission-options?engine=claude") && response.status() === 503);
