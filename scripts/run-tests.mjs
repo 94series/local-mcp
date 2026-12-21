@@ -138,7 +138,25 @@ function buildCleanTestEnv(baseEnv = process.env) {
   return clean;
 }
 
+function killTestProcessTree(child) {
+  const pid = child?.pid;
+  if (!pid) return;
+  if (process.platform === "win32") {
+    try {
+      const killer = spawn("taskkill", ["/PID", String(pid), "/T", "/F"], {
+        stdio: "ignore",
+        windowsHide: true,
+      });
+      killer.unref?.();
+    } catch {}
+  }
+  try {
+    child.kill("SIGKILL");
+  } catch {}
+}
+
 function runSingleTestFile(file, poolLabel) {
+  const fileTimeoutMs = resolvePositiveInt(process.env.LOCALMCP_TEST_FILE_TIMEOUT_MS, 300_000);
   return new Promise((resolve) => {
     const startedAt = Date.now();
     const child = spawn(process.execPath, ["--test", file], {
@@ -149,27 +167,44 @@ function runSingleTestFile(file, poolLabel) {
     });
     const outChunks = [];
     const errChunks = [];
+    let settled = false;
+    let timedOut = false;
+    const finish = (code, extraErr = "") => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      const stderrBase = Buffer.concat(errChunks).toString("utf8");
+      resolve({
+        file,
+        pool: poolLabel,
+        code,
+        timedOut,
+        durationMs: Date.now() - startedAt,
+        stdout: Buffer.concat(outChunks).toString("utf8"),
+        stderr: extraErr ? `${stderrBase}${stderrBase && !stderrBase.endsWith("\n") ? "\n" : ""}${extraErr}` : stderrBase,
+      });
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      timedOut = true;
+      killTestProcessTree(child);
+      const timeoutSec = Math.round(fileTimeoutMs / 1000);
+      const grace = setTimeout(() => {
+        finish(124, `[test-runner] TIMEOUT: ${file} exceeded ${timeoutSec}s and was terminated.`);
+      }, 3000);
+      grace.unref?.();
+    }, fileTimeoutMs);
+    timer.unref?.();
     child.stdout.on("data", (d) => outChunks.push(d));
     child.stderr.on("data", (d) => errChunks.push(d));
     child.on("error", (err) => {
-      resolve({
-        file,
-        pool: poolLabel,
-        code: 1,
-        durationMs: Date.now() - startedAt,
-        stdout: Buffer.concat(outChunks).toString("utf8"),
-        stderr: `${Buffer.concat(errChunks).toString("utf8")}\n${err.message}`,
-      });
+      finish(1, err.message);
     });
     child.on("close", (code) => {
-      resolve({
-        file,
-        pool: poolLabel,
-        code: code ?? 1,
-        durationMs: Date.now() - startedAt,
-        stdout: Buffer.concat(outChunks).toString("utf8"),
-        stderr: Buffer.concat(errChunks).toString("utf8"),
-      });
+      const timeoutNote = timedOut
+        ? `[test-runner] TIMEOUT: ${file} exceeded ${Math.round(fileTimeoutMs / 1000)}s and was terminated.`
+        : "";
+      finish(timedOut ? 124 : (code ?? 1), timeoutNote);
     });
   });
 }

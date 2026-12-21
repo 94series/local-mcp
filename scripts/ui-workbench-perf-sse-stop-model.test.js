@@ -300,7 +300,9 @@ async function startFixtureServer(t, { providers, homeSetup } = {}) {
     await hub.close();
     server.closeAllConnections?.();
     await new Promise((resolve) => server.close(resolve));
-    rmSync(tmpRoot, { recursive: true, force: true });
+    try {
+      rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 120 });
+    } catch {}
   });
 
   return { baseUrl, cookie, secret, home, repo, hub, router, agSid, agTranscript };
@@ -502,7 +504,9 @@ test("SQLite WAL mutations invalidate fingerprint and trigger live session_delta
     ctl.close();
     await hub.close();
     try { db.close(); } catch {}
-    rmSync(tmpRoot, { recursive: true, force: true });
+    try {
+      rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 120 });
+    } catch {}
   });
 
   const fullId = `zcode:${sid}`;
@@ -760,69 +764,84 @@ test("Playwright: quota usage event refreshes after an in-flight quota request",
   const browser = await launchRequiredChromium(t, pw);
   if (!browser) return;
   let releaseRequest;
-  t.after(async () => { releaseRequest?.(); await browser.close().catch(() => {}); });
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-  const pageErrors = [];
-  page.on("pageerror", (error) => pageErrors.push(error.message));
-  page.on("console", (message) => { if (message.type() === "error") pageErrors.push(message.text()); });
-  let total = 1000;
-  let blockNext = false;
-  let signalStarted;
-  const started = new Promise((resolve) => { signalStarted = resolve; });
-  await page.route("**/api/ui/quota*", async (route) => {
-    const captured = total;
-    if (blockNext) {
-      blockNext = false;
-      signalStarted();
-      await new Promise((resolve) => { releaseRequest = resolve; });
-    }
-    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, engines: [{ engine: "antigravity", quotaSupported: false, quotaStatus: "unavailable", usageSummary: { sessionCount: 1, totalTokensObserved: captured, usageCoverage: "retained_local_logs" } }] }) });
-  });
-  await page.goto(`${baseUrl}/remote/chat#k=${encodeURIComponent(secret)}`, { waitUntil: "domcontentloaded" });
-  await page.locator(`.session-item[data-id="antigravity:${agSid}"]`).click({ timeout: 15000 });
-  await page.locator('[data-action="toggle-ring-popover"]').click();
-  await page.waitForSelector('[data-action="open-quota"]', { timeout: 5000 });
-  await page.locator('[data-action="open-quota"]').first().click();
-  const card = page.locator(".quota-engine-card").filter({ hasText: "Antigravity" });
-  await card.getByText("1.0k", { exact: true }).waitFor({ timeout: 10000 });
-  await card.getByText("仅统计当前保留的本地日志, 历史可能不完整", { exact: true }).waitFor({ timeout: 5000 });
-  await page.waitForFunction(() => Boolean(document.querySelector(".quota-refresh-btn:not([disabled])")));
-  await new Promise((resolve, reject) => {
-    const limit = Date.now() + 5000;
-    const check = () => {
-      const counts = router.getLiveClientCounts();
-      if (counts.ws + counts.sse > 0) resolve();
-      else if (Date.now() >= limit) reject(new Error("live client did not connect"));
-      else setTimeout(check, 25);
-    };
-    check();
-  });
-  blockNext = true;
-  await page.locator('[data-action="refresh-quota"]').click();
-  await started;
-  total = 2000;
-  router.broadcastEvent({ type: "quota_usage_updated", engine: "antigravity" });
-  await page.waitForTimeout(300);
-  releaseRequest();
-  await card.getByText("2.0k", { exact: true }).waitFor({ timeout: 10000 });
-  for (const [width, height] of [[375, 812], [768, 1024], [1024, 768], [1180, 820], [1440, 900], [2560, 1080], [812, 375]]) {
-    await page.setViewportSize({ width, height });
-    const layout = await page.evaluate(() => {
-      const modal = document.querySelector(".quota-modal-card")?.getBoundingClientRect();
-      const hint = document.querySelector(".quota-engine-card .field-hint");
-      return {
-        viewportWidth: innerWidth,
-        viewportHeight: innerHeight,
-        documentWidth: document.documentElement.scrollWidth,
-        modal: modal && { left: modal.left, right: modal.right, top: modal.top, bottom: modal.bottom },
-        hintFits: Boolean(hint && hint.scrollWidth <= hint.clientWidth + 1),
-      };
+  try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    const pageErrors = [];
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+    page.on("console", (message) => { if (message.type() === "error") pageErrors.push(message.text()); });
+    let total = 1000;
+    let blockNext = false;
+    let signalStarted;
+    const started = new Promise((resolve) => { signalStarted = resolve; });
+    await page.route("**/api/ui/quota*", async (route) => {
+      const captured = total;
+      if (blockNext) {
+        blockNext = false;
+        signalStarted();
+        await new Promise((resolve) => { releaseRequest = resolve; });
+      }
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, engines: [{ engine: "antigravity", quotaSupported: false, quotaStatus: "unavailable", usageSummary: { sessionCount: 1, totalTokensObserved: captured, usageCoverage: "retained_local_logs" } }] }) });
     });
-    assert.ok(layout.documentWidth <= layout.viewportWidth + 1, `${width}x${height} horizontal overflow`);
-    assert.ok(layout.modal && layout.modal.left >= -1 && layout.modal.top >= -1 && layout.modal.right <= layout.viewportWidth + 1 && layout.modal.bottom <= layout.viewportHeight + 1, `${width}x${height} quota modal outside viewport`);
-    assert.ok(layout.hintFits, `${width}x${height} coverage note overflows`);
+    await page.goto(`${baseUrl}/remote/chat#k=${encodeURIComponent(secret)}`, { waitUntil: "domcontentloaded" });
+    await page.locator(`.session-item[data-id="antigravity:${agSid}"]`).click({ timeout: 15000 });
+    await page.locator('[data-action="toggle-ring-popover"]').click();
+    await page.waitForSelector('[data-action="open-quota"]', { timeout: 5000 });
+    await page.locator('[data-action="open-quota"]').first().click();
+    const card = page.locator(".quota-engine-card").filter({ hasText: "Antigravity" });
+    await card.getByText("1.0k", { exact: true }).waitFor({ timeout: 10000 });
+    await card.getByText("仅统计当前保留的本地日志, 历史可能不完整", { exact: true }).waitFor({ timeout: 5000 });
+    await page.waitForFunction(() => Boolean(document.querySelector(".quota-refresh-btn:not([disabled])")));
+    await new Promise((resolve, reject) => {
+      const limit = Date.now() + 5000;
+      const check = () => {
+        const counts = router.getLiveClientCounts();
+        if (counts.ws + counts.sse > 0) resolve();
+        else if (Date.now() >= limit) reject(new Error("live client did not connect"));
+        else setTimeout(check, 25);
+      };
+      check();
+    });
+    blockNext = true;
+    await page.locator('[data-action="refresh-quota"]').click();
+    let startedTimer = null;
+    try {
+      await Promise.race([
+        started,
+        new Promise((_, reject) => {
+          startedTimer = setTimeout(() => reject(new Error("in-flight quota refresh did not start within 15s")), 15000);
+          startedTimer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (startedTimer) clearTimeout(startedTimer);
+    }
+    total = 2000;
+    router.broadcastEvent({ type: "quota_usage_updated", engine: "antigravity" });
+    await page.waitForTimeout(300);
+    releaseRequest();
+    await card.getByText("2.0k", { exact: true }).waitFor({ timeout: 10000 });
+    for (const [width, height] of [[375, 812], [768, 1024], [1024, 768], [1180, 820], [1440, 900], [2560, 1080], [812, 375]]) {
+      await page.setViewportSize({ width, height });
+      const layout = await page.evaluate(() => {
+        const modal = document.querySelector(".quota-modal-card")?.getBoundingClientRect();
+        const hint = document.querySelector(".quota-engine-card .field-hint");
+        return {
+          viewportWidth: innerWidth,
+          viewportHeight: innerHeight,
+          documentWidth: document.documentElement.scrollWidth,
+          modal: modal && { left: modal.left, right: modal.right, top: modal.top, bottom: modal.bottom },
+          hintFits: Boolean(hint && hint.scrollWidth <= hint.clientWidth + 1),
+        };
+      });
+      assert.ok(layout.documentWidth <= layout.viewportWidth + 1, `${width}x${height} horizontal overflow`);
+      assert.ok(layout.modal && layout.modal.left >= -1 && layout.modal.top >= -1 && layout.modal.right <= layout.viewportWidth + 1 && layout.modal.bottom <= layout.viewportHeight + 1, `${width}x${height} quota modal outside viewport`);
+      assert.ok(layout.hintFits, `${width}x${height} coverage note overflows`);
+    }
+    assert.deepEqual(pageErrors, []);
+  } finally {
+    releaseRequest?.();
+    await browser.close().catch(() => {});
   }
-  assert.deepEqual(pageErrors, []);
 });
 
 test("Playwright E2E: single-RTT boot, live zero-F5 SSE update, 0ms optimistic send + rollback, stop capability UI, and New Session model picker", async (t) => {
@@ -884,10 +903,7 @@ test("Playwright E2E: single-RTT boot, live zero-F5 SSE update, 0ms optimistic s
 
   const browser = await launchRequiredChromium(t, pw);
   if (!browser) return;
-  t.after(async () => {
-    await browser.close().catch(() => {});
-  });
-
+  try {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await context.newPage();
   const consoleErrors = [];
@@ -1058,11 +1074,18 @@ test("Playwright E2E: single-RTT boot, live zero-F5 SSE update, 0ms optimistic s
     [],
     `Unexpected console errors: ${consoleErrors.join("; ")}`
   );
+  } finally {
+    await browser.close().catch(() => {});
+  }
 });
 
 test("Multi-version tool_use/function_calling schemas fold into compact tool bars and delta signatures never falsely deduplicate", async (t) => {
   const tmpRoot = mkdtempSync(path.join(os.tmpdir(), "lmcp-tool-compat-"));
-  t.after(() => rmSync(tmpRoot, { recursive: true, force: true }));
+  t.after(() => {
+    try {
+      rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 120 });
+    } catch {}
+  });
 
   // 1. Unadapted future function_calling payload with arbitrary fields gracefully normalizes
   const mystery = normalizeToolStep({
