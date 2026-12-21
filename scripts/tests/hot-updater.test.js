@@ -748,6 +748,7 @@ test("injectWixUninstallCleanup injects non-upgrade WiX CustomAction and win-uni
   assert.ok(patched.includes('Event="DoAction" Value="FindRelatedProducts"'));
   assert.ok(patched.includes('Id="cleanupOnUninstall"'));
   assert.ok(patched.includes("win-uninstall-cleanup.ps1"));
+  assert.ok(patched.includes("ie4uinit.exe"));
   assert.ok(patched.includes('<Custom Action="cleanupOnUninstall" After="InstallInitialize"><![CDATA[REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE]]></Custom>'));
   assert.equal(injectWixUninstallCleanup(patched, { streamlineWizard: true }), patched, "injection must be idempotent");
 
