@@ -238,13 +238,12 @@ function createWindowsBridge() {
   worker.on("exit", wakeFailed);
   let warmed = false;
   return {
-    call(input) {
+    call(input, waitMs = 15000) {
       if (closed) throw unavailable();
       const line = JSON.stringify(input);
       Atomics.store(ctrl, 1, 0);
       Atomics.store(ctrl, 0, 0);
       worker.postMessage(line);
-      const waitMs = 15000;
       const waitResult = Atomics.wait(ctrl, 0, 0, waitMs);
       const statusVal = Atomics.load(ctrl, 0);
       if (waitResult === "timed-out" || statusVal !== 2) {
@@ -392,7 +391,7 @@ function openAuthority({ homeDir = os.userInfo().homedir, testNamespace = "", te
     for (let attempt = 0; attempt < 2; attempt += 1) {
       if (!winBridge) winBridge = createWindowsBridge();
       try {
-        return winBridge.call(input);
+        return winBridge.call(input, attempt === 0 ? 15000 : 25000);
       } catch (err) {
         // Security rejections (ERR) fail closed immediately; retry once only if PowerShell stalled.
         if (!err?.bridgeTimedOut || attempt === 1) throw err;

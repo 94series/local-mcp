@@ -44,7 +44,6 @@ const LPT_WEIGHT_SEC = new Map([
   ["scripts/tests/boot-recovery-guard.test.js", 8],
   // Fast Node pool
   ["scripts/tests/hermes-session-filter.test.js", 55],
-  ["scripts/tests/external-bot-server.test.js", 50],
   ["scripts/tests/ui-desktop-governance.test.js", 45],
   ["scripts/tests/external-bot-cross-db-race.test.js", 25],
   ["scripts/tests/tunnel-lease.test.js", 30],
@@ -78,6 +77,12 @@ const LPT_WEIGHT_SEC = new Map([
   ["scripts/tests/update-download-accel.test.js", 12],
   // CPU-sensitive micro-benchmark runs when pool load winds down
   ["scripts/sessions-perf.test.js", 0],
+]);
+
+// Isolated full-server tests that spawn nested PowerShell/CLR bridges run cleanly
+// at concurrency=1 right after parallel fast workers wind down to avoid t=0 CPU starvation on 4-vCPU CI runners.
+const SERIAL_TAIL_FAST_TESTS = new Set([
+  "scripts/tests/external-bot-server.test.js",
 ]);
 
 function normalizeRelTestPath(filePath) {
@@ -259,8 +264,20 @@ async function main() {
   const browserFiles = sortFilesByLpt(rawBrowserFiles);
   const overallStart = Date.now();
 
+  const runFastStage = async () => {
+    const parallelFast = fastFiles.filter((f) => !SERIAL_TAIL_FAST_TESTS.has(normalizeRelTestPath(f)));
+    const serialTailFast = fastFiles.filter((f) => SERIAL_TAIL_FAST_TESTS.has(normalizeRelTestPath(f)));
+    const parRes = await runLptPool("fast-node-pool", parallelFast, fastConcurrency);
+    if (parRes.code !== 0 || serialTailFast.length === 0) return parRes;
+    const tailRes = await runLptPool("fast-serial-tail", serialTailFast, 1);
+    return {
+      code: tailRes.code,
+      results: [...parRes.results, ...tailRes.results],
+    };
+  };
+
   if (pool === "fast") {
-    const res = await runLptPool("fast-node-pool", fastFiles, fastConcurrency);
+    const res = await runFastStage();
     printSlowestSummary(res.results);
     const totalSec = ((Date.now() - overallStart) / 1000).toFixed(1);
     console.log(`[test-runner] fast pool finished in ${totalSec}s (skipped ${browserFiles.length} browser/Electron E2E files)`);
@@ -273,7 +290,7 @@ async function main() {
     process.exit(res.code);
   }
 
-  const fastRes = await runLptPool("fast-node-pool", fastFiles, fastConcurrency);
+  const fastRes = await runFastStage();
   if (fastRes.code !== 0) {
     printSlowestSummary(fastRes.results);
     process.exit(fastRes.code);
