@@ -194,16 +194,24 @@ export function createToolRegistry({
 
   let instructionsCache = { key: "", at: 0, text: "" };
 
+  function invalidateRegistryCaches() {
+    descriptorCache.clear();
+    instructionsCache = { key: "", at: 0, text: "" };
+  }
+
   function getInstructions() {
     const now = Date.now();
-    let guideMtime = 0;
+    let guideStamp = "0:0";
     try {
-      if (config.state.guideFilePath) guideMtime = statSync(config.state.guideFilePath).mtimeMs || 0;
+      if (config.state.guideFilePath) {
+        const st = statSync(config.state.guideFilePath);
+        guideStamp = `${st.mtimeMs || 0}:${st.size || 0}`;
+      }
     } catch {}
     const peerVersion = peerGateway ? peerGateway.getSchemaVersion() : "0";
     const loadedHub = resolveLoadedHub();
     const roomCount = loadedHub?.roomService?.listRooms?.().length || 0;
-    const key = `${config.state.configGeneration || 0}|${guideMtime}|${config.state.platform}|${config.state.defaultShell || "auto"}|${config.state.serverName}|${config.state.uiLanguage}|${config.state.primarySkillDir}|${(config.state.disabledSkills || []).join(",")}|${(config.state.pinnedSkills || []).join(",")}|${config.state.allowedRoots.join(";")}|${peerVersion}|r${roomCount}`;
+    const key = `${config.state.configGeneration || 0}|${guideStamp}|${config.state.platform}|${config.state.defaultShell || "auto"}|${config.state.serverName}|${config.state.uiLanguage}|${config.state.primarySkillDir}|${(config.state.disabledSkills || []).join(",")}|${(config.state.pinnedSkills || []).join(",")}|${config.state.allowedRoots.join(";")}|${peerVersion}|r${roomCount}`;
     if (instructionsCache.key === key && now - instructionsCache.at < 5000) {
       return instructionsCache.text;
     }
@@ -443,6 +451,7 @@ export function createToolRegistry({
     descriptorsFor,
     computeToolsHash,
     getInstructions,
+    invalidateRegistryCaches,
     createStatelessMcpServer,
   };
 }

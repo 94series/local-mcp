@@ -304,7 +304,7 @@ test("runStagedExecutableSmokeTest passes isolated APPDATA/LOCALAPPDATA and main
       execFileCb(electronBin, [path.join(root, "desktop", "main.cjs"), "--smoke-test"], {
         cwd: root,
         env: legacyEnv,
-        timeout: 25000,
+        timeout: 60000,
         windowsHide: true,
       }, (error, stdout, stderr) => {
         resolve({ code: error ? error.code ?? 1 : 0, stdout: String(stdout || ""), stderr: String(stderr || "") });

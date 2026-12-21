@@ -241,6 +241,7 @@ export function createAntigravityAdapter({
   const winState = createWindowProbeState("antigravity", { cuaClient });
   const getNow = typeof nowOverride === "function" ? nowOverride : () => Date.now();
   const runFetch = typeof fetchOverride === "function" ? fetchOverride : fetch;
+  const hasLiveRpcTransport = typeof execAgentApiOverride !== "function" || typeof fetchOverride === "function";
   const resolvedHomeDir = homeDirOverride || os.homedir();
   const effectiveEnv = envOverride || process.env;
   const isOfficialAcpOnly = () => isAntigravityOfficialAcpOnly(effectiveEnv, config);
@@ -1000,7 +1001,7 @@ export function createAntigravityAdapter({
       const activeHubForInspect = findActiveHub();
       let rpcConfirmedNoBackgroundTasks = false;
       let rpcPendingSubagentIds = [];
-      if (activeHubForInspect && isUuid(task.sessionId)) {
+      if (activeHubForInspect && hasLiveRpcTransport && isUuid(task.sessionId)) {
         try {
           const live = await probeLive(activeHubForInspect, task.sessionId, 5_000);
           if (live.waiting) {
@@ -1153,7 +1154,7 @@ export function createAntigravityAdapter({
         };
       }
       const activeHub = findActiveHub();
-      if (!activeHub) {
+      if (!activeHub || !hasLiveRpcTransport) {
         return {
           sessionId: cleanSid,
           trajectoryId: "",
@@ -1170,7 +1171,7 @@ export function createAntigravityAdapter({
 
     async getAllLiveStatuses({ maxDetailProbes = 12 } = {}) {
       const activeHub = findActiveHub();
-      if (!activeHub) return null;
+      if (!activeHub || !hasLiveRpcTransport) return null;
       const summaries = await readSummaries(activeHub);
       const bySessionId = new Map();
       const activeCandidates = [];
@@ -1431,7 +1432,7 @@ export function createAntigravityAdapter({
       const sessBrainDir = resolveTranscriptBrainDir(cleanSid);
       const hasBrainDir = existsSync(path.join(sessBrainDir, cleanSid));
       const activeHub = findActiveHub();
-      if (hasBrainDir && activeHub) {
+      if (hasBrainDir && activeHub && hasLiveRpcTransport) {
         try {
           const live = await probeLive(activeHub, cleanSid, 4_000, { busyOnly });
           if (live.waiting) {
@@ -1513,9 +1514,7 @@ export function createAntigravityAdapter({
       }
       const activeHub = findActiveHub();
       const agentApiReady = Boolean(findLsExe() && activeHub);
-      const canUseLiveRpc =
-        Boolean(activeHub) &&
-        (typeof execAgentApiOverride !== "function" || typeof fetchOverride === "function");
+      const canUseLiveRpc = Boolean(activeHub) && hasLiveRpcTransport;
       if (!headless && cleanTargetId && isUuid(cleanTargetId) && agentApiReady) {
         if (canUseLiveRpc) {
           const live = await this.getLiveInteraction(cleanTargetId).catch(() => null);
@@ -1675,9 +1674,7 @@ export function createAntigravityAdapter({
         };
       };
 
-      const canUseLiveRpc =
-        Boolean(activeHub) &&
-        (typeof execAgentApiOverride !== "function" || typeof fetchOverride === "function");
+      const canUseLiveRpc = Boolean(activeHub) && hasLiveRpcTransport;
 
       if (!officialAcpOnly && !headless && cleanTargetId && agentApiReady) {
         if (asUser !== false && canUseLiveRpc) {

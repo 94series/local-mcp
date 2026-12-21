@@ -4,7 +4,7 @@ import { EventEmitter, once } from "node:events";
 import { get as httpGet, createServer as createHttpServer } from "node:http";
 import net from "node:net";
 import { existsSync, writeFileSync } from "node:fs";
-import { chmod, cp, mkdtemp, mkdir, readdir, readFile, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdtemp, mkdir, readdir, readFile, realpath, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import os from "node:os";
 import path from "node:path";
@@ -54,6 +54,108 @@ import { createRuntimeConfig } from "../src/core/config.js";
 import { createAuthService } from "../src/core/auth.js";
 import { createAuditLogger } from "../src/core/audit.js";
 import { root, temporary } from "./tests/backend-test-helpers.mjs";
+
+test("admin reload preserves initialized HTTP clients, SSE notifications, and fresh guide without an env file", async (t) => {
+  const dir = await temporary(t);
+  const manager = new RuntimeManager(root, { dataDir: dir });
+  manager.nodeBinary = process.execPath;
+  manager.settings.allowedRoots = [dir];
+  manager.settings.permissions.ALLOW_AGENTS = true;
+  const skillRoot = path.join(dir, "reload-skills").replace(/\\/g, "/");
+  await mkdir(path.join(skillRoot, "alpha-fixture"), { recursive: true });
+  await writeFile(path.join(skillRoot, "alpha-fixture", "SKILL.md"), "---\nname: alpha-fixture\ndescription: Alpha\n---\n", "utf8");
+  manager.settings.primarySkillDir = skillRoot;
+  manager.settings.guideSourceMode = "none";
+  manager.sessionSecret = randomUUID();
+  const port = await manager.pickFreePort();
+  manager.writeSessionEnvFile(port, manager.sessionSecret);
+  let abortSse = null;
+  let readSse = null;
+  t.after(async () => {
+    abortSse?.abort();
+    if (readSse) await readSse.catch(() => {});
+    await manager.dispose();
+  });
+  await manager.spawnBackend(manager.generation, port);
+  const origin = `http://127.0.0.1:${port}`;
+  const headers = { "x-secret-key": manager.sessionSecret, "content-type": "application/json", accept: "application/json, text/event-stream" };
+  const rpc = async (method, params = {}) => {
+    const res = await fetch(`${origin}/mcp`, { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
+    assert.equal(res.status, 200);
+    const json = await res.json();
+    assert.equal(json.error, undefined);
+    return { res, result: json.result };
+  };
+  const initialize = () => rpc("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "reload-regression", version: "1" } });
+  await writeFile(manager.guidePath, "- First guide marker\n", "utf8");
+  const first = await initialize();
+  const sessionId = first.res.headers.get("mcp-session-id");
+  assert.ok(sessionId);
+  assert.ok(first.result.instructions.includes("First guide marker"), "initial guide marker missing");
+  assert.ok(first.result.instructions.includes("alpha-fixture"), "initial skill marker missing");
+  assert.ok(!first.result.instructions.includes("beta-fixture"), "future skill marker already present");
+  assert.ok((await rpc("tools/list")).result.tools.some((tool) => tool.name === "agent_list"));
+
+  // The initialized client has no SSE subscription. Invalidate instruction
+  // caches even when the env file is absent and the generation cannot change.
+  await mkdir(path.join(skillRoot, "beta-fixture"));
+  await writeFile(path.join(skillRoot, "beta-fixture", "SKILL.md"), "---\nname: beta-fixture\ndescription: Beta\n---\n", "utf8");
+  const envBackup = `${manager.sessionEnvPath}.fixture-backup`;
+  await rename(manager.sessionEnvPath, envBackup);
+  const noListener = await fetch(`${origin}/__local_admin/reload?notify=1`, { method: "POST", headers });
+  assert.equal(noListener.status, 200);
+  assert.equal((await noListener.json()).notifiedToolsChanged, 0);
+  const afterMissingEnv = await initialize();
+  assert.ok(afterMissingEnv.result.instructions.includes("beta-fixture"), "new skill marker missing after reload");
+  await writeFile(manager.guidePath, "- Updated guide marker\n", "utf8");
+  const guideReload = await fetch(`${origin}/__local_admin/reload`, { method: "POST", headers });
+  assert.equal(guideReload.status, 200);
+  assert.equal((await guideReload.json()).notifiedToolsChanged, 0);
+  assert.ok((await initialize()).result.instructions.includes("Updated guide marker"), "updated guide marker missing after reload");
+  await rename(envBackup, manager.sessionEnvPath);
+
+  // A client initialized before reload can open SSE later and receives future
+  // changed and explicitly forced notifications, but not unchanged reloads.
+  abortSse = new AbortController();
+  const sse = await fetch(`${origin}/mcp`, { headers: { "x-secret-key": manager.sessionSecret, "mcp-session-id": sessionId, accept: "text/event-stream" }, signal: abortSse.signal });
+  assert.equal(sse.status, 200);
+  const reader = sse.body.getReader();
+  let sseText = "";
+  readSse = (async () => {
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        sseText += Buffer.from(value).toString("utf8");
+      }
+    } catch (error) {
+      if (error?.name !== "AbortError") throw error;
+    }
+  })();
+  const notifications = () => (sseText.match(/notifications\/tools\/list_changed/g) || []).length;
+  const reload = async (query = "") => {
+    const res = await fetch(`${origin}/__local_admin/reload${query}`, { method: "POST", headers });
+    assert.equal(res.status, 200);
+    return await res.json();
+  };
+  assert.equal((await reload()).notifiedToolsChanged, 0);
+  // Let the normal request-level config reload throttle expire so the admin
+  // request exercises the same pre-handler refresh as real idle clients.
+  await delay(650);
+  manager.settings.permissions.ALLOW_AGENTS = false;
+  manager.writeSessionEnvFile(port, manager.sessionSecret);
+  assert.equal((await reload()).notifiedToolsChanged, 1);
+  for (let i = 0; i < 100 && notifications() < 1; i += 1) await delay(20);
+  assert.equal(notifications(), 1);
+  assert.equal((await reload()).notifiedToolsChanged, 0);
+  assert.equal((await reload("?notify=1")).notifiedToolsChanged, 1);
+  for (let i = 0; i < 100 && notifications() < 2; i += 1) await delay(20);
+  assert.equal(notifications(), 2);
+  assert.ok(!(await rpc("tools/list")).result.tools.some((tool) => tool.name === "agent_list"));
+  assert.ok((await initialize()).result.instructions.includes("Updated guide marker"), "future client guide marker missing");
+  abortSse.abort();
+  await readSse;
+});
 
 test("desktop launches backend, authenticates, reloads permissions and serves both protocol eras", async t => {
   const dir = await temporary(t);
@@ -129,8 +231,10 @@ test("desktop launches backend, authenticates, reloads permissions and serves bo
     }
     // GUIDE.md is intentionally exposed to connected agents and surfaced in computer_status & instructions
     assert.equal((await rpc("tools/call", { name: "write_file", arguments: { path: manager.guidePath, content: "- 优先使用中文简洁回复\n" } })).isError, undefined);
-    const statusWithGuide = (await rpc("tools/call", { name: "computer_status", arguments: {} })).structuredContent;
-    assert.ok(statusWithGuide.guide.rules.includes("优先使用中文简洁回复"));
+    const statusRes = await rpc("tools/call", { name: "computer_status", arguments: {} });
+    assert.equal(statusRes.isError, undefined);
+    const statusWithGuide = statusRes.structuredContent;
+    assert.ok(statusWithGuide?.guide?.rules?.includes("优先使用中文简洁回复"));
     assert.ok((await rpc("server/discover", {}, true)).instructions.includes("优先使用中文简洁回复"));
     assert.equal((await rpc("tools/call", { name: "computer_status", arguments: { extra: true } })).isError, true);
     const audit = await readFile(path.join(manager.auditDir, "actions.jsonl"), "utf8");

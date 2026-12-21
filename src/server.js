@@ -483,8 +483,9 @@ async function handleLocalAdmin(req, res, url) {
     sendNotFoundJson(res);
     return true;
   }
+  let authReloaded = false;
   if (!auth.hasValidSecretKey(req, url)) {
-    config.reload({ force: true });
+    authReloaded = config.reload({ force: true });
   }
   if (!auth.hasValidSecretKey(req, url)) {
     sendJson(res, 401, { error: "Local admin requires a valid secret key." });
@@ -493,17 +494,21 @@ async function handleLocalAdmin(req, res, url) {
 
   if (req.method === "POST" && url.pathname === "/__local_admin/reload") {
     applyHttpServerTimeouts(httpServer);
-    const prevToolsHash = registry.computeToolsHash({ kind: "secret-key" });
-    const prevInstructions = registry.getInstructions();
-    const reloaded = config.reload({ force: true });
+    const hasNotificationListeners = mcpSseClients.size > 0;
+    const prevToolsHash = hasNotificationListeners ? registry.computeToolsHash({ kind: "secret-key" }) : "";
+    const prevInstructions = hasNotificationListeners ? registry.getInstructions() : "";
+    const reloaded = config.reload({ force: true }) || authReloaded;
     invalidateDiscoveryCache();
-    const nextToolsHash = registry.computeToolsHash({ kind: "secret-key" });
-    const nextInstructions = registry.getInstructions();
+    registry.invalidateRegistryCaches();
+    const nextToolsHash = hasNotificationListeners ? registry.computeToolsHash({ kind: "secret-key" }) : "";
+    const nextInstructions = hasNotificationListeners ? registry.getInstructions() : "";
     let notifiedToolsChanged = 0;
     if (
-      nextToolsHash !== prevToolsHash ||
-      nextInstructions !== prevInstructions ||
-      url.searchParams.get("notify") === "1"
+      hasNotificationListeners &&
+      (authReloaded ||
+        nextToolsHash !== prevToolsHash ||
+        nextInstructions !== prevInstructions ||
+        url.searchParams.get("notify") === "1")
     ) {
       notifiedToolsChanged = broadcastToolsListChanged();
     }
@@ -614,6 +619,7 @@ async function route(req, res) {
   const url = new URL(req.url, "http://localhost");
   const isLightweightStaticOrHealth =
     url.pathname === "/health" ||
+    url.pathname === "/__local_admin/reload" ||
     (url.pathname.startsWith("/assets/") && url.searchParams.has("v"));
   if (!isLightweightStaticOrHealth) {
     config.reload();

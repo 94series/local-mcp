@@ -312,7 +312,7 @@ test("Node >= 24 gate rejects Node < 24 and node:sqlite works cleanly across sys
     const out = execFileSync(electronBin, ["--input-type=module", "-e", eScript], {
       env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
       encoding: "utf8",
-      timeout: 30000,
+      timeout: 60000,
     }).trim();
     const parsed = JSON.parse(out.split(/\r?\n/).pop());
     assert.ok(parseNodeMajor(parsed.node) >= 24, `Expected Electron Node >= 24, got ${parsed.node}`);

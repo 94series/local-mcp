@@ -11671,28 +11671,33 @@ class RuntimeManager extends EventEmitter {
   }
 
   async notifyActiveBackendReload() {
-    const isSessionLive = this.phase === "connected" && this.sessionPort && this.sessionSecret;
-    const isIdleWbLive = !isSessionLive && Boolean(this.idleWorkbenchChild && this.idleWorkbenchPort && this.idleWorkbenchSecret);
-    if (!isSessionLive && !isIdleWbLive) {
-      return false;
-    }
-    const port = isSessionLive ? this.sessionPort : this.idleWorkbenchPort;
-    const secret = isSessionLive ? this.sessionSecret : this.idleWorkbenchSecret;
-    this.writeSessionEnvFile(
-      port,
-      secret,
-      isIdleWbLive ? { tunnelMode: "local", publicMcpUrl: "" } : {}
-    );
-    try {
-      const res = await fetch(`http://127.0.0.1:${port}/__local_admin/reload`, {
-        method: "POST",
-        headers: { "x-secret-key": secret },
-        signal: AbortSignal.timeout(2000),
-      });
-      return res.ok;
-    } catch {
-      return false;
-    }
+    const run = async () => {
+      const isSessionLive = this.phase === "connected" && this.sessionPort && this.sessionSecret;
+      const isIdleWbLive = !isSessionLive && Boolean(this.idleWorkbenchChild && this.idleWorkbenchPort && this.idleWorkbenchSecret);
+      if (!isSessionLive && !isIdleWbLive) {
+        return false;
+      }
+      const port = isSessionLive ? this.sessionPort : this.idleWorkbenchPort;
+      const secret = isSessionLive ? this.sessionSecret : this.idleWorkbenchSecret;
+      this.writeSessionEnvFile(
+        port,
+        secret,
+        isIdleWbLive ? { tunnelMode: "local", publicMcpUrl: "" } : {}
+      );
+      try {
+        const res = await fetch(`http://127.0.0.1:${port}/__local_admin/reload`, {
+          method: "POST",
+          headers: { "x-secret-key": secret },
+          signal: AbortSignal.timeout(5000),
+        });
+        return res.ok;
+      } catch {
+        return false;
+      }
+    };
+    const next = (this._reloadQueue || Promise.resolve()).then(run, run);
+    this._reloadQueue = next.catch(() => false);
+    return next;
   }
 
   getSharesDirPath() {

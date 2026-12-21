@@ -425,11 +425,15 @@ export function discoverLocalSkills({
     });
 
     const latestUpdatedAtMs = Math.max(safeMtimeMs(item.dir), visibleSkills[0]?.updatedAtMs || 0);
+    let isSym = false;
+    try {
+      isSym = lstatSync(item.dir).isSymbolicLink();
+    } catch {}
     directories.push({
       id: item.id,
       label: item.label,
       path: item.dir,
-      linked: lstatSync(item.dir).isSymbolicLink() || meshPointsToPrimary(item.dir, primaryPath),
+      linked: isSym || meshPointsToPrimary(item.dir, primaryPath),
       hasMesh: skills.some((s) => s.name === "localmcp-mesh"),
       skillCount: visibleSkills.length,
       latestUpdatedAtMs,
@@ -540,11 +544,13 @@ export function loadGuideState(guideFilePath) {
     return { path: guideFilePath || "", exists: false, rules: [], totalRules: 0, truncated: false, raw: "" };
   }
   try {
-    const mtimeMs = statSync(guideFilePath).mtimeMs;
+    const st = statSync(guideFilePath);
+    const mtimeMs = st.mtimeMs;
+    const size = st.size;
     const hit = guideCache.get(guideFilePath);
-    if (hit && hit.mtimeMs === mtimeMs) return hit.value;
+    if (hit && hit.mtimeMs === mtimeMs && hit.size === size) return hit.value;
     const parsed = parseGuideRaw(readFileSync(guideFilePath, "utf8"), guideFilePath);
-    guideCache.set(guideFilePath, { mtimeMs, value: parsed });
+    guideCache.set(guideFilePath, { mtimeMs, size, value: parsed });
     return parsed;
   } catch (err) {
     return {

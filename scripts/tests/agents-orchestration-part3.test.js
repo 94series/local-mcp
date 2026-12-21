@@ -1552,6 +1552,64 @@ test("Short session IDs resolve across immediate new_session index, task store, 
   assert.ok(apiCalls[0].includes(collideUuidB));
 });
 
+test("delayed legacy metadata probe cannot be mistaken for the next session send", async (t) => {
+  const dir = await temporary(t);
+  const calls = [];
+  let releaseProbe;
+  let notifyProbe;
+  let releaseSend;
+  let notifySend;
+  const probeReached = new Promise((resolve) => { notifyProbe = resolve; });
+  const probeGate = new Promise((resolve) => { releaseProbe = resolve; });
+  const sendReached = new Promise((resolve) => { notifySend = resolve; });
+  const sendGate = new Promise((resolve) => { releaseSend = resolve; });
+  const oldTarget = "4312c958-0000-0000-0000-000000000001";
+  const target = "aabb1122-0000-0000-0000-000000000002";
+  await mkdir(path.join(dir, "brain", oldTarget), { recursive: true });
+  const adapter = createAntigravityAdapter({
+    findLsExe: () => "language_server_mock",
+    findAgyCli: () => "",
+    findActiveHub: () => ({ pid: process.pid, httpPort: 54399, csrfToken: "fixture" }),
+    brainDir: path.join(dir, "brain"),
+    homeDir: dir,
+    env: {},
+    fetchImpl: async () => { throw new Error("network forbidden in fixture"); },
+    execAgentApi: async (_file, args) => {
+      calls.push({ phase: "start", args: [...args] });
+      if (args[1] === "get-conversation-metadata" && args[2] === oldTarget) {
+        notifyProbe();
+        await probeGate;
+      }
+      if (args[1] === "send-message") {
+        notifySend();
+        await sendGate;
+      }
+      calls.push({ phase: "finish", args: [...args] });
+      return { stdout: "ok", stderr: "" };
+    },
+  });
+  const oldInspect = adapter.inspect({ sessionId: oldTarget, status: "working" });
+  await probeReached;
+  const newSend = adapter.pushMessage({ targetId: target, message: "exact full uuid", asUser: false });
+  await sendReached;
+  releaseProbe();
+  await oldInspect;
+  releaseSend();
+  const result = await newSend;
+  assert.equal(result.delivered, true);
+  const oldStart = calls.findIndex((entry) => entry.phase === "start" && entry.args[1] === "get-conversation-metadata" && entry.args[2] === oldTarget);
+  const oldFinish = calls.findIndex((entry) => entry.phase === "finish" && entry.args[1] === "get-conversation-metadata" && entry.args[2] === oldTarget);
+  const sendStart = calls.findIndex((entry) => entry.phase === "start" && entry.args[1] === "send-message");
+  const sendFinish = calls.findIndex((entry) => entry.phase === "finish" && entry.args[1] === "send-message");
+  assert.ok(oldStart >= 0 && oldStart < sendStart && sendStart < oldFinish && oldFinish < sendFinish, JSON.stringify(calls));
+  const sends = calls.filter((entry) => entry.phase === "start" && entry.args[1] === "send-message").map((entry) => entry.args);
+  assert.equal(sends.length, 1);
+  assert.deepEqual(sends[0].slice(-2), [target, "exact full uuid"]);
+  assert.ok(!sends[0].includes(oldTarget));
+  assert.ok(!sends[0].includes(oldTarget.slice(0, 8)));
+  assert.ok(!sends[0].includes(target.slice(0, 8)));
+});
+
 test("Antigravity extracts RPC conversationId ignoring prompt UUIDs, avoids RPC JSON output leak, heals misbound tasks, and prunes dead virtual shells", async (t) => {
   const dir = await temporary(t);
   const homeDir = path.join(dir, "home");
