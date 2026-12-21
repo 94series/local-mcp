@@ -3530,7 +3530,7 @@ export default function App() {
   }, [view, syncEmbeddedWorkbench]);
 
   useEffect(() => {
-    if (view === "access") {
+    if (view === "policy") {
       void loadPublicShareStats();
     }
   }, [view, state?.phase, loadPublicShareStats]);
@@ -7480,56 +7480,28 @@ export default function App() {
                           onCheckedChange={(checked) => updateSetting({ allowLanAccess: checked })}
                         />
                       </div>
-                      <div className="flex h-12 items-center justify-between">
-                        <span className="text-[14px] text-foreground">{dCopy.settings.publicShareLabel}</span>
-                        <Switch
-                          checked={state.settings.allowPublicShare !== false}
-                          onCheckedChange={async (checked) => {
-                            const ok = await updateSetting({ allowPublicShare: checked });
-                            if (ok) {
-                              pushToast(
-                                checked ? dCopy.settings.publicShareOnToast : dCopy.settings.publicShareOffToast
-                              );
-                              void loadPublicShareStats();
-                            }
-                          }}
-                        />
-                      </div>
                       <div className="flex h-12 items-center justify-between gap-3">
-                        <div className="flex items-baseline gap-2">
-                          <span className="text-[14px] text-foreground">{dCopy.settings.publicShareActive}</span>
-                          <span className="font-mono text-[13px] tabular-nums text-muted-foreground">
-                            {publicShareStats.activeCount}
-                          </span>
+                        <span className="text-[14px] text-foreground">{dCopy.settings.tunnelProxyModeLabel}</span>
+                        <div className="inline-grid h-8 w-[262px] shrink-0 grid-cols-3 items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
+                          {[
+                            { id: "auto", label: dCopy.settings.tunnelProxyAuto },
+                            { id: "proxy", label: dCopy.settings.tunnelProxyInclude },
+                            { id: "direct", label: dCopy.settings.tunnelProxyExclude },
+                          ].map((opt) => (
+                            <Button
+                              key={opt.id}
+                              type="button"
+                              variant={(state.settings.tunnelProxyMode || "auto") === opt.id ? "default" : "ghost"}
+                              size="xs"
+                              className="h-full w-full justify-center"
+                              onClick={() => {
+                                void updateSetting({ tunnelProxyMode: opt.id });
+                              }}
+                            >
+                              {opt.label}
+                            </Button>
+                          ))}
                         </div>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="xs"
-                          className="w-[128px] justify-center"
-                          disabled={revokingAllShares || publicShareStats.activeCount === 0}
-                          onClick={async () => {
-                            setRevokingAllShares(true);
-                            try {
-                              const res = await api.invoke("revokeAllPublicShares");
-                              if (res?.ok) {
-                                pushToast(
-                                  String(dCopy.settings.publicShareRevokedToast || "Revoked {n}").replace(
-                                    "{n}",
-                                    String(res.revokedCount ?? 0)
-                                  )
-                                );
-                                await loadPublicShareStats();
-                              }
-                            } catch (err) {
-                              pushToast(err?.message || String(err), true);
-                            } finally {
-                              setRevokingAllShares(false);
-                            }
-                          }}
-                        >
-                          {dCopy.settings.publicShareRevokeAll}
-                        </Button>
                       </div>
                     </div>
                   </div>
@@ -8361,6 +8333,57 @@ export default function App() {
                           <ChevronRight size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
                         </span>
                       </button>
+                      <div className="flex h-12 items-center justify-between">
+                        <span className="text-[14px] text-foreground">{dCopy.settings.publicShareLabel}</span>
+                        <Switch
+                          checked={state.settings.allowPublicShare !== false}
+                          onCheckedChange={async (checked) => {
+                            const ok = await updateSetting({ allowPublicShare: checked });
+                            if (ok) {
+                              pushToast(
+                                checked ? dCopy.settings.publicShareOnToast : dCopy.settings.publicShareOffToast
+                              );
+                              void loadPublicShareStats();
+                            }
+                          }}
+                        />
+                      </div>
+                      <div className="flex h-12 items-center justify-between gap-3">
+                        <div className="flex items-baseline gap-2">
+                          <span className="text-[14px] text-foreground">{dCopy.settings.publicShareActive}</span>
+                          <span className="font-mono text-[13px] tabular-nums text-muted-foreground">
+                            {publicShareStats.activeCount}
+                          </span>
+                        </div>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          className="w-[128px] justify-center"
+                          disabled={revokingAllShares || publicShareStats.activeCount === 0}
+                          onClick={async () => {
+                            setRevokingAllShares(true);
+                            try {
+                              const res = await api.invoke("revokeAllPublicShares");
+                              if (res?.ok) {
+                                pushToast(
+                                  String(dCopy.settings.publicShareRevokedToast || "Revoked {n}").replace(
+                                    "{n}",
+                                    String(res.revokedCount ?? 0)
+                                  )
+                                );
+                                await loadPublicShareStats();
+                              }
+                            } catch (err) {
+                              pushToast(err?.message || String(err), true);
+                            } finally {
+                              setRevokingAllShares(false);
+                            }
+                          }}
+                        >
+                          {dCopy.settings.publicShareRevokeAll}
+                        </Button>
+                      </div>
                     </div>
                   </div>
                 </section>
