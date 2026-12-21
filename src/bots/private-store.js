@@ -268,6 +268,9 @@ function createWindowsBridge() {
       if (len < 0 || len > payload.byteLength) throw unavailable();
       return Buffer.from(payload.subarray(0, len)).toString("utf8").trim();
     },
+    isWarmed() {
+      return warmed;
+    },
     close() {
       if (closed) return;
       closed = true;
@@ -400,7 +403,8 @@ function openAuthority({ homeDir = os.userInfo().homedir, testNamespace = "", te
     for (let attempt = 0; attempt < 2; attempt += 1) {
       if (!winBridge) winBridge = createWindowsBridge();
       try {
-        return winBridge.call(input, attempt === 0 ? 15000 : 25000);
+        const waitMs = attempt === 0 ? (winBridge.isWarmed() ? 15000 : 30000) : 45000;
+        return winBridge.call(input, waitMs);
       } catch (err) {
         // Security rejections (ERR) fail closed immediately; retry once only if PowerShell stalled.
         if (!err?.bridgeTimedOut || attempt === 1) throw err;

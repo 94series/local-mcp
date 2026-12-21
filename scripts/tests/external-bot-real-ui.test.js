@@ -146,7 +146,8 @@ test("real isolated backend supports external Bot UI pairing, polling, reset, re
     const anonymous = await fetch(`${origin}/api/ui/bots/external/capabilities`);
     assert.ok([401, 403].includes(anonymous.status), "anonymous owner capabilities must be denied");
     const cap = await json("/api/ui/bots/external/capabilities", { headers: ownerHeaders });
-    assert.ok(cap.response.ok && cap.data?.enabled === true, "isolated owner capability unavailable");
+    const bridgeDiag = serverChunks.join("").split(/\r?\n/).filter((l) => l.startsWith("[win-ps-bridge]")).slice(-3).join(" | ");
+    assert.ok(cap.response.ok && cap.data?.enabled === true, `isolated owner capability unavailable${bridgeDiag ? ` [${bridgeDiag}]` : ""}`);
     assert.ok(cap.data.transports.some((item) => item.type === "signal_poll" && item.available), "signal polling is unavailable");
     assert.ok(!cap.data.transports.some((item) => item.type === "email" && item.available), "unconfigured email must be unavailable");
     const roomResult = await json("/api/ui/rooms", { method: "POST", headers: ownerHeaders, body: JSON.stringify({ title: "UI integration room" }) });
