@@ -23,6 +23,7 @@ $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
 $user = $identity.User
 $system = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')
 $admin = 'S-1-5-32-544'
+$isAdmin = (New-Object System.Security.Principal.WindowsPrincipal($identity)).IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)
 function SamePath([string]$a, [string]$b) {
   return [string]::Equals([IO.Path]::GetFullPath($a).TrimEnd('\'), [IO.Path]::GetFullPath($b).TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)
 }
@@ -51,7 +52,7 @@ function CheckPrivate([string]$p, [bool]$directory) {
   $acl = Get-Acl -LiteralPath $p
   if ($directory -and -not $acl.AreAccessRulesProtected) { throw 'unprotected private directory' }
   $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
-  if ($owner -ne $user.Value) { throw 'wrong owner' }
+  if ($owner -ne $user.Value -and -not ($isAdmin -and $owner -eq $admin)) { throw 'wrong owner' }
   $seenUser = $false
   foreach ($rule in $acl.Access) {
     $sid = AclSid $rule
@@ -113,7 +114,7 @@ function Verify([bool]$create, $req) {
       $rule = New-Object Security.AccessControl.FileSystemAccessRule($principal, [Security.AccessControl.FileSystemRights]::FullControl, $inherit, [Security.AccessControl.PropagationFlags]::None, [Security.AccessControl.AccessControlType]::Allow)
       $security.AddAccessRule($rule)
     }
-    Set-Acl -LiteralPath $private -AclObject $security
+    [IO.Directory]::SetAccessControl($private, $security)
   }
   CheckPrivate $private $true
   foreach ($item in (Get-ChildItem -LiteralPath $private -Force)) {
@@ -193,7 +194,7 @@ function privateFiles(directory) {
   }
 }
 
-function verifyPosixAcl(target, isPrivate) {
+function verifyPosixAcl(target, isPrivate, { allowStickyWrite = false } = {}) {
   const executable = "/usr/bin/getfacl";
   const exe = lstatSync(executable);
   if (!exe.isFile() || exe.isSymbolicLink() || exe.uid !== 0 || (exe.mode & 0o022)) throw unavailable();
@@ -204,7 +205,8 @@ function verifyPosixAcl(target, isPrivate) {
     const match = line.match(/^(?:default:)?(user|group|other|mask):([^:]*):([rwx-]{3})(?:\s|$)/);
     if (!match) throw unavailable();
     if (match[2] && match[3].includes("w")) throw unavailable();
-    if ((match[1] === "group" || match[1] === "other") && match[3].includes("w")) throw unavailable();
+    const isDefault = line.startsWith("default:");
+    if ((!allowStickyWrite || isDefault) && (match[1] === "group" || match[1] === "other") && match[3].includes("w")) throw unavailable();
     if (isPrivate && ((match[2] && match[3] !== "---") || ((match[1] === "group" || match[1] === "other") && match[3] !== "---"))) throw unavailable();
   }
 }
@@ -237,19 +239,22 @@ function verifyMacVolume(target, needsWritable) {
       (needsWritable && item.WritableVolume !== true) || !["apfs", "hfs"].includes(String(item.FilesystemType || "").toLowerCase())) throw unavailable();
 }
 
-function verifyPosix(directory, home, { privateDir = true } = {}) {
+function verifyPosix(directory, home, { privateDir = true, allowTestTmpfs = false } = {}) {
   if (!["linux", "darwin"].includes(process.platform) || typeof process.getuid !== "function") throw unavailable();
   const uid = process.getuid();
   const knownLocal = new Set([0xef53, 0x58465342, 0x9123683e]); // ext, XFS, Btrfs
+  if (allowTestTmpfs) knownLocal.add(0x01021994); // tmpfs (verified test sandboxes under /tmp only)
   const verifiedDevices = new Set();
   let current = directory;
   while (true) {
     assertNoLinks(current);
     const st = statSync(current);
-    if (!st.isDirectory() || ![0, uid].includes(st.uid) || (st.mode & 0o022)) throw unavailable();
+    const isPrivateLeaf = privateDir && current === directory;
+    const allowStickyParent = allowTestTmpfs && !isPrivateLeaf && current !== directory && st.uid === 0 && (st.mode & 0o1000) !== 0;
+    if (!st.isDirectory() || ![0, uid].includes(st.uid) || (!allowStickyParent && (st.mode & 0o022))) throw unavailable();
     if (process.platform === "linux") {
       if (!knownLocal.has(Number(statfsSync(current).type) >>> 0)) throw unavailable();
-      verifyPosixAcl(current, privateDir && current === directory);
+      verifyPosixAcl(current, isPrivateLeaf, { allowStickyWrite: allowStickyParent });
     } else {
       if (!verifiedDevices.has(st.dev)) { verifyMacVolume(current, current === directory); verifiedDevices.add(st.dev); }
       verifyMacAcl(current);
@@ -330,7 +335,7 @@ function openAuthority({ homeDir = os.userInfo().homedir, testNamespace = "", te
     } else if (["linux", "darwin"].includes(process.platform)) {
       // Verify existing parents before creating even an empty private directory.
       const parent = path.dirname(directory);
-      verifyPosix(parent, path.dirname(parent), { privateDir: false });
+      verifyPosix(parent, path.dirname(parent), { privateDir: false, allowTestTmpfs: Boolean(testNamespace) });
       if (!existsSync(directory)) mkdirSync(directory, { mode: 0o700 });
     } else throw unavailable();
     const identities = new Map();
@@ -342,7 +347,7 @@ function openAuthority({ homeDir = os.userInfo().homedir, testNamespace = "", te
         if (process.platform === "win32") {
           if (runWindows({ operation: "verify", home: profile, directory, testNamespace, testSandboxRoot: verifiedSandbox }) !== "ok") throw unavailable();
           privateFiles(directory);
-        } else verifyPosix(directory, profile);
+        } else verifyPosix(directory, profile, { allowTestTmpfs: Boolean(testNamespace) });
         for (const file of [directory, ...["authority.sqlite", ".authority.key"].map((name) => path.join(directory, name))]) {
           if (!existsSync(file)) {
             if (identities.has(file)) throw unavailable();

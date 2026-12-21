@@ -691,24 +691,36 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env, co
     }
   }
 
+  function canonicalizeExistingPrefix(targetPath) {
+    const resolved = path.resolve(targetPath);
+    try {
+      let existing = resolved;
+      while (!existsSync(existing) && path.dirname(existing) !== existing) existing = path.dirname(existing);
+      return path.join(stripWindowsVerbatimPrefix(realpathSync(existing)), path.relative(existing, resolved));
+    } catch {
+      return stripWindowsVerbatimPrefix(resolved);
+    }
+  }
   const botDataRoot = path.resolve(resolveBotDataDir({ config: { state }, env }));
-  let realBotDataRoot = botDataRoot;
-  try {
-    let existing = botDataRoot;
-    while (!existsSync(existing) && path.dirname(existing) !== existing) existing = path.dirname(existing);
-    realBotDataRoot = path.join(stripWindowsVerbatimPrefix(realpathSync(existing)), path.relative(existing, botDataRoot));
-  } catch {}
+  const realBotDataRoot = canonicalizeExistingPrefix(botDataRoot);
   const botDataRoots = [...new Set([botDataRoot, realBotDataRoot])];
   const privateBotEntries = new Set(["bots", "bot-pending", "bots.sqlite", "bots.sqlite-wal", "bots.sqlite-shm", "bots.sqlite-journal"]);
   function assertPublicPath(candidate) {
-    const parts = candidate.split(path.sep);
-    const privateBotData = botDataRoots.some((root) => {
-      const relative = path.relative(root, candidate);
-      return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative) && privateBotEntries.has(relative.split(path.sep)[0].toLowerCase());
-    });
+    const realCandidate = canonicalizeExistingPrefix(candidate);
+    const candidates = [...new Set([candidate, realCandidate])];
+    const parts = realCandidate.split(path.sep);
+    const rawParts = candidate.split(path.sep);
+    const privateBotData = botDataRoots.some((root) =>
+      candidates.some((item) => {
+        const relative = path.relative(root, item);
+        return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative) && privateBotEntries.has(relative.split(path.sep)[0].toLowerCase());
+      })
+    );
+    const isEnvFile = candidates.some((item) => path.relative(state.envFilePath, item) === "");
     if (parts.some(part => /^(?:\.env(?:\..*)?|\.mcp-(?:audit|artifacts|logs)|localmcp-botauthority(?:-test-[a-f0-9]{32})?|\.localmcp-bot-authority(?:-test-[a-f0-9]{32})?)$/i.test(part)) ||
+        rawParts.some(part => /^(?:\.env(?:\..*)?|\.mcp-(?:audit|artifacts|logs)|localmcp-botauthority(?:-test-[a-f0-9]{32})?|\.localmcp-bot-authority(?:-test-[a-f0-9]{32})?)$/i.test(part)) ||
         privateBotData ||
-        path.relative(state.envFilePath, candidate) === "") {
+        isEnvFile) {
       throw new Error("Private runtime path.");
     }
     if ((isReadOnlyMode() || state.sensitivePathGuard) && isSensitiveReadOnlyPath(candidate)) {

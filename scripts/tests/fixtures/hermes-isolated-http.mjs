@@ -2,19 +2,22 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, realpathSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 
-const root = path.resolve(process.env.HERMES_TEST_ROOT || "");
+const real = (target) => {
+  try { return realpathSync(target); } catch { return path.resolve(target); }
+};
+const root = real(process.env.HERMES_TEST_ROOT || "");
 const home = path.join(root, "home");
 const uiDb = path.join(root, "ui-cache.sqlite");
 assert.ok(process.env.HERMES_TEST_ROOT && root !== path.parse(root).root);
-assert.equal(path.resolve(process.cwd()), root);
-assert.equal(path.resolve(process.env.HOME || ""), home);
-assert.equal(path.resolve(process.env.USERPROFILE || ""), home);
-assert.equal(path.resolve(os.homedir()), home);
-assert.equal(path.resolve(process.env.LOCALMCP_RUNTIME_DIR || ""), root);
-assert.equal(path.resolve(process.env.LOCALMCP_UI_DB_PATH || ""), uiDb);
+assert.equal(real(process.cwd()), root);
+assert.equal(real(process.env.HOME || ""), home);
+assert.equal(real(process.env.USERPROFILE || ""), home);
+assert.equal(real(os.homedir()), home);
+assert.equal(real(process.env.LOCALMCP_RUNTIME_DIR || ""), root);
+assert.equal(real(process.env.LOCALMCP_UI_DB_PATH || ""), uiDb);
 assert.equal(process.env.PATH, "");
 
 const hermesDir = path.join(home, ".hermes");
@@ -40,7 +43,7 @@ try {
   }
   for (let i = 0; i < 510; i += 1) insert.run(`cron-${i}`, "cron", now - 600 + i, "scheduled", 0, 0);
   db.exec("COMMIT");
-  assert.equal(db.prepare("PRAGMA database_list").all()[0].file, sourceDb);
+  assert.equal(real(db.prepare("PRAGMA database_list").all()[0].file), real(sourceDb));
 } finally {
   db.close();
 }
@@ -50,15 +53,15 @@ const [{ createRuntimeConfig }, { createAuthService }, { createAuditLogger }, { 
   import("../../../src/agents/hub.js"), import("../../../src/ui/api.js"),
 ]);
 const config = createRuntimeConfig({ cwd: root, env: { ...process.env, SECRET_KEY: "isolated-hermes-test-secret", CONNECTION_MODE: "local" } });
-assert.equal(path.resolve(config.state.artifactDir), path.join(root, ".mcp-artifacts"));
-assert.equal(path.resolve(config.state.auditDir), path.join(root, ".mcp-audit"));
+assert.equal(real(config.state.artifactDir), path.join(root, ".mcp-artifacts"));
+assert.equal(real(config.state.auditDir), path.join(root, ".mcp-audit"));
 const auth = createAuthService({ config });
 const audit = createAuditLogger({ auditDir: config.state.auditDir });
 const hub = createAgentHub({ baseDir: config.state.artifactDir, defaultCwd: root, homeDir: home, env: process.env, providers: new Map() });
 const router = createUiRouter({ config, auth, audit, agentHub: hub, homeDir: home, dbPath: uiDb,
   imgCacheDir: path.join(root, "images"), attachmentsDir: path.join(root, "attachments"),
   botDataDir: path.join(root, "bots"), sharesDir: path.join(root, "shares"), enableRoomScheduleTimer: false });
-assert.equal(path.resolve(router.sessionCtl.uiDb.dbPath), uiDb);
+assert.equal(real(router.sessionCtl.uiDb.dbPath), real(uiDb));
 const server = http.createServer(async (req, res) => {
   try {
     if (!(await router.handle(req, res, new URL(req.url, "http://127.0.0.1")))) res.writeHead(404).end();

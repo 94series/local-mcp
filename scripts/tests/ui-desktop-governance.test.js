@@ -2121,7 +2121,14 @@ test("root portal (/), /remote/chat zero-redirect routing, and full deviceId pas
     } catch {}
   });
 
-  await manager.spawnBackend(manager.generation, port);
+  const prevUiDb = process.env.LOCALMCP_UI_DB_PATH;
+  process.env.LOCALMCP_UI_DB_PATH = path.join(dir, "ui-cache.sqlite");
+  try {
+    await manager.spawnBackend(manager.generation, port);
+  } finally {
+    if (prevUiDb === undefined) delete process.env.LOCALMCP_UI_DB_PATH;
+    else process.env.LOCALMCP_UI_DB_PATH = prevUiDb;
+  }
   const origin = `http://127.0.0.1:${port}`;
 
   // 1. /health exposes valid deviceId
@@ -2181,7 +2188,11 @@ test("root portal (/), /remote/chat zero-redirect routing, and full deviceId pas
       headers: { Accept: "text/html,application/xhtml+xml" },
       redirect: "manual",
     });
-    assert.equal(res.status, 200, `Expected 200 zero-redirect for ${routePath}`);
+    assert.equal(
+      res.status,
+      200,
+      `Expected 200 zero-redirect for ${routePath} (serverLogTail=${existsSync(manager.serverLogPath) ? await readFile(manager.serverLogPath, "utf8").then((s) => s.slice(-1200)).catch(() => "") : "missing"})`
+    );
     assert.equal(res.headers.get("location"), null);
     const html = await res.text();
     assert.ok(html.includes('id="js-auth-form"'));
