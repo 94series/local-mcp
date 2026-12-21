@@ -6,13 +6,16 @@ const { sab, systemRoot, scriptEncoded } = workerData;
 const ctrl = new Int32Array(sab, 0, 4);
 const payload = new Uint8Array(sab, 16);
 
+Atomics.store(ctrl, 2, 1); // worker booted
 const executable = path.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
 const child = spawn(executable, ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", scriptEncoded], {
   stdio: ["pipe", "pipe", "pipe"],
   windowsHide: true,
   env: { ...process.env, PSModulePath: path.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "Modules") },
 });
-child.stderr?.resume();
+Atomics.store(ctrl, 2, 2); // ps spawned
+let stderrSaw = 0;
+child.stderr?.on("data", () => { if (!stderrSaw) { stderrSaw = 1; Atomics.store(ctrl, 3, Atomics.load(ctrl, 3) | 0x10000); } });
 
 let buffer = "";
 let pendingResolve = null;
@@ -32,9 +35,11 @@ const finish = (status, text = "") => {
 };
 
 child.stdout.on("data", (chunk) => {
+  Atomics.store(ctrl, 2, 5); // stdout chunk
   buffer += chunk.toString("utf8");
   const nl = buffer.indexOf("\n");
   if (nl === -1) return;
+  Atomics.store(ctrl, 2, 6); // stdout line
   const line = buffer.slice(0, nl).replace(/\r$/, "");
   buffer = buffer.slice(nl + 1);
   if (pendingResolve) {
@@ -44,8 +49,9 @@ child.stdout.on("data", (chunk) => {
   }
 });
 
-const failPending = () => {
+const failPending = (code = 1) => {
   exited = true;
+  Atomics.store(ctrl, 3, (Atomics.load(ctrl, 3) & 0x10000) | (Number(code) & 0xffff));
   if (pendingResolve) {
     const resolve = pendingResolve;
     pendingResolve = null;
@@ -53,10 +59,11 @@ const failPending = () => {
   }
 };
 
-child.on("error", failPending);
-child.on("exit", failPending);
+child.on("error", () => failPending(999));
+child.on("exit", (code) => failPending(code ?? 998));
 
 parentPort.on("message", async (message) => {
+  Atomics.store(ctrl, 2, 3); // message received
   if (message === null) {
     exited = true;
     try { child.stdin.end(); } catch {}
@@ -71,6 +78,7 @@ parentPort.on("message", async (message) => {
   const line = await new Promise((resolve) => {
     pendingResolve = resolve;
     child.stdin.write(`${message}\n`, (err) => {
+      Atomics.store(ctrl, 2, err ? 8 : 4); // 4=stdin written, 8=stdin error
       if (err && pendingResolve === resolve) {
         pendingResolve = null;
         resolve(null);

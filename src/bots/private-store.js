@@ -18,6 +18,7 @@ function unavailable() {
 // sent over stdin as one JSON line per request, never interpolated into the command line or environment.
 const WINDOWS_SCRIPT = String.raw`
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 Add-Type -AssemblyName System.Security
 $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
 $user = $identity.User
@@ -174,7 +175,13 @@ function createWindowsBridge() {
       worker.postMessage(line);
       const waitMs = warmed ? 15000 : 45000;
       const waitResult = Atomics.wait(ctrl, 0, 0, waitMs);
-      if (waitResult === "timed-out" || Atomics.load(ctrl, 0) !== 2) throw unavailable();
+      const statusVal = Atomics.load(ctrl, 0);
+      if (waitResult === "timed-out" || statusVal !== 2) {
+        if (process.env.LOCALMCP_TEST_BOT_NAMESPACE) {
+          console.error(`[win-ps-bridge] op=${input?.operation || "?"} wait=${waitResult} status=${statusVal} stage=${Atomics.load(ctrl, 2)} exit=${Atomics.load(ctrl, 3)}`);
+        }
+        throw unavailable();
+      }
       warmed = true;
       const len = Atomics.load(ctrl, 1);
       if (len < 0 || len > payload.byteLength) throw unavailable();

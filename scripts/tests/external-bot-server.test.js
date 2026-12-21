@@ -75,7 +75,8 @@ test("isolated production server authenticates an external bot over MCP", { time
   const request = async (url, options = {}) => {
     const response = await fetch(`${base}${url}`, options);
     const body = await response.json();
-    assert.equal(response.ok, true, `HTTP ${response.status} from isolated server (${url}): ${body?.code || body?.error || "error"}`);
+    const safeDiag = output.split(/\r?\n/).filter((l) => l.startsWith("[win-ps-bridge]")).slice(-3).join(" | ");
+    assert.equal(response.ok, true, `HTTP ${response.status} from isolated server (${url}): ${body?.code || body?.error || "error"}${safeDiag ? " [" + safeDiag + "]" : ""}`);
     return body;
   };
   try {
