@@ -183,9 +183,12 @@ function queryHermesDb(entry, { wantSid = "", withTimeline = false } = {}) {
           ? "created_at DESC"
           : "rowid DESC";
 
+    const listFilters = [];
+    if (cols.has("source")) listFilters.push("LOWER(TRIM(COALESCE(source, ''))) != 'cron'");
+    const listWhere = listFilters.length ? ` WHERE ${listFilters.join(" AND ")}` : "";
     const rows = wantSid
       ? db.prepare("SELECT * FROM sessions WHERE id = ? LIMIT 1").all(wantSid)
-      : db.prepare(`SELECT * FROM sessions ORDER BY ${orderCol} LIMIT ?`).all(MAX_SESSIONS_PER_ENGINE);
+      : db.prepare(`SELECT * FROM sessions${listWhere} ORDER BY ${orderCol} LIMIT ?`).all(MAX_SESSIONS_PER_ENGINE);
 
     // Hoist schema check out of loop and batch first-user message previews instead of N+1 PRAGMA+SELECT queries.
     const firstUserBySid = new Map();
