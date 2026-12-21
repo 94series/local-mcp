@@ -10,10 +10,21 @@ const { sanitizeProfileSlug } = require("../core/instance-coordination.cjs");
 
 const LINUX_MARKER = "# Managed by localmcp-cli\n";
 const WIN_MARKER = "@rem Managed by localmcp-cli";
+const RESERVED_WINDOWS_PROFILE_SLUGS = new Set([
+  "stable",
+  "cli-latest",
+  "4060-stable",
+  "localmcp-stable-watchdog",
+  "localmcp-cli-latest-watchdog",
+  "localmcp-4060-stable",
+]);
 const RESERVED_WINDOWS_TASK_NAMES = new Set([
   "localmcp-stable-watchdog",
   "localmcp-cli-latest-watchdog",
   "localmcp-4060-stable",
+  "localmcp-cli-stable",
+  "localmcp-cli-cli-latest",
+  "localmcp-cli-4060-stable",
 ]);
 const SYSTEM_SID = "S-1-5-18";
 
@@ -21,6 +32,7 @@ export const DEFAULT_RECOVERY_POLICY = Object.freeze({
   bootDelaySec: 5,
   backoffMs: Object.freeze([2000, 4000, 8000, 15000]),
   healthyResetMs: 30000,
+  maxLogBytes: 5 * 1024 * 1024,
   taskRestartInterval: "PT1M",
   taskRestartCount: 999,
   scmResetSec: 86400,
@@ -44,7 +56,7 @@ export function buildWindowsScmFailureCommands(serviceName, policy = DEFAULT_REC
   if (!cleanName || /[\r\n"']/.test(cleanName)) {
     throw Error(`Invalid Windows service name: ${serviceName}`);
   }
-  if (RESERVED_WINDOWS_TASK_NAMES.has(cleanName.toLowerCase())) {
+  if (RESERVED_WINDOWS_TASK_NAMES.has(cleanName.toLowerCase()) || RESERVED_WINDOWS_PROFILE_SLUGS.has(cleanName.toLowerCase())) {
     throw Error(`Refusing to manage reserved Windows service: ${cleanName}`);
   }
   return [
@@ -55,6 +67,9 @@ export function buildWindowsScmFailureCommands(serviceName, policy = DEFAULT_REC
 
 export function resolveWindowsTaskName(profile = "") {
   const slug = sanitizeProfileSlug(profile);
+  if (slug && RESERVED_WINDOWS_PROFILE_SLUGS.has(slug.toLowerCase())) {
+    throw Error(`Refusing to manage reserved Windows task: ${slug}`);
+  }
   const name = slug ? `LocalMCP-CLI-${slug}` : "LocalMCP-CLI";
   if (RESERVED_WINDOWS_TASK_NAMES.has(name.toLowerCase())) {
     throw Error(`Refusing to manage reserved Windows task: ${name}`);
@@ -98,47 +113,90 @@ export function buildWindowsLauncherScript({
   const slug = sanitizeProfileSlug(profile);
   const profileArg = slug ? ` --profile "${escapeCmdValue(slug)}"` : "";
   const safeLang = ["en", "zh", "ja"].includes(lang) ? lang : "en";
-  const backoffSecs = (policy.backoffMs || DEFAULT_RECOVERY_POLICY.backoffMs).map((ms) =>
-    Math.max(1, Math.round(ms / 1000))
-  );
-  const s1 = backoffSecs[0] ?? 2;
-  const s2 = backoffSecs[1] ?? 4;
-  const s3 = backoffSecs[2] ?? 8;
+  const rawSteps = Array.isArray(policy?.backoffMs) && policy.backoffMs.length
+    ? policy.backoffMs
+    : DEFAULT_RECOVERY_POLICY.backoffMs;
+  const backoffSecs = rawSteps.map((ms) => Math.max(1, Math.round(Number(ms) / 1000)));
   const sMax = backoffSecs[backoffSecs.length - 1] ?? 15;
+  const sFirst = backoffSecs[0] ?? 2;
+  const healthyResetSec = Math.max(
+    1,
+    Math.round(Number(policy?.healthyResetMs ?? DEFAULT_RECOVERY_POLICY.healthyResetMs) / 1000)
+  );
+  const maxLogBytes = Math.max(
+    1024,
+    Math.round(Number(policy?.maxLogBytes ?? DEFAULT_RECOVERY_POLICY.maxLogBytes))
+  );
+  const backoffLines = [
+    `set WAIT_SEC=${sMax}`,
+    `if !FAIL_COUNT! LEQ 1 set WAIT_SEC=${sFirst}`,
+    ...backoffSecs.slice(1, -1).map((sec, idx) => `if !FAIL_COUNT! EQU ${idx + 2} set WAIT_SEC=${sec}`),
+  ];
+  const escapedNode = escapeCmdValue(nodePath);
+  const escapedEntry = escapeCmdValue(entryPath);
+  const escapedUserHome = escapeCmdValue(userHome);
+  const escapedProfileHome = escapeCmdValue(profileHome);
   const escapedLog = escapeCmdValue(logPath);
 
   // Uses ping -n (Session 0 safe; timeout.exe fails when stdin is redirected).
-  // Fast bounded backoff prevents long retry stalls after power loss or network flap.
+  // Path variables are assigned before EnableDelayedExpansion so paths containing '!' stay intact.
+  // Epoch timestamp offset (1700000000) is locale-independent, midnight-safe, and avoids 32-bit overflow until 2091.
+  // service.log rotates to service.log.1 before each start when exceeding maxLogBytes (bounded 2-file cap).
   return [
     "@echo off",
     WIN_MARKER,
-    "setlocal EnableDelayedExpansion",
-    `set "USERPROFILE=${escapeCmdValue(userHome)}"`,
-    `set "HOME=${escapeCmdValue(userHome)}"`,
-    `set "LOCALMCP_RUNTIME_DIR=${escapeCmdValue(profileHome)}"`,
+    "setlocal",
+    `set "USERPROFILE=${escapedUserHome}"`,
+    `set "HOME=${escapedUserHome}"`,
+    `set "LOCALMCP_RUNTIME_DIR=${escapedProfileHome}"`,
+    `set "NODE_BIN=${escapedNode}"`,
+    `set "ENTRY_SCRIPT=${escapedEntry}"`,
+    `set "LOG_FILE=${escapedLog}"`,
+    'set "TS_FILE=%LOCALMCP_RUNTIME_DIR%\\.service-ts.tmp"',
     'set "LOCALMCP_PRELOGIN_HEADLESS=1"',
     'set "ALLOW_GUI=0"',
     'set "ALLOW_SCREENSHOT=0"',
     'set "ALLOW_OPEN=0"',
-    `cd /d "${escapeCmdValue(profileHome)}"`,
+    'cd /d "%LOCALMCP_RUNTIME_DIR%"',
+    "setlocal EnableDelayedExpansion",
     "set /a FAIL_COUNT=0",
     ":run_loop",
-    `echo [%DATE% %TIME%] [service] starting LocalMCP headless runtime >> "${escapedLog}"`,
-    `"${escapeCmdValue(nodePath)}" --optimize-for-size "${escapeCmdValue(entryPath)}" --resume --foreground${profileArg} --lang ${safeLang} >> "${escapedLog}" 2>&1`,
+    'if exist "%LOG_FILE%" (',
+    `  for %%F in ("%LOG_FILE%") do if %%~zF GTR ${maxLogBytes} (`,
+    '    if exist "%LOG_FILE%.1" del /f /q "%LOG_FILE%.1" >nul 2>&1',
+    '    move /y "%LOG_FILE%" "%LOG_FILE%.1" >nul 2>&1',
+    "  )",
+    ")",
+    'set "START_TS=0"',
+    '"%NODE_BIN%" -p "Math.floor(Date.now()/1000)-1700000000" > "%TS_FILE%" 2>nul',
+    'if exist "%TS_FILE%" (',
+    '  set /p START_TS=<"%TS_FILE%"',
+    '  del /f /q "%TS_FILE%" >nul 2>&1',
+    ")",
+    'echo [%DATE% %TIME%] [service] starting LocalMCP headless runtime >> "%LOG_FILE%"',
+    `"%NODE_BIN%" --optimize-for-size "%ENTRY_SCRIPT%" --resume --foreground${profileArg} --lang ${safeLang} >> "%LOG_FILE%" 2>&1`,
     "set EXIT_CODE=!ERRORLEVEL!",
-    "if !EXIT_CODE! EQU 0 (",
+    'set "END_TS=0"',
+    '"%NODE_BIN%" -p "Math.floor(Date.now()/1000)-1700000000" > "%TS_FILE%" 2>nul',
+    'if exist "%TS_FILE%" (',
+    '  set /p END_TS=<"%TS_FILE%"',
+    '  del /f /q "%TS_FILE%" >nul 2>&1',
+    ")",
+    "set /a RUN_SEC=0",
+    "if defined START_TS if defined END_TS if !START_TS! GTR 0 if !END_TS! GEQ !START_TS! set /a RUN_SEC=END_TS-START_TS",
+    `if !EXIT_CODE! EQU 0 (`,
+    "  set /a FAIL_COUNT=0",
+    `) else if !RUN_SEC! GEQ ${healthyResetSec} (`,
     "  set /a FAIL_COUNT=0",
     ") else (",
     "  set /a FAIL_COUNT+=1",
     ")",
-    `set WAIT_SEC=${sMax}`,
-    `if !FAIL_COUNT! LEQ 1 set WAIT_SEC=${s1}`,
-    `if !FAIL_COUNT! EQU 2 set WAIT_SEC=${s2}`,
-    `if !FAIL_COUNT! EQU 3 set WAIT_SEC=${s3}`,
+    ...backoffLines,
     "set /a PING_COUNT=WAIT_SEC+1",
-    `echo [%DATE% %TIME%] [service] exited code=!EXIT_CODE! fail_count=!FAIL_COUNT!, restarting in !WAIT_SEC!s >> "${escapedLog}"`,
+    'echo [%DATE% %TIME%] [service] exited code=!EXIT_CODE! run_sec=!RUN_SEC! fail_count=!FAIL_COUNT!, restarting in !WAIT_SEC!s >> "%LOG_FILE%"',
     "ping -n !PING_COUNT! 127.0.0.1 >nul",
     "goto run_loop",
+    "endlocal",
     "endlocal",
     "",
   ].join("\r\n");
@@ -253,8 +311,9 @@ function manageWindowsService(command, t, opts = {}) {
   }
 
   fsMod.mkdirSync(profileHome, { recursive: true });
-  const scriptContent = buildWindowsLauncherScript({ nodePath, entryPath, userHome, profileHome, profile, lang, logPath });
-  const xmlContent = buildWindowsTaskXml({ taskName, scriptPath, workingDir: profileHome });
+  const policy = opts.policy || DEFAULT_RECOVERY_POLICY;
+  const scriptContent = buildWindowsLauncherScript({ nodePath, entryPath, userHome, profileHome, profile, lang, logPath, policy });
+  const xmlContent = buildWindowsTaskXml({ taskName, scriptPath, workingDir: profileHome, policy });
   fsMod.writeFileSync(scriptPath, scriptContent, "utf8");
   fsMod.writeFileSync(xmlPath, encodeUtf16LeBom(xmlContent));
 

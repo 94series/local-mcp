@@ -281,45 +281,165 @@ export async function ensureTsfunnelCli(homeDir, { env = process.env, fetchFn = 
   return localBin;
 }
 
-function waitForUrl(child, regex, timeoutMs, providerName) {
+function terminateChild(child) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  try {
+    child.kill();
+  } catch {}
+  if (process.platform !== "win32") {
+    const forceTimer = setTimeout(() => {
+      if (child.exitCode === null && child.signalCode === null) {
+        try {
+          child.kill("SIGKILL");
+        } catch {}
+      }
+    }, 2500);
+    forceTimer.unref?.();
+  }
+}
+
+export function createManagedTunnelHandle({ origin, provider, child = null, stop: rawStop = null }) {
+  let stopped = false;
+  let exited = Boolean(child && (child.exitCode !== null || child.signalCode !== null));
+  let exitInfo = exited ? { code: child.exitCode ?? null, signal: child.signalCode ?? null } : null;
+  const listeners = new Set();
+
+  if (child && !exited) {
+    child.once("exit", (code, signal) => {
+      exited = true;
+      exitInfo = { code: code ?? null, signal: signal ?? null };
+      if (stopped) return;
+      for (const cb of [...listeners]) {
+        try {
+          cb(exitInfo);
+        } catch {}
+      }
+      listeners.clear();
+    });
+  }
+
+  return {
+    origin,
+    provider,
+    child,
+    stop: () => {
+      if (stopped) return;
+      stopped = true;
+      listeners.clear();
+      if (typeof rawStop === "function") {
+        try {
+          rawStop();
+        } catch {}
+      } else {
+        terminateChild(child);
+      }
+    },
+    onExit: (cb) => {
+      if (typeof cb !== "function" || stopped) return () => {};
+      if (exited) {
+        queueMicrotask(() => {
+          if (!stopped) cb(exitInfo || { code: null, signal: null });
+        });
+        return () => {};
+      }
+      listeners.add(cb);
+      return () => {
+        listeners.delete(cb);
+      };
+    },
+  };
+}
+
+export function buildSshTunnelArgs(provider, port, platform = process.platform) {
+  const knownHostsOpt =
+    platform === "win32" ? "UserKnownHostsFile=NUL" : "UserKnownHostsFile=/dev/null";
+  const common = [
+    "-T",
+    "-o", "BatchMode=yes",
+    "-o", "StrictHostKeyChecking=no",
+    "-o", knownHostsOpt,
+    "-o", "ExitOnForwardFailure=yes",
+    "-o", "ConnectTimeout=15",
+    "-o", "ServerAliveInterval=15",
+    "-o", "ServerAliveCountMax=3",
+    "-R", `80:127.0.0.1:${port}`,
+  ];
+  if (provider === "localhost_run") {
+    return ["-p", "2222", ...common, "nokey@localhost.run"];
+  }
+  return [...common, "proxy.tunnl.gg"];
+}
+
+export function waitForUrl(child, regex, timeoutMs, providerName) {
   return new Promise((resolve, reject) => {
     let settled = false;
     let lastLine = "";
+    const buffers = { out: "", err: "" };
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      child.stdout?.off?.("data", onOut);
+      child.stderr?.off?.("data", onErr);
+      child.off?.("error", onError);
+      child.off?.("exit", onExit);
+      // Keep draining pipes after URL discovery so verbose tunnel output cannot fill the OS buffer and deadlock.
+      child.stdout?.resume?.();
+      child.stderr?.resume?.();
+    };
+
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
-      try { child.kill(); } catch {}
+      cleanup();
+      terminateChild(child);
       reject(new Error(`${providerName} timed out${lastLine ? `: ${lastLine}` : ""}`));
     }, timeoutMs);
 
-    const onChunk = (buf) => {
-      const text = buf.toString("utf8");
-      for (const line of text.split(/\r?\n/)) {
+    const inspectChunk = (channel, buf) => {
+      buffers[channel] += buf.toString("utf8");
+      const lines = buffers[channel].split(/\r?\n/);
+      buffers[channel] = lines.pop() || "";
+      for (const line of lines) {
         const trimmed = line.trim();
         if (trimmed) lastLine = trimmed.slice(0, 160);
         const match = trimmed.match(regex);
         if (match && !settled) {
           settled = true;
-          clearTimeout(timer);
+          cleanup();
+          resolve(match[0].replace(/\/+$/, ""));
+          return;
+        }
+      }
+      const tail = buffers[channel].trim();
+      if (tail && !settled) {
+        const match = tail.match(regex);
+        if (match) {
+          settled = true;
+          cleanup();
           resolve(match[0].replace(/\/+$/, ""));
         }
       }
     };
 
-    child.stdout?.on("data", onChunk);
-    child.stderr?.on("data", onChunk);
-    child.once("error", (err) => {
+    const onOut = (buf) => inspectChunk("out", buf);
+    const onErr = (buf) => inspectChunk("err", buf);
+    const onError = (err) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      cleanup();
       reject(err);
-    });
-    child.once("exit", (code) => {
+    };
+    const onExit = (code) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      cleanup();
       reject(new Error(`${providerName} exited (${code ?? "signal"})${lastLine ? `: ${lastLine}` : ""}`));
-    });
+    };
+
+    child.stdout?.on("data", onOut);
+    child.stderr?.on("data", onErr);
+    child.once("error", onError);
+    child.once("exit", onExit);
   });
 }
 
@@ -376,12 +496,12 @@ async function spawnCloudflaredWithFallback({
         child,
         origin,
         stop: () => {
-          try { child.kill(); } catch {}
+          terminateChild(child);
           closeRelay();
         },
       };
     } catch (err) {
-      try { child.kill(); } catch {}
+      terminateChild(child);
       closeRelay();
       throw err;
     }
@@ -428,38 +548,21 @@ async function spawnCloudflaredWithFallback({
 
 async function startSingleProvider(provider, config, port, homeDir) {
   const tunnelEnv = buildCleanTunnelEnv();
-  const knownHostsOpt =
-    process.platform === "win32" ? "UserKnownHostsFile=NUL" : "UserKnownHostsFile=/dev/null";
 
   if (provider === "tunnl_gg") {
     const child = spawn(
       resolveSshBinary(),
-      [
-        "-o", "StrictHostKeyChecking=no",
-        "-o", knownHostsOpt,
-        "-o", "ExitOnForwardFailure=yes",
-        "-o", "ServerAliveInterval=30",
-        "-R", `80:127.0.0.1:${port}`,
-        "proxy.tunnl.gg",
-      ],
+      buildSshTunnelArgs("tunnl_gg", port, process.platform),
       { env: tunnelEnv, stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
     );
     const origin = await waitForUrl(child, /https:\/\/[a-z0-9.-]+\.tunnl\.gg/i, 20000, "tunnl_gg");
-    return { origin, provider, stop: () => { try { child.kill(); } catch {} } };
+    return createManagedTunnelHandle({ origin, provider, child });
   }
 
   if (provider === "localhost_run") {
     const child = spawn(
       resolveSshBinary(),
-      [
-        "-p", "2222",
-        "-o", "StrictHostKeyChecking=no",
-        "-o", knownHostsOpt,
-        "-o", "ExitOnForwardFailure=yes",
-        "-o", "ServerAliveInterval=30",
-        "-R", `80:127.0.0.1:${port}`,
-        "nokey@localhost.run",
-      ],
+      buildSshTunnelArgs("localhost_run", port, process.platform),
       { env: tunnelEnv, stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
     );
     const origin = await waitForUrl(
@@ -468,7 +571,7 @@ async function startSingleProvider(provider, config, port, homeDir) {
       20000,
       "localhost_run",
     );
-    return { origin, provider, stop: () => { try { child.kill(); } catch {} } };
+    return createManagedTunnelHandle({ origin, provider, child });
   }
 
   if (provider === "cloudflare_quick") {
@@ -490,7 +593,7 @@ async function startSingleProvider(provider, config, port, homeDir) {
       tunnelEnv,
       config,
     });
-    return { origin: res.origin, provider, stop: res.stop };
+    return createManagedTunnelHandle({ origin: res.origin, provider, child: res.child, stop: res.stop });
   }
 
   if (provider === "cloudflare_auth") {
@@ -545,14 +648,15 @@ async function startSingleProvider(provider, config, port, homeDir) {
         },
       });
       res.child.once("exit", () => lease.release());
-      return {
+      return createManagedTunnelHandle({
         origin: `https://${host}`,
         provider,
+        child: res.child,
         stop: () => {
           res.stop();
           lease.release();
         },
-      };
+      });
     } catch (err) {
       lease.release();
       throw err;
@@ -609,14 +713,15 @@ async function startSingleProvider(provider, config, port, homeDir) {
       lease.renew({ childPid: child.pid, port });
       child.once("exit", () => lease.release());
       await waitForUrl(child, /start proxy success/i, 20000, "frp_custom");
-      return {
+      return createManagedTunnelHandle({
         origin: `https://${domain}`,
         provider,
+        child,
         stop: () => {
-          try { child.kill(); } catch {}
+          terminateChild(child);
           lease.release();
         },
-      };
+      });
     } catch (err) {
       lease.release();
       throw err;
@@ -751,14 +856,15 @@ async function startSingleProvider(provider, config, port, homeDir) {
         }
         await new Promise((r) => setTimeout(r, 3000));
       }
-      return {
+      return createManagedTunnelHandle({
         origin,
         provider,
+        child,
         stop: () => {
-          try { child.kill(); } catch {}
+          terminateChild(child);
           lease.release();
         },
-      };
+      });
     } catch (err) {
       lease.release();
       throw err;

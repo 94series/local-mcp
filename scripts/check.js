@@ -198,7 +198,7 @@ if (existsSync(webDistDir)) {
 }
 
 if (process.platform === "win32") {
-  for (const psFile of ["scripts/install.ps1", "desktop/win-uninstall-cleanup.ps1"]) {
+  for (const psFile of ["scripts/install.ps1", "scripts/windows-prelogin-service.ps1", "desktop/win-uninstall-cleanup.ps1"]) {
     if (!existsSync(psFile)) continue;
     const astRes = spawnSync(
       "powershell.exe",

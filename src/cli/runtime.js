@@ -25,6 +25,118 @@ const {
 
 export const home = path.join(os.homedir(), ".local-mcp");
 export const entry = fileURLToPath(new URL("../../bin/cli.js", import.meta.url));
+export const TUNNEL_RECOVERY_POLICY = Object.freeze({
+  backoffMs: Object.freeze([2000, 4000, 8000, 15000]),
+  healthyResetMs: 30000,
+});
+function computeTunnelBackoffMs(consecutiveFailures, policy = TUNNEL_RECOVERY_POLICY) {
+  const steps = Array.isArray(policy?.backoffMs) && policy.backoffMs.length
+    ? policy.backoffMs
+    : TUNNEL_RECOVERY_POLICY.backoffMs;
+  const idx = Math.max(0, Math.min(steps.length - 1, Math.floor(Number(consecutiveFailures) || 1) - 1));
+  return steps[idx];
+}
+export function createTunnelSupervisor({
+  initialHandle,
+  startTunnelFn,
+  onReconnected,
+  onDowngraded,
+  onStatus,
+  onError,
+  policy = TUNNEL_RECOVERY_POLICY,
+  setTimer = setTimeout,
+  clearTimer = clearTimeout,
+  now = () => Date.now(),
+}) {
+  let currentHandle = initialHandle || null;
+  let stopped = false;
+  let retryTimer = null;
+  let unsubscribe = null;
+  let failures = 0;
+  let connectedAt = now();
+  let generation = 0;
+
+  const clearRetry = () => {
+    if (retryTimer !== null) {
+      clearTimer(retryTimer);
+      retryTimer = null;
+    }
+  };
+
+  const scheduleRetry = (gen, reason) => {
+    if (stopped || gen !== generation) return;
+    clearRetry();
+    failures += 1;
+    const waitMs = computeTunnelBackoffMs(failures, policy);
+    onStatus?.(`Tunnel disconnected (${reason}); reconnecting in ${Math.max(1, Math.round(waitMs / 1000))}s (attempt ${failures})...`);
+    retryTimer = setTimer(async () => {
+      retryTimer = null;
+      if (stopped || gen !== generation) return;
+      try {
+        const next = await startTunnelFn();
+        if (stopped || gen !== generation) {
+          try { next?.stop?.(); } catch {}
+          return;
+        }
+        currentHandle = next;
+        connectedAt = now();
+        if (!next || next.provider === "local") {
+          onDowngraded?.(next);
+          return;
+        }
+        onReconnected?.(next);
+        watch(next);
+      } catch (err) {
+        if (stopped || gen !== generation) return;
+        onError?.(err);
+        scheduleRetry(gen, err?.message || "retry failed");
+      }
+    }, waitMs);
+    retryTimer?.unref?.();
+  };
+
+  const watch = (handle) => {
+    if (unsubscribe) {
+      try { unsubscribe(); } catch {}
+      unsubscribe = null;
+    }
+    if (!handle || typeof handle.onExit !== "function") return;
+    const gen = ++generation;
+    unsubscribe = handle.onExit((info) => {
+      unsubscribe = null;
+      if (stopped || gen !== generation) return;
+      try { handle.stop?.(); } catch {}
+      currentHandle = null;
+      if (now() - connectedAt >= Number(policy?.healthyResetMs ?? TUNNEL_RECOVERY_POLICY.healthyResetMs)) {
+        failures = 0;
+      }
+      const reason = info?.signal ? `signal ${info.signal}` : `code ${info?.code ?? "unknown"}`;
+      scheduleRetry(gen, reason);
+    });
+  };
+
+  if (currentHandle && currentHandle.provider !== "local") {
+    watch(currentHandle);
+  }
+
+  return {
+    getHandle: () => currentHandle,
+    getFailures: () => failures,
+    isStopped: () => stopped,
+    stop: () => {
+      if (stopped) return;
+      stopped = true;
+      generation += 1;
+      clearRetry();
+      if (unsubscribe) {
+        try { unsubscribe(); } catch {}
+        unsubscribe = null;
+      }
+      try { currentHandle?.stop?.(); } catch {}
+      currentHandle = null;
+    },
+  };
+}
 export function resolveCliDesktopCapabilities({ platform = process.platform, mode = "read", env = process.env } = {}) {
   const enabled = env.LOCALMCP_PRELOGIN_HEADLESS === "1" ? "0" : platform === "linux" && mode === "full" && isLinuxDesktopEnabled(env) ? "1" : "0";
   return {
@@ -311,10 +423,12 @@ async function runServer(config, profileHome = home, instanceId = "cli", t = (en
   }
 
   let tunnelHandle = null;
+  let tunnelSupervisor = null;
   let url = "http://127.0.0.1:" + boundPort + "/mcp";
   let activeProvider = "local";
   const cleanupAll = () => {
-    try { tunnelHandle?.stop?.(); } catch {}
+    try { tunnelSupervisor?.stop?.(); } catch {}
+    try { if (!tunnelSupervisor) tunnelHandle?.stop?.(); } catch {}
     unregisterActiveInstancePort({ coordDir, instanceKey: profileHome, pid: process.pid });
   };
   process.once("SIGTERM", () => { cleanupAll(); process.exit(0); });
@@ -332,6 +446,40 @@ async function runServer(config, profileHome = home, instanceId = "cli", t = (en
     port: boundPort,
     provider: activeProvider,
   });
+
+  const applyTunnelState = (handle) => {
+    tunnelHandle = handle;
+    activeProvider = handle?.provider || "local";
+    if (activeProvider === "local") {
+      isLocal = true;
+      url = `http://127.0.0.1:${boundPort}/mcp`;
+      serverConfig.state.connectionMode = "local";
+      serverConfig.state.publicMcpUrl = "";
+      serverConfig.state.quickTunnel = false;
+    } else {
+      isLocal = false;
+      url = `${handle.origin}/mcp?secret-key=${encodeURIComponent(key)}`;
+      serverConfig.state.connectionMode = "tunnel";
+      serverConfig.state.publicMcpUrl = url;
+      serverConfig.state.quickTunnel = isQuickTunnelMode(activeProvider);
+    }
+    const runtimeConfig = { ...config, port: boundPort };
+    const savedCfg = isLocal ? runtimeConfig : { ...runtimeConfig, secretKey: key };
+    save("cli.json", savedCfg, profileHome);
+    save("cli.pid.json", { pid: process.pid, port: boundPort, key, url, provider: activeProvider }, profileHome);
+    registerActiveInstancePort({
+      coordDir,
+      instanceKey: profileHome,
+      pid: process.pid,
+      mode: "cli",
+      instanceId,
+      deviceId: serverConfig.state.deviceId || "",
+      dataDir: profileHome,
+      port: boundPort,
+      provider: activeProvider,
+      publicOrigin: isLocal ? "" : (handle?.origin || ""),
+    });
+  };
 
   try {
     if (!isLocal) {
@@ -358,35 +506,26 @@ async function runServer(config, profileHome = home, instanceId = "cli", t = (en
         onStatus: reportInfo,
       };
       tunnelHandle = await startTunnel(tunnelConfig, boundPort, profileHome);
-      activeProvider = tunnelHandle.provider;
-      if (activeProvider === "local") {
-        isLocal = true;
-        url = `http://127.0.0.1:${boundPort}/mcp`;
-        serverConfig.state.connectionMode = "local";
-        serverConfig.state.publicMcpUrl = "";
-        serverConfig.state.quickTunnel = false;
-      } else {
-        url = `${tunnelHandle.origin}/mcp?secret-key=${encodeURIComponent(key)}`;
-        serverConfig.state.publicMcpUrl = url;
-        serverConfig.state.quickTunnel = isQuickTunnelMode(activeProvider);
+      applyTunnelState(tunnelHandle);
+      if (activeProvider !== "local") {
+        tunnelSupervisor = createTunnelSupervisor({
+          initialHandle: tunnelHandle,
+          startTunnelFn: () => startTunnel(tunnelConfig, boundPort, profileHome),
+          onReconnected: (next) => {
+            applyTunnelState(next);
+            reportInfo(`Tunnel reconnected (${next.provider}): ${next.origin}`);
+          },
+          onDowngraded: (next) => {
+            applyTunnelState(next);
+            reportInfo("Tunnel downgraded to local mode; auto-reconnect paused.");
+          },
+          onStatus: reportInfo,
+          onError: (err) => reportInfo(`Tunnel reconnect failed: ${err?.message || err}`),
+        });
       }
+    } else {
+      applyTunnelState(null);
     }
-    const runtimeConfig = { ...config, port: boundPort };
-    const savedCfg = isLocal ? runtimeConfig : { ...runtimeConfig, secretKey: key };
-    save("cli.json", savedCfg, profileHome);
-    save("cli.pid.json", { pid: process.pid, port: boundPort, key, url, provider: activeProvider }, profileHome);
-    registerActiveInstancePort({
-      coordDir,
-      instanceKey: profileHome,
-      pid: process.pid,
-      mode: "cli",
-      instanceId,
-      deviceId: serverConfig.state.deviceId || "",
-      dataDir: profileHome,
-      port: boundPort,
-      provider: activeProvider,
-      publicOrigin: isLocal ? "" : (tunnelHandle?.origin || ""),
-    });
   } catch (error) {
     cleanupAll();
     httpServer.close();
