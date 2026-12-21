@@ -39,16 +39,16 @@ const NATIVE_MCP_ENGINES = new Set([
   "opencode",
 ]);
 
-function atomicWritePrivate(filePath, content) {
+function atomicWritePrivate(filePath, content, { mode = 0o600 } = {}) {
   const dir = path.dirname(filePath);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const tmpPath = `${filePath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
-  writeFileSync(tmpPath, content, { encoding: "utf8", mode: 0o600 });
+  writeFileSync(tmpPath, content, { encoding: "utf8", mode });
   try {
     renameSync(tmpPath, filePath);
   } catch {
     try {
-      writeFileSync(filePath, content, { encoding: "utf8", mode: 0o600 });
+      writeFileSync(filePath, content, { encoding: "utf8", mode });
     } finally {
       try { rmSync(tmpPath, { force: true }); } catch {}
     }
@@ -544,12 +544,56 @@ function toTomlValue(value) {
   return '""';
 }
 
-export function codexExecConfigArgs(threadConfig = {}) {
+const SENSITIVE_CLI_ENV_KEY_RE = /(?:^|_)(?:secret|token|key|password|passwd|pass|auth|cookie|credential|bearer)(?:$|_)/i;
+
+export function buildCodexExecLaunchConfig(threadConfig = {}) {
   const args = [];
+  const cliEnv = {};
+  let headerIdx = 0;
   for (const [key, value] of Object.entries(threadConfig || {})) {
+    if (key.endsWith(".env") && value && typeof value === "object" && !Array.isArray(value)) {
+      const serverPrefix = key.slice(0, -".env".length);
+      const safeInlineEnv = {};
+      const secretEnvVars = [];
+      for (const [envKey, envVal] of Object.entries(value)) {
+        if (typeof envVal !== "string") continue;
+        if (SENSITIVE_CLI_ENV_KEY_RE.test(envKey)) {
+          cliEnv[envKey] = envVal;
+          secretEnvVars.push(envKey);
+        } else {
+          safeInlineEnv[envKey] = envVal;
+        }
+      }
+      if (Object.keys(safeInlineEnv).length > 0) {
+        args.push("-c", `${key}=${toTomlValue(safeInlineEnv)}`);
+      }
+      if (secretEnvVars.length > 0) {
+        args.push("-c", `${serverPrefix}.env_vars=${toTomlValue(secretEnvVars)}`);
+      }
+      continue;
+    }
+    if (key.endsWith(".http_headers") && value && typeof value === "object" && !Array.isArray(value)) {
+      const serverPrefix = key.slice(0, -".http_headers".length);
+      const envHttpHeaders = {};
+      for (const [hdrName, hdrVal] of Object.entries(value)) {
+        if (typeof hdrVal !== "string") continue;
+        headerIdx += 1;
+        const envVarName = `LOCALMCP_CODEX_MCP_HDR_${headerIdx}`;
+        cliEnv[envVarName] = hdrVal;
+        envHttpHeaders[hdrName] = envVarName;
+      }
+      if (Object.keys(envHttpHeaders).length > 0) {
+        args.push("-c", `${serverPrefix}.env_http_headers=${toTomlValue(envHttpHeaders)}`);
+      }
+      continue;
+    }
     args.push("-c", `${key}=${toTomlValue(value)}`);
   }
-  return args;
+  return { args, cliEnv };
+}
+
+export function codexExecConfigArgs(threadConfig = {}) {
+  return buildCodexExecLaunchConfig(threadConfig).args;
 }
 
 export function buildCodexLaunchInjection({
@@ -562,11 +606,12 @@ export function buildCodexLaunchInjection({
   const resolvedCodexHome = codexHome || String(env?.CODEX_HOME || "").trim() || path.join(homeDir || os.homedir(), ".codex");
   const ownerStdioNames = readCodexStdioServerNames(resolvedCodexHome);
   const threadConfig = codexBotToolsThreadConfig(servers, ownerStdioNames);
-  const cliConfigArgs = codexExecConfigArgs(threadConfig);
+  const execLaunch = buildCodexExecLaunchConfig(threadConfig);
   const developerInstructions = String(instructionsText || "").trim();
   return {
     threadConfig,
-    cliConfigArgs,
+    cliConfigArgs: execLaunch.args,
+    cliEnv: execLaunch.cliEnv,
     developerInstructions,
     ownerStdioNames,
   };
@@ -697,11 +742,13 @@ export function writeFolderContextFile(cwd, relPath, label, rawText) {
   if (!isRealSubpath(realCwd, target)) return false;
 
   let existing = null;
+  let existingMode = null;
   if (existsSync(target)) {
     try {
       const info = lstatSync(target);
       if (info.isSymbolicLink() || !info.isFile()) return false;
       existing = readFileSync(target, "utf8");
+      if (typeof info.mode === "number") existingMode = info.mode & 0o777;
     } catch {
       return false;
     }
@@ -720,7 +767,7 @@ export function writeFolderContextFile(cwd, relPath, label, rawText) {
       nextContent = `${existing.trimEnd()}\n\n${block}\n`;
     }
   }
-  atomicWritePrivate(target, nextContent);
+  atomicWritePrivate(target, nextContent, existingMode ? { mode: existingMode } : undefined);
   return true;
 }
 
@@ -735,10 +782,12 @@ export function removeFolderContextFile(cwd, relPath, label) {
   const target = path.join(realCwd, relPath);
   if (!existsSync(target)) return false;
   let existing;
+  let existingMode = null;
   try {
     const info = lstatSync(target);
     if (info.isSymbolicLink() || !info.isFile()) return false;
     existing = readFileSync(target, "utf8");
+    if (typeof info.mode === "number") existingMode = info.mode & 0o777;
   } catch {
     return false;
   }
@@ -756,7 +805,7 @@ export function removeFolderContextFile(cwd, relPath, label) {
   if (blankBefore && (end === existing.length || blankAfter)) {
     start -= blankBefore[1].length;
   }
-  atomicWritePrivate(target, existing.slice(0, start) + existing.slice(end));
+  atomicWritePrivate(target, existing.slice(0, start) + existing.slice(end), existingMode ? { mode: existingMode } : undefined);
   return true;
 }
 

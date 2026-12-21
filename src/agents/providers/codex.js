@@ -396,6 +396,7 @@ export function createCodexAdapter({
         args.push("-c", `approval_policy=${JSON.stringify(String(mode).trim())}`);
       }
       let execCleanup = null;
+      let spawnEnv = effectiveEnv;
       if (botContext) {
         const botId = String(botContext.botId || "").trim();
         const localMcp = buildLocalMcpStdioServer({
@@ -417,14 +418,29 @@ export function createCodexAdapter({
           env: effectiveEnv,
         });
         args.push(...injected.cliConfigArgs);
+        if (injected.cliEnv && Object.keys(injected.cliEnv).length > 0) {
+          spawnEnv = { ...effectiveEnv, ...injected.cliEnv };
+        }
       }
       if (resolvedCwd) args.push("-C", resolvedCwd);
       args.push(prompt);
-      const child = runSpawnCli({ bin, args, cwd: resolvedCwd || cwd, env: effectiveEnv, taskId, store, parseLine: parseCodexLine });
-      if (execCleanup && typeof child?.once === "function") {
-        child.once("exit", () => {
+      let child;
+      try {
+        child = runSpawnCli({ bin, args, cwd: resolvedCwd || cwd, env: spawnEnv, taskId, store, parseLine: parseCodexLine });
+      } catch (err) {
+        if (execCleanup) {
           try { execCleanup(); } catch {}
-        });
+        }
+        throw err;
+      }
+      if (execCleanup) {
+        if (typeof child?.once === "function") {
+          child.once("exit", () => {
+            try { execCleanup(); } catch {}
+          });
+        } else {
+          try { execCleanup(); } catch {}
+        }
       }
       return {
         pid: child.pid || null,

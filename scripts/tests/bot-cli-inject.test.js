@@ -159,6 +159,32 @@ test("Orca-derived adapters: Claude cmd shim, Codex TOML conflicts, Antigravity 
     assert.ok(codexInj.cliConfigArgs.some((a) => a.startsWith("mcp_servers.localmcp.command=")));
     assert.equal(codexInj.developerInstructions, "[Bot CONTEXT]\nHello Codex");
 
+    // 2b. codex exec CLI args MUST NEVER leak sensitive env secrets or HTTP headers onto OS argv
+    const secretCodexInj = buildCodexLaunchInjection({
+      servers: [
+        {
+          name: "localmcp",
+          command: "node",
+          args: ["stdio.js"],
+          env: { LOCALMCP_BOT_ID: "b1", LOCALMCP_HOST_SECRET_KEY: "super-secret-master-key" },
+        },
+        {
+          name: "privhttp",
+          url: "https://priv.example/mcp",
+          headers: { Authorization: "Bearer secret-http-tok" },
+        },
+      ],
+      instructionsText: "Secret check",
+      codexHome,
+    });
+    const joinedArgv = secretCodexInj.cliConfigArgs.join(" ");
+    assert.equal(joinedArgv.includes("super-secret-master-key"), false, "host secret key must never appear in codex exec argv");
+    assert.equal(joinedArgv.includes("secret-http-tok"), false, "remote MCP auth header must never appear in codex exec argv");
+    assert.ok(joinedArgv.includes('mcp_servers.localmcp.env_vars=["LOCALMCP_HOST_SECRET_KEY"]'));
+    assert.ok(joinedArgv.includes('mcp_servers.privhttp.env_http_headers={ "Authorization" = "LOCALMCP_CODEX_MCP_HDR_1" }'));
+    assert.equal(secretCodexInj.cliEnv.LOCALMCP_HOST_SECRET_KEY, "super-secret-master-key");
+    assert.equal(secretCodexInj.cliEnv.LOCALMCP_CODEX_MCP_HDR_1, "Bearer secret-http-tok");
+
     // 3. Antigravity ACP per-bot scoping & _meta.antigravity.systemPrompt.append
     const srvA = buildAcpLaunchServers({
       engine: "antigravity",
