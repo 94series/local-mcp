@@ -475,6 +475,34 @@ function renderCarousel(rawBody, ctx) {
   return `<div class="md-carousel" data-slide-count="${slides.length}">${slidesHtml}</div>`;
 }
 
+const HIGHLIGHT_CACHE = new Map();
+const MAX_HIGHLIGHT_CACHE = 160;
+const MAX_HIGHLIGHT_CACHE_CHARS = 24 * 1024;
+
+function highlightCodeCached(codeText, lang) {
+  const isLazyFallback =
+    typeof globalThis.__lmcpRequestHighlightRefresh === "function" &&
+    typeof globalThis.__lmcpHighlightCode !== "function";
+  const canCache = !isLazyFallback && codeText.length <= MAX_HIGHLIGHT_CACHE_CHARS;
+  const cacheKey = canCache ? `${lang}\u0000${codeText}` : "";
+  if (canCache && HIGHLIGHT_CACHE.has(cacheKey)) {
+    const cached = HIGHLIGHT_CACHE.get(cacheKey);
+    HIGHLIGHT_CACHE.delete(cacheKey);
+    HIGHLIGHT_CACHE.set(cacheKey, cached);
+    return cached;
+  }
+  const highlighted = highlightCode(codeText, { lang });
+  if (canCache) {
+    HIGHLIGHT_CACHE.set(cacheKey, highlighted);
+    while (HIGHLIGHT_CACHE.size > MAX_HIGHLIGHT_CACHE) {
+      const oldest = HIGHLIGHT_CACHE.keys().next().value;
+      if (oldest === undefined) break;
+      HIGHLIGHT_CACHE.delete(oldest);
+    }
+  }
+  return highlighted;
+}
+
 function renderCode(node, ctx) {
   const rawLang = String(node.lang || "").trim();
   const langMatch = /^[\w-]+/.exec(rawLang);
@@ -491,7 +519,7 @@ function renderCode(node, ctx) {
     : isDiff
     ? renderDiffLines(codeText)
     : lang
-    ? highlightCode(codeText, { lang })
+    ? highlightCodeCached(codeText, lang)
     : escHtml(codeText);
 
   const copyLabel = ctx.copyCodeLabel || "Copy";
@@ -853,6 +881,10 @@ function renderMarkdownInner(source, { copyCodeLabel = "复制代码", resolveLo
 
   const footnotesHtml = renderFootnoteSection(ctx);
   return `${bodyHtml}${footnotesHtml}`;
+}
+
+export function renderMarkdownInnerHtml(source, { copyCodeLabel = "复制代码", resolveLocalImageUrl = null } = {}) {
+  return renderMarkdownInner(source, { copyCodeLabel, resolveLocalImageUrl, inCarousel: false });
 }
 
 export function renderMarkdown(source, { copyCodeLabel = "复制代码", resolveLocalImageUrl = null } = {}) {

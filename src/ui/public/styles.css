@@ -2553,7 +2553,17 @@ html.dark .turn-user-toggle {
   font-size: 13px;
 }
 
-.turn-assistant.is-streaming .md-prose > :last-child::after {
+.turn-assistant.is-streaming .md-prose > p:last-child::after,
+.turn-assistant.is-streaming .md-prose > h1:last-child::after,
+.turn-assistant.is-streaming .md-prose > h2:last-child::after,
+.turn-assistant.is-streaming .md-prose > h3:last-child::after,
+.turn-assistant.is-streaming .md-prose > h4:last-child::after,
+.turn-assistant.is-streaming .md-prose > h5:last-child::after,
+.turn-assistant.is-streaming .md-prose > h6:last-child::after,
+.turn-assistant.is-streaming .md-prose > ul:last-child > li:last-child::after,
+.turn-assistant.is-streaming .md-prose > ol:last-child > li:last-child::after,
+.turn-assistant.is-streaming .md-prose > blockquote:last-child > p:last-child::after,
+.turn-assistant.is-streaming .md-prose > .md-code-card:last-child .md-pre code::after {
   content: "";
   display: inline-block;
   width: 6px;

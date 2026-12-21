@@ -123,7 +123,7 @@ import {
   resolveTimelineEmptyHint,
   resolveUiLocale,
 } from "/assets/copy.js";
-import { escHtml as esc, parseFileLink, renderDiffLines, renderMarkdown } from "/assets/markdown.js";
+import { escHtml as esc, parseFileLink, renderDiffLines, renderMarkdown, renderMarkdownInnerHtml } from "/assets/markdown.js";
 import { splitAssistantMemoryCitation } from "/assets/assistant-citation.js";
 import { ensureEngineIconSprite, renderEngineIconMarkup } from "/assets/engine-icons.js";
 import { buildEnvSafeReplacement, detectPotentialSecret } from "/assets/secret-env-helpers.js";
@@ -315,6 +315,14 @@ async function ensureWorkspaceKit() {
               markdownHtmlCache.delete(k);
               invalidated = true;
             }
+          }
+          if (typeof streamingMdCache?.html === "string" && streamingMdCache.html.includes('<pre class="md-pre">')) {
+            streamingMdCache = { key: "", html: "" };
+            invalidated = true;
+          }
+          if (typeof streamingPrefixCache?.prefixInner === "string" && streamingPrefixCache.prefixInner.includes('<pre class="md-pre">')) {
+            streamingPrefixCache = { scopeKey: "", prefixRaw: "", prefixInner: "" };
+            invalidated = true;
           }
           if (invalidated && typeof patchLiveRegions === "function" && state.activeDetail) {
             patchLiveRegions({ forceTimeline: true });
@@ -2104,14 +2112,75 @@ function hydrateDeferredForegroundImages() {
 }
 
 let streamingMdCache = { key: "", html: "" };
+let streamingPrefixCache = { scopeKey: "", prefixRaw: "", prefixInner: "" };
 
-function renderTurnMarkdownCached(detailId, item, baseDir = "", { isStreaming = false } = {}) {
+const UNSAFE_STREAM_SPLIT_RE = /(?:^\[[^\]]+\]:|\[\^|(?:```|~~~)\s*carousel\b|<!--|<\/?(?:details|summary|table|thead|tbody|tr|td|th|div|section|figure|img|a|h[1-6]|p|blockquote|ul|ol|li|pre|code|br|hr)\b)/im;
+const LIST_OR_QUOTE_LINE_RE = /^ {0,3}(?:>|[-*+]\s+|\d+[.)]\s+)/;
+
+function splitStreamingMarkdownPrefix(rawText) {
+  const raw = String(rawText ?? "").replace(/\r\n?/g, "\n");
+  if (raw.length < 240 || UNSAFE_STREAM_SPLIT_RE.test(raw)) return null;
+  const lines = raw.split("\n");
+  let offset = 0;
+  let fenceChar = "";
+  let fenceLen = 0;
+  let prevNonEmptyLine = "";
+  let hasContentBefore = false;
+  let lastSafeSplit = -1;
+  let prevLineWasBlank = false;
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const lineEnd = offset + line.length + (i < lines.length - 1 ? 1 : 0);
+    const trimmed = line.trim();
+    const fenceMatch = line.match(/^ {0,3}(`{3,}|~{3,})/);
+    if (fenceMatch) {
+      const run = fenceMatch[1];
+      if (!fenceChar) {
+        fenceChar = run[0];
+        fenceLen = run.length;
+      } else if (run[0] === fenceChar && run.length >= fenceLen && /^\s*$/.test(line.slice(fenceMatch[0].length))) {
+        fenceChar = "";
+        fenceLen = 0;
+      }
+    }
+    if (prevLineWasBlank && !fenceChar && hasContentBefore && trimmed) {
+      const looksDependent =
+        LIST_OR_QUOTE_LINE_RE.test(line) ||
+        /^ {2,}\S/.test(line) ||
+        LIST_OR_QUOTE_LINE_RE.test(prevNonEmptyLine);
+      if (!looksDependent && offset >= 64) {
+        lastSafeSplit = offset;
+      }
+    }
+    if (!trimmed) {
+      prevLineWasBlank = true;
+    } else {
+      prevLineWasBlank = false;
+      hasContentBefore = true;
+      prevNonEmptyLine = line;
+    }
+    offset = lineEnd;
+  }
+  if (lastSafeSplit < 64) return null;
+  const prefixRaw = raw.slice(0, lastSafeSplit);
+  const tailRaw = raw.slice(lastSafeSplit);
+  if (!tailRaw.trim()) return null;
+  return { prefixRaw, tailRaw };
+}
+
+function renderTurnMarkdownCached(
+  detailId,
+  item,
+  baseDir = "",
+  { isStreaming = false, preSplitText = undefined } = {}
+) {
   const copyLbl = UI_COPY.session.copyCode || "";
   const seqKey = item?.seq !== undefined && item?.seq !== null ? String(item.seq) : "";
   const effectiveBase =
     baseDir || (state.activeDetail?.id === detailId ? state.activeDetail?.cwd : "") || getActiveWorkspaceCwd() || "";
   const mobileFlag = `${isMobileContainerEnv() ? "m" : "w"}:${isAppInBackground() ? "bg" : "fg"}`;
-  const key = `${detailId}|${seqKey}|${item?.kind || ""}|${copyLbl}|${effectiveBase}|${mobileFlag}|${isStreaming ? "stream" : "settled"}|${hashTextFnv1a(item?.text || "")}`;
+  const scopeKey = `${detailId}|${seqKey}|${item?.kind || ""}|${copyLbl}|${effectiveBase}|${mobileFlag}`;
+  const key = `${scopeKey}|${isStreaming ? "stream" : "settled"}|${hashTextFnv1a(item?.text || "")}`;
   if (isStreaming && streamingMdCache.key === key) {
     return streamingMdCache.html;
   }
@@ -2121,17 +2190,39 @@ function renderTurnMarkdownCached(detailId, item, baseDir = "", { isStreaming = 
     markdownHtmlCache.set(key, html);
     return html;
   }
-  const visibleText = item?.kind === "assistant"
-    ? splitAssistantMemoryCitation(item.text, { isStreaming }).text
-    : item?.text || "";
-  const html = renderMarkdown(visibleText, {
+  const visibleText =
+    preSplitText !== undefined
+      ? preSplitText
+      : item?.kind === "assistant"
+      ? splitAssistantMemoryCitation(item.text, { isStreaming }).text
+      : item?.text || "";
+  const mdOpts = {
     copyCodeLabel: copyLbl,
     resolveLocalImageUrl: (filePath) => buildMarkdownLocalImageUrl(filePath, effectiveBase),
-  });
+  };
+  let html = "";
   if (isStreaming) {
+    const parts = splitStreamingMarkdownPrefix(visibleText);
+    if (parts) {
+      let prefixInner = "";
+      if (
+        streamingPrefixCache.scopeKey === scopeKey &&
+        streamingPrefixCache.prefixRaw === parts.prefixRaw
+      ) {
+        prefixInner = streamingPrefixCache.prefixInner;
+      } else {
+        prefixInner = renderMarkdownInnerHtml(parts.prefixRaw, mdOpts);
+        streamingPrefixCache = { scopeKey, prefixRaw: parts.prefixRaw, prefixInner };
+      }
+      const tailInner = renderMarkdownInnerHtml(parts.tailRaw, mdOpts);
+      html = prefixInner || tailInner ? `<div class="md-prose">${prefixInner}${tailInner}</div>` : "";
+    } else {
+      html = renderMarkdown(visibleText, mdOpts);
+    }
     streamingMdCache = { key, html };
     return html;
   }
+  html = renderMarkdown(visibleText, mdOpts);
   markdownHtmlCache.set(key, html);
   while (markdownHtmlCache.size > MAX_MD_CACHE) {
     const oldestKey = markdownHtmlCache.keys().next().value;
@@ -6773,6 +6864,7 @@ async function resetWorkbenchForNativeOriginSwitch(nextDeviceId = "", { hasPendi
   roomDetailCache.clear();
   markdownHtmlCache.clear();
   streamingMdCache = { key: "", html: "" };
+  streamingPrefixCache = { scopeKey: "", prefixRaw: "", prefixInner: "" };
   state.stepDetailCache.clear();
   state.shellChunksById.clear();
   wkDisposeMedia(state.openFile, { clearCache: true });
@@ -10492,7 +10584,14 @@ function patchDetailPaneOnly({ skipHistorySync = false } = {}) {
     if (existingTimeline.dataset.roomTimelineSig !== nextRoomTimelineSig) {
       const nearBottom = existingTimeline.scrollHeight - existingTimeline.scrollTop - existingTimeline.clientHeight < 96;
       const prevTop = existingTimeline.scrollTop;
-      existingTimeline.innerHTML = nextRoomTimelineHtml;
+      const patchedInPlace = patchRoomTimelineInPlace(
+        existingTimeline,
+        String(state.activeRoomId || ""),
+        nextRoomTimelineHtml
+      );
+      if (!patchedInPlace) {
+        existingTimeline.innerHTML = nextRoomTimelineHtml;
+      }
       existingTimeline.dataset.roomTimelineSig = nextRoomTimelineSig;
       hydrateLocalMarkdownImages(existingTimeline);
       syncBotAvatarHosts(existingTimeline);
@@ -14074,22 +14173,42 @@ function scheduleLiveHeartbeat() {
   }, intervalMs);
 }
 
+const STREAM_DELTA_MIN_INTERVAL_MS = 48;
 let pendingDeltaPatchRaf = 0;
+let pendingDeltaPatchTimer = 0;
+let lastDeltaPatchAtMs = 0;
+
+function flushCoalescedDeltaPatch() {
+  pendingDeltaPatchRaf = 0;
+  lastDeltaPatchAtMs = nowPerfMs();
+  patchLiveRegions({ timelineChanged: true, incremental: true });
+}
 
 function scheduleCoalescedDeltaPatch({ immediate = false } = {}) {
   if (immediate || typeof requestAnimationFrame !== "function") {
+    if (pendingDeltaPatchTimer) {
+      clearTimeout(pendingDeltaPatchTimer);
+      pendingDeltaPatchTimer = 0;
+    }
     if (pendingDeltaPatchRaf && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(pendingDeltaPatchRaf);
       pendingDeltaPatchRaf = 0;
     }
+    lastDeltaPatchAtMs = nowPerfMs();
     patchLiveRegions({ timelineChanged: true, incremental: true });
     return;
   }
-  if (pendingDeltaPatchRaf) return;
-  pendingDeltaPatchRaf = requestAnimationFrame(() => {
-    pendingDeltaPatchRaf = 0;
-    patchLiveRegions({ timelineChanged: true, incremental: true });
-  });
+  if (pendingDeltaPatchRaf || pendingDeltaPatchTimer) return;
+  const elapsed = nowPerfMs() - lastDeltaPatchAtMs;
+  if (elapsed >= STREAM_DELTA_MIN_INTERVAL_MS) {
+    pendingDeltaPatchRaf = requestAnimationFrame(flushCoalescedDeltaPatch);
+    return;
+  }
+  pendingDeltaPatchTimer = setTimeout(() => {
+    pendingDeltaPatchTimer = 0;
+    if (pendingDeltaPatchRaf) return;
+    pendingDeltaPatchRaf = requestAnimationFrame(flushCoalescedDeltaPatch);
+  }, Math.max(8, Math.ceil(STREAM_DELTA_MIN_INTERVAL_MS - elapsed)));
 }
 
 function scheduleLiveReconnect() {
@@ -17535,7 +17654,10 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
   const split = splitAssistantMemoryCitation(item.text, { isStreaming: isStreamingTail });
   const citationHtml = renderAssistantMemoryCitationMarkup(split.citation);
   const citationSig = hashTextFnv1a(citationHtml);
-  const mdHtml = renderTurnMarkdownCached(detailId, item, "", { isStreaming: isStreamingTail });
+  const mdHtml = renderTurnMarkdownCached(detailId, item, "", {
+    isStreaming: isStreamingTail,
+    preSplitText: split.text,
+  });
   const mdSig = hashTextFnv1a(mdHtml);
   const rawAssistantText = String(item.text || "").trim();
   const showAssistantQuotaRescue = Boolean(
@@ -17650,13 +17772,16 @@ function computeTurnsSignature(detail) {
     if (!it) return "";
     const stepsSig = Array.isArray(it.steps)
       ? it.steps
-          .map(
-            (st) =>
-              `${st.stepId || ""}:${st.stepKind || ""}:${st.variant || ""}:${st.name || ""}:${st.status || ""}:${st.hasDetail ? 1 : 0}:${hashTextFnv1a(st.text || st.preview || st.summary || "")}:${hashTextFnv1a(st.outputPreview || "")}`
-          )
+          .map((st) => {
+            const c = st?.collab;
+            const collabSig = c
+              ? `${c.peerId || ""}:${c.status || ""}:${c.direction || ""}:${c.callCount || 0}:${c.taskCompleted ? 1 : 0}:${hashTextFnv1a(c.replyPreview || c.promptPreview || c.inboundPreview || "")}`
+              : "";
+            return `${st.stepId || ""}:${st.stepKind || ""}:${st.variant || ""}:${st.name || ""}:${st.status || ""}:${st.hasDetail ? 1 : 0}:${hashTextFnv1a(st.text || st.preview || st.summary || "")}:${hashTextFnv1a(st.outputPreview || "")}:${collabSig}`;
+          })
           .join(",")
       : "";
-    return `${it.seq ?? ""}:${it.kind || ""}:${it._optimistic ? 1 : 0}:${it._optimisticStatus || ""}:${it._optimisticStage || ""}:${it.handoffShortId || it.shortId || ""}:${hashTextFnv1a(it._optimisticError || "")}:${it.active ? 1 : 0}:${it.settled ? 1 : 0}:${it.hasFinalOutput ? 1 : 0}:${hashTextFnv1a(it.text || "")}:${hashTextFnv1a(it.latestSummary?.text || "")}:${it.count || 0}:${stepsSig}`;
+    return `${it.seq ?? ""}:${it.kind || ""}:${it.isStageReply ? 1 : 0}:${it._optimistic ? 1 : 0}:${it._optimisticStatus || ""}:${it._optimisticStage || ""}:${it.handoffShortId || it.shortId || ""}:${hashTextFnv1a(it._optimisticError || "")}:${it.active ? 1 : 0}:${it.settled ? 1 : 0}:${it.hasFinalOutput ? 1 : 0}:${it.unrecoveredError ? 1 : 0}:${it.omittedStepsCount || 0}:${it.durationMs || 0}:${it.latestSummary?.variant || ""}:${hashTextFnv1a(it.text || "")}:${hashTextFnv1a(it.latestSummary?.text || "")}:${it.count || 0}:${stepsSig}`;
   });
   return `${detail.id}|${detail.oldestSeq || 0}-${detail.newestSeq || 0}|${items.length}|${detail.hasOlder ? 1 : 0}|${hashTextFnv1a(tailParts.join("|"))}`;
 }
@@ -22884,14 +23009,126 @@ function htmlToElement(html) {
   return tpl.content.firstElementChild;
 }
 
+function getMarkdownImageIdentity(img) {
+  if (!img || typeof img.getAttribute !== "function") return "";
+  return String(
+    img.dataset?.localPath ||
+      img.dataset?.rawSrc ||
+      img.getAttribute("data-local-src") ||
+      img.getAttribute("src") ||
+      ""
+  ).trim();
+}
+
+function preserveHydratedImageStates(curEl, nextEl) {
+  if (!curEl || !nextEl) return false;
+  if (
+    curEl.classList?.contains("md-img-fallback") &&
+    nextEl.tagName === "FIGURE" &&
+    nextEl.classList?.contains("md-figure")
+  ) {
+    const failedPath = curEl.querySelector?.("[data-file-path]")?.dataset?.filePath || "";
+    const nextImg = nextEl.querySelector?.("img.md-img");
+    if (failedPath && nextImg && getMarkdownImageIdentity(nextImg) === failedPath) {
+      return true;
+    }
+  }
+  const curImgs = curEl.querySelectorAll?.("img.md-img");
+  const nextImgs = nextEl.querySelectorAll?.("img.md-img");
+  if (!curImgs || !curImgs.length || !nextImgs || !nextImgs.length) return false;
+  const loadedByKey = new Map();
+  for (const img of curImgs) {
+    const curSrc = String(img.getAttribute("src") || "");
+    if (img.dataset?.imgState === "loaded" || curSrc.startsWith("blob:")) {
+      const key = getMarkdownImageIdentity(img);
+      if (key) loadedByKey.set(key, img);
+    }
+  }
+  if (loadedByKey.size === 0) return false;
+  for (const nextImg of nextImgs) {
+    const key = getMarkdownImageIdentity(nextImg);
+    const prevImg = key ? loadedByKey.get(key) : null;
+    if (!prevImg) continue;
+    const prevSrc = prevImg.getAttribute("src");
+    if (prevSrc) nextImg.setAttribute("src", prevSrc);
+    nextImg.dataset.imgState = prevImg.dataset.imgState || "loaded";
+    const nextHost = nextImg.closest?.("figure.md-figure");
+    if (nextHost && prevImg.dataset.imgState === "loaded") {
+      nextHost.dataset.imgState = "loaded";
+    }
+  }
+  return false;
+}
+
+function patchCodeCardInPlace(curCard, nextCard) {
+  if (!curCard || !nextCard) return false;
+  if (!curCard.classList?.contains("md-code-card") || !nextCard.classList?.contains("md-code-card")) {
+    return false;
+  }
+  const curLang = curCard.querySelector(":scope > .md-code-bar > .md-code-lang");
+  const nextLang = nextCard.querySelector(":scope > .md-code-bar > .md-code-lang");
+  if (curLang && nextLang && curLang.textContent !== nextLang.textContent) {
+    curLang.textContent = nextLang.textContent;
+  }
+  const curCopy = curCard.querySelector(":scope > .md-code-bar > .md-copy-btn");
+  const nextCopy = nextCard.querySelector(":scope > .md-code-bar > .md-copy-btn");
+  if (curCopy && nextCopy) {
+    const nextCopyVal = nextCopy.getAttribute("data-copy") || "";
+    if ((curCopy.getAttribute("data-copy") || "") !== nextCopyVal) {
+      curCopy.setAttribute("data-copy", nextCopyVal);
+    }
+  }
+  const curPre = curCard.querySelector(":scope > .md-pre");
+  const nextPre = nextCard.querySelector(":scope > .md-pre");
+  if (!curPre || !nextPre) return false;
+  if (curPre.className !== nextPre.className) {
+    curPre.className = nextPre.className;
+  }
+  const curCode = curPre.querySelector(":scope > code");
+  const nextCode = nextPre.querySelector(":scope > code");
+  if (!curCode || !nextCode) return false;
+  if (!hasActiveSelectionInside(curCode) && curCode.innerHTML !== nextCode.innerHTML) {
+    curCode.innerHTML = nextCode.innerHTML;
+  }
+  return true;
+}
+
+function patchProseElementInPlace(curEl, nextEl) {
+  if (curEl.tagName === nextEl.tagName && curEl.classList?.contains("md-code-card")) {
+    if (patchCodeCardInPlace(curEl, nextEl)) return;
+  }
+  if (preserveHydratedImageStates(curEl, nextEl)) return;
+  if (
+    curEl.tagName === "FIGURE" &&
+    nextEl.tagName === "FIGURE" &&
+    curEl.classList?.contains("md-figure") &&
+    nextEl.classList?.contains("md-figure")
+  ) {
+    const curImg = curEl.querySelector("img.md-img");
+    const nextImg = nextEl.querySelector("img.md-img");
+    const curCap = curEl.querySelector("figcaption")?.textContent || "";
+    const nextCap = nextEl.querySelector("figcaption")?.textContent || "";
+    if (
+      curImg &&
+      nextImg &&
+      getMarkdownImageIdentity(curImg) === getMarkdownImageIdentity(nextImg) &&
+      curCap === nextCap &&
+      (curImg.dataset?.imgState === "loaded" || String(curImg.getAttribute("src") || "").startsWith("blob:"))
+    ) {
+      return;
+    }
+  }
+  if (curEl.outerHTML !== nextEl.outerHTML) {
+    curEl.replaceWith(nextEl.cloneNode(true));
+  }
+}
+
 function patchProseChildrenIncremental(curProse, nextProse) {
   const curKids = Array.from(curProse.children);
   const nextKids = Array.from(nextProse.children);
   const minLen = Math.min(curKids.length, nextKids.length);
   for (let i = 0; i < minLen; i += 1) {
-    if (curKids[i].outerHTML !== nextKids[i].outerHTML) {
-      curKids[i].replaceWith(nextKids[i].cloneNode(true));
-    }
+    patchProseElementInPlace(curKids[i], nextKids[i]);
   }
   for (let i = minLen; i < nextKids.length; i += 1) {
     curProse.appendChild(nextKids[i].cloneNode(true));
@@ -22899,6 +23136,66 @@ function patchProseChildrenIncremental(curProse, nextProse) {
   for (let i = curKids.length - 1; i >= nextKids.length; i -= 1) {
     curKids[i].remove();
   }
+}
+
+function patchRoomTimelineInPlace(timelineEl, roomId, nextHtml) {
+  const curInner = timelineEl?.querySelector(":scope > .room-timeline-inner");
+  if (!curInner || !roomId || curInner.dataset.roomId !== roomId) return false;
+  const scratch = document.createElement("div");
+  scratch.innerHTML = nextHtml;
+  const nextInner = scratch.querySelector(":scope > .room-timeline-inner");
+  if (!nextInner) return false;
+
+  const getKey = (el) => {
+    if (!el || !el.classList) return "";
+    if (el.classList.contains("room-announcement-bar")) return "meta:announcement";
+    if (el.classList.contains("room-search-bar")) return "meta:search";
+    if (el.classList.contains("empty-state")) return "meta:empty";
+    if (el.dataset?.roomSeq) return `seq:${el.dataset.roomSeq}`;
+    return "";
+  };
+
+  const curKids = Array.from(curInner.children);
+  const nextKids = Array.from(nextInner.children);
+  const curByKey = new Map();
+  const curLiveBars = [];
+  for (const child of curKids) {
+    const key = getKey(child);
+    if (key) curByKey.set(key, child);
+    else if (child.classList?.contains("room-live-bar")) curLiveBars.push(child);
+  }
+  const keepKeys = new Set(nextKids.map(getKey).filter(Boolean));
+  for (const child of curKids) {
+    const key = getKey(child);
+    if (key && !keepKeys.has(key)) {
+      child.remove();
+    }
+  }
+  for (const bar of curLiveBars) {
+    bar.remove();
+  }
+  const activeEl = document.activeElement;
+  for (let i = 0; i < nextKids.length; i += 1) {
+    const nextChild = nextKids[i];
+    const key = getKey(nextChild);
+    const curChild = key ? curByKey.get(key) : null;
+    if (!curChild) {
+      const refNode = curInner.children[i] || null;
+      curInner.insertBefore(nextChild, refNode);
+      continue;
+    }
+    if (key === "meta:search" && activeEl && curChild.contains(activeEl)) {
+      continue;
+    }
+    if (hasActiveSelectionInside(curChild)) {
+      continue;
+    }
+    preserveHydratedImageStates(curChild, nextChild);
+    if (curChild.outerHTML !== nextChild.outerHTML) {
+      curChild.replaceWith(nextChild);
+    }
+  }
+  return true;
 }
 
 function patchStepContainerChildren(curContainer, nextContainer) {
@@ -22963,7 +23260,7 @@ function computeProcessGroupSig(detailId, group, idx) {
         c.canNavigate, c.promptPreview, c.replyPreview, c.inboundPreview, c.taskCompleted]));
     }
     parts.push(
-      `${stepId}:${st?.stepKind || ""}:${st?.status || ""}:${st?.text?.length || 0}:${st?.output?.length || 0}:${st?.preview?.length || 0}:${state.expandedStepDetails.has(stepKey) ? 1 : 0}:${state.expandedCodeBlocks.has(stepKey) ? 1 : 0}:${detailEntry?.loading ? "L" : detailEntry?.data ? "D" : detailEntry?.error ? "E" : "0"}`
+      `${stepId}:${st?.stepKind || ""}:${st?.variant || ""}:${st?.name || ""}:${st?.status || ""}:${hashTextFnv1a(st?.text || "")}:${hashTextFnv1a(st?.output || "")}:${hashTextFnv1a(st?.preview || "")}:${hashTextFnv1a(st?.outputPreview || "")}:${hashTextFnv1a(st?.summary || st?.target || "")}:${state.expandedStepDetails.has(stepKey) ? 1 : 0}:${state.expandedCodeBlocks.has(stepKey) ? 1 : 0}:${detailEntry?.loading ? "L" : detailEntry?.data ? "D" : detailEntry?.error ? "E" : "0"}`
     );
   }
   return hashTextFnv1a(parts.join("|"));
@@ -23258,7 +23555,10 @@ function patchTimelineIncremental(
         }
         existingEl.dataset.citationSig = citationSig;
       }
-      const nextMdHtml = renderTurnMarkdownCached(detail.id, item, "", { isStreaming: isStreamingTail });
+      const nextMdHtml = renderTurnMarkdownCached(detail.id, item, "", {
+        isStreaming: isStreamingTail,
+        preSplitText: split.text,
+      });
       const nextSig = String(hashTextFnv1a(nextMdHtml));
       if (existingEl.dataset.mdSig !== nextSig) {
         const scratch = document.createElement("div");

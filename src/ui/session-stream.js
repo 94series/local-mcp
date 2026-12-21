@@ -27,13 +27,13 @@ export function computeSessionDeltaSignature(session) {
         ? it.steps
             .map(
               (st) =>
-                `${st.stepId || ""}:${st.stepKind || ""}:${st.status || ""}:${st.hasDetail ? 1 : 0}:${hashStrFnv1a(st.summary || st.target || "")}:${hashStrFnv1a(st.text || st.preview || "")}:${hashStrFnv1a(st.outputPreview || "")}`
+                `${st.stepId || ""}:${st.stepKind || ""}:${st.variant || ""}:${st.name || ""}:${st.status || ""}:${st.hasDetail ? 1 : 0}:${hashStrFnv1a(st.summary || st.target || "")}:${hashStrFnv1a(st.text || st.preview || "")}:${hashStrFnv1a(st.outputPreview || "")}`
             )
             .join(",")
         : "";
       const txt = String(it.text || "");
       const latestTxt = it.latestSummary?.text || "";
-      return `${it.seq ?? ""}:${it.kind || ""}:${it.active ? 1 : 0}:${it.settled ? 1 : 0}:${it.hasFinalOutput ? 1 : 0}:${hashStrFnv1a(txt)}:${hashStrFnv1a(latestTxt)}:${stepsSig}`;
+      return `${it.seq ?? ""}:${it.kind || ""}:${it.isStageReply ? 1 : 0}:${it.active ? 1 : 0}:${it.settled ? 1 : 0}:${it.hasFinalOutput ? 1 : 0}:${it.unrecoveredError ? 1 : 0}:${it.count || 0}:${it.thinkingCount || 0}:${it.omittedStepsCount || 0}:${it.durationMs || 0}:${it.latestSummary?.variant || ""}:${hashStrFnv1a(txt)}:${hashStrFnv1a(latestTxt)}:${stepsSig}`;
     })
     .join("|");
   const permId = session.pendingPermission?.requestId || "";
