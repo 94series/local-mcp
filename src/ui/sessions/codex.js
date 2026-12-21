@@ -107,10 +107,10 @@ function processCodexLine(line, state) {
   } else if (obj.type === "event_msg" && obj.payload?.type === "token_count") {
     const info = obj.payload.info;
     const lastU = info?.last_token_usage || info?.total_token_usage;
-    if (lastU && Number.isFinite(Number(lastU.total_tokens))) {
+    if (lastU?.total_tokens != null && Number.isFinite(Number(lastU.total_tokens))) {
       state.contextTokens = Number(lastU.total_tokens);
     } else if (lastU && Number.isFinite(Number(lastU.input_tokens))) {
-      state.contextTokens = Number(lastU.input_tokens) + Number(lastU.cached_input_tokens || 0);
+      state.contextTokens = Number(lastU.input_tokens) + Number(lastU.output_tokens || 0);
     }
     if (state.contextTokens > 0) state.hasActivity = true;
     if (Number.isFinite(Number(info?.model_context_window)) && Number(info.model_context_window) > 0) {

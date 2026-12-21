@@ -46,7 +46,15 @@ import {
 import { summarizeTitle } from "./io-cache.js";
 import { createSnapshotStore } from "./snapshot-store.js";
 import { createTurnIndexer } from "./turn-indexer.js";
+import { discoverOpenCodeLocations } from "../../agents/embedded-runtimes.js";
 import { createAntigravityUsageObserver } from "./antigravity-usage-observer.js";
+import { createClaudeUsageObserver } from "./claude-usage-observer.js";
+import { createCodexUsageObserver } from "./codex-usage-observer.js";
+import { createDshUsageObserver } from "./dsh-usage-observer.js";
+import { createGeminiUsageObserver } from "./gemini-usage-observer.js";
+import { createOpenCodeUsageObserver } from "./opencode-usage-observer.js";
+import { mergeObservedUsageSummary } from "./usage-observer.js";
+import { createWorkBuddyUsageObserver } from "./workbuddy-usage-observer.js";
 
 export function createSessionController({
   config,
@@ -2338,24 +2346,79 @@ export function createSessionController({
   }
 
   let quotaService = null;
-  let antigravityUsageSignature = "";
-  const antigravityUsageObserver = createAntigravityUsageObserver({
-    homeDir,
-    env,
-    onUpdate: (usage) => {
+  const usageObserverSpecs = [
+    {
+      engine: "antigravity",
+      allowPartialZero: true,
+      hasRoot: () =>
+        existsSync(path.join(homeDir, ".gemini")) ||
+        existsSync(path.join(homeDir, ".cc-switch", "agy")) ||
+        existsSync(path.join(homeDir, ".t3")) ||
+        Boolean(env?.T3CODE_HOME),
+      create: (onUpdate) => createAntigravityUsageObserver({ homeDir, env, onUpdate }),
+      syncDb: (usage) => (usage?.complete ? uiDb.replaceAntigravityUsage(usage.bySession) : 0),
+    },
+    {
+      engine: "dsh",
+      hasRoot: () => Boolean(env?.DSH_HOME) || existsSync(path.join(homeDir, ".dsh", "sessions")),
+      create: (onUpdate) => createDshUsageObserver({ homeDir, env, onUpdate }),
+      syncDb: (usage) => uiDb.replaceObservedUsage("dsh", usage?.complete ? usage.bySession : {}),
+    },
+    {
+      engine: "claude",
+      hasRoot: () => Boolean(env?.CLAUDE_CONFIG_DIR) || existsSync(path.join(homeDir, ".claude", "projects")),
+      create: (onUpdate) => createClaudeUsageObserver({ homeDir, env, onUpdate }),
+      syncDb: (usage) => uiDb.replaceObservedUsage("claude", usage?.complete ? usage.bySession : {}),
+    },
+    {
+      engine: "codex",
+      hasRoot: () =>
+        Boolean(env?.CODEX_HOME) ||
+        existsSync(path.join(homeDir, ".codex", "sessions")) ||
+        existsSync(path.join(homeDir, ".codex", "archived_sessions")),
+      create: (onUpdate) => createCodexUsageObserver({ homeDir, env, onUpdate }),
+      syncDb: (usage) => uiDb.replaceObservedUsage("codex", usage?.complete ? usage.bySession : {}),
+    },
+    {
+      engine: "opencode",
+      hasRoot: () =>
+        Boolean(env?.OPENCODE_DB || env?.XDG_DATA_HOME) ||
+        discoverOpenCodeLocations({ home: homeDir, env }).some((loc) => loc.hasDb),
+      create: (onUpdate) => createOpenCodeUsageObserver({ homeDir, env, onUpdate }),
+      syncDb: (usage) => uiDb.replaceObservedUsage("opencode", usage?.complete ? usage.bySession : {}),
+    },
+    {
+      engine: "workbuddy",
+      hasRoot: () =>
+        Boolean(env?.WORKBUDDY_CONFIG_DIR) ||
+        existsSync(path.join(homeDir, ".workbuddy", "projects")) ||
+        existsSync(path.join(homeDir, ".codebuddy", "projects")),
+      create: (onUpdate) => createWorkBuddyUsageObserver({ homeDir, env, onUpdate }),
+      syncDb: (usage) => uiDb.replaceObservedUsage("workbuddy", usage?.complete ? usage.bySession : {}),
+    },
+    {
+      engine: "gemini",
+      hasRoot: () => Boolean(env?.GEMINI_HOME) || existsSync(path.join(homeDir, ".gemini", "tmp")),
+      create: (onUpdate) => createGeminiUsageObserver({ homeDir, env, onUpdate }),
+      syncDb: (usage) => uiDb.replaceObservedUsage("gemini", usage?.complete ? usage.bySession : {}),
+    },
+  ].map((spec) => {
+    let lastSignature = "";
+    const observer = spec.create((usage) => {
       let changedRows = 0;
-      if (usage?.complete && uiDb) {
-        try { changedRows = uiDb.replaceAntigravityUsage(usage.bySession); } catch {}
+      if (uiDb) {
+        try { changedRows = spec.syncDb(usage); } catch {}
       }
       const signature = usage?.complete
         ? [usage.totalTokens, usage.inputTokens, usage.outputTokens, usage.cacheReadTokens, usage.cacheCreationTokens, usage.requestCount].join(":")
         : "unavailable";
-      if (signature !== antigravityUsageSignature || changedRows) {
-        antigravityUsageSignature = signature;
+      if (signature !== lastSignature || changedRows) {
+        lastSignature = signature;
         quotaService?.invalidateCache?.();
-        events.emit("change", { type: "quota_usage_updated", engine: "antigravity", time: new Date().toISOString() });
+        events.emit("change", { type: "quota_usage_updated", engine: spec.engine, time: new Date().toISOString() });
       }
-    },
+    });
+    return { ...spec, observer };
   });
 
   function buildQuotaUsageSummaryMap() {
@@ -2386,32 +2449,21 @@ export function createSessionController({
           }
           if (!acc.latestContextTokens && s.usage.contextTokens) acc.latestContextTokens = s.usage.contextTokens;
           if (!acc.contextWindow && s.usage.contextWindow) acc.contextWindow = s.usage.contextWindow;
-          const versionedUsage = s.engine === "antigravity" || s.engine === "zcode";
+          const versionedUsage = new Set(["antigravity", "zcode", "dsh", "claude", "codex", "opencode", "workbuddy", "gemini"]).has(s.engine);
           acc.totalTokensObserved += versionedUsage
             ? (s.usage.usageVersion === 2 ? Number(s.usage.totalTokens || 0) : 0)
             : Number(s.usage.totalTokens || s.usage.contextTokens || 0);
         }
       }
     }
-    const agBase = usageSummaryMap.get("antigravity");
-    const agDisabled = Array.isArray(config.state.disabledSessionEngines) && config.state.disabledSessionEngines.includes("antigravity");
-    const agHasRoot = existsSync(path.join(homeDir, ".gemini")) || existsSync(path.join(homeDir, ".cc-switch", "agy")) || existsSync(path.join(homeDir, ".t3")) || Boolean(env?.T3CODE_HOME);
-    const agUsage = !agDisabled && (agBase || agHasRoot) ? antigravityUsageObserver.getSnapshot() : null;
-    if (agBase || agUsage?.requestCount) {
-      usageSummaryMap.set("antigravity", {
-        ...(agBase || { engine: "antigravity", sessionCount: 0, sessionsWithUsage: 0 }),
-        totalTokensObserved: Number(agUsage?.totalTokens || 0),
-        usageCoverage: "retained_local_logs",
-        ...(agUsage ? {
-          inputTokens: agUsage.inputTokens,
-          outputTokens: agUsage.outputTokens,
-          cacheReadTokens: agUsage.cacheReadTokens,
-          cacheCreationTokens: agUsage.cacheCreationTokens,
-          cacheHitRate: agUsage.cacheHitRate,
-          inputTokenSemantics: agUsage.inputTokenSemantics,
-          requestCount: agUsage.requestCount,
-        } : {}),
-      });
+    const disabledSet = new Set(Array.isArray(config.state.disabledSessionEngines) ? config.state.disabledSessionEngines : []);
+    for (const spec of usageObserverSpecs) {
+      const base = usageSummaryMap.get(spec.engine);
+      if (disabledSet.has(spec.engine)) continue;
+      const usage = base || spec.hasRoot() ? spec.observer.getSnapshot() : null;
+      if (base || usage?.requestCount) {
+        usageSummaryMap.set(spec.engine, mergeObservedUsageSummary(spec.engine, base, usage, { allowPartialZero: Boolean(spec.allowPartialZero) }));
+      }
     }
     return { snap, usageSummaryMap };
   }
@@ -2518,7 +2570,7 @@ export function createSessionController({
 
   function close() {
     closed = true;
-    antigravityUsageObserver.close();
+    for (const spec of usageObserverSpecs) spec.observer.close();
     stopQueueTimer();
     if (statsTimer) clearInterval(statsTimer);
     if (ownsQuotaService) {

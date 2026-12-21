@@ -11,6 +11,7 @@ import { createJsonlRpcProcess } from "../agents/providers/jsonl-rpc.js";
 import { buildSilentCliEnv, isAntigravityOfficialAcpOnly } from "../core/config.js";
 import { formatCreditsBalance, isPlaceholderModelName } from "./copy.js";
 import { listAllCodexRolloutFiles } from "./session-index.js";
+import { scanOpenCodeUsage } from "./sessions/opencode-usage-db.js";
 
 const execFileAsync = promisify(execFile);
 const require = createRequire(import.meta.url);
@@ -822,12 +823,14 @@ function readZCodeLocalDbStats(baseDir) {
         )
         .all();
       out.usageAvailable = true;
+      out.requestCount = 0;
       for (const r of rows) {
         const pid = String(r.provider_id || "").trim();
         const mid = String(r.model_id || "").trim();
         const calls = Number(r.calls || 0);
         const tot = Number(r.tot_tok || 0);
         const maxAt = Number(r.max_at || 0);
+        out.requestCount += calls;
         out.totalTokensObserved += tot;
         out.inputTokens += Number(r.fresh_tok || 0);
         out.outputTokens += Number(r.output_tok || 0);
@@ -870,183 +873,6 @@ function readZCodeLocalDbStats(baseDir) {
     }
   }
   return out;
-}
-
-function parseOpenCodeDbModelValue(rawModel) {
-  if (!rawModel) return "";
-  const raw = String(rawModel).trim();
-  if (!raw) return "";
-  let modelName = raw;
-  if (raw.startsWith("{")) {
-    try {
-      const obj = JSON.parse(raw);
-      modelName = String(obj?.modelID || obj?.id || "").trim();
-    } catch {
-      modelName = "";
-    }
-  }
-  return modelName && !isPlaceholderModelName(modelName) ? modelName : "";
-}
-
-function readOpenCodeLocalDbStats(dataHomeOrDbPath) {
-  const dbPath = String(dataHomeOrDbPath || "").toLowerCase().endsWith(".db")
-    ? dataHomeOrDbPath
-    : path.join(dataHomeOrDbPath, "opencode", "opencode.db");
-  const out = {
-    accountLoggedIn: false,
-    accountHost: "",
-    sessionCount: 0,
-    latestModel: "",
-    latestContextTokens: 0,
-    totalTokensObserved: 0,
-    latestUpdatedAt: "",
-    byProvider: new Map(),
-  };
-  if (!dbPath || !existsSync(dbPath)) return out;
-  const sqlite = getSqliteSync();
-  if (!sqlite?.DatabaseSync) return out;
-  let db = null;
-  try {
-    db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
-    try {
-      const ctrl = db.prepare("SELECT url, active FROM control_account WHERE active = 1 LIMIT 1").get();
-      if (ctrl) {
-        out.accountLoggedIn = true;
-        out.accountHost = extractSafeHost(ctrl.url);
-      }
-    } catch {}
-    if (!out.accountLoggedIn) {
-      try {
-        const acct = db.prepare("SELECT url FROM account LIMIT 1").get();
-        if (acct) {
-          out.accountLoggedIn = true;
-          out.accountHost = extractSafeHost(acct.url);
-        }
-      } catch {}
-    }
-
-    try {
-      const sRows = db
-        .prepare(
-          `SELECT model, tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, tokens_cache_write, time_updated
-           FROM session
-           WHERE time_archived IS NULL OR time_archived = 0
-           ORDER BY time_updated DESC`
-        )
-        .all();
-      out.sessionCount = sRows.length;
-      for (const r of sRows) {
-        const parsedModel = parseOpenCodeDbModelValue(r.model);
-        if (!out.latestModel && parsedModel) out.latestModel = parsedModel;
-        const inp = Number(r.tokens_input || 0) + Number(r.tokens_cache_read || 0);
-        if (!out.latestContextTokens && inp > 0) out.latestContextTokens = inp;
-        const tot =
-          Number(r.tokens_input || 0) +
-          Number(r.tokens_output || 0) +
-          Number(r.tokens_reasoning || 0) +
-          Number(r.tokens_cache_read || 0) +
-          Number(r.tokens_cache_write || 0);
-        out.totalTokensObserved += tot;
-        if (!out.latestUpdatedAt && Number(r.time_updated) > 0) {
-          out.latestUpdatedAt = new Date(Number(r.time_updated)).toISOString();
-        }
-      }
-    } catch {}
-
-    try {
-      const msgs = db.prepare("SELECT data, time_created FROM message ORDER BY time_created DESC LIMIT 500").all();
-      for (const m of msgs) {
-        let d = null;
-        try {
-          d = JSON.parse(m.data || "{}");
-        } catch {}
-        if (!d || typeof d !== "object") continue;
-        const pid = String(d.providerID || d.provider?.id || "").trim();
-        const midRaw = String(d.modelID || d.model?.modelID || d.model?.id || "").trim();
-        const mid = midRaw && !isPlaceholderModelName(midRaw) ? midRaw : "";
-        if (!out.latestModel && mid) out.latestModel = mid;
-        const msgInp = Number(d.tokens?.input || 0) + Number(d.tokens?.cache?.read || 0);
-        if (!out.latestContextTokens && msgInp > 0) out.latestContextTokens = msgInp;
-        if (pid) {
-          let acc = out.byProvider.get(pid);
-          if (!acc) {
-            acc = { providerId: pid, calls: 0, totalTokens: 0, latestModel: mid };
-            out.byProvider.set(pid, acc);
-          }
-          acc.calls += 1;
-          const tok =
-            Number(d.tokens?.total || 0) ||
-            Number(d.tokens?.input || 0) +
-              Number(d.tokens?.output || 0) +
-              Number(d.tokens?.reasoning || 0) +
-              Number(d.tokens?.cache?.read || 0) +
-              Number(d.tokens?.cache?.write || 0);
-          acc.totalTokens += tok;
-          if (!acc.latestModel && mid) acc.latestModel = mid;
-        }
-      }
-    } catch {}
-  } catch {
-    return out;
-  } finally {
-    if (db) {
-      try {
-        db.close();
-      } catch {}
-    }
-  }
-  return out;
-}
-
-function readOpenCodeLocalDbStatsFromLocations(locations = []) {
-  const combined = {
-    accountLoggedIn: false,
-    accountHost: "",
-    sessionCount: 0,
-    latestModel: "",
-    latestContextTokens: 0,
-    totalTokensObserved: 0,
-    latestUpdatedAt: "",
-    byProvider: new Map(),
-  };
-  let bestUpdatedMs = 0;
-
-  for (const loc of locations) {
-    const target = loc?.dbPath || loc?.dataHome;
-    if (!target) continue;
-    const part = readOpenCodeLocalDbStats(target);
-    if (part.accountLoggedIn && !combined.accountLoggedIn) {
-      combined.accountLoggedIn = true;
-      combined.accountHost = part.accountHost;
-    }
-    combined.sessionCount += part.sessionCount;
-    combined.totalTokensObserved += part.totalTokensObserved;
-
-    const updatedMs = part.latestUpdatedAt ? Date.parse(part.latestUpdatedAt) || 0 : 0;
-    if (updatedMs > bestUpdatedMs) {
-      bestUpdatedMs = updatedMs;
-      combined.latestUpdatedAt = part.latestUpdatedAt;
-      if (part.latestModel) combined.latestModel = part.latestModel;
-      if (part.latestContextTokens > 0) combined.latestContextTokens = part.latestContextTokens;
-    } else {
-      if (!combined.latestModel && part.latestModel) combined.latestModel = part.latestModel;
-      if (!combined.latestContextTokens && part.latestContextTokens > 0) {
-        combined.latestContextTokens = part.latestContextTokens;
-      }
-    }
-
-    for (const [pid, acc] of part.byProvider.entries()) {
-      const existing = combined.byProvider.get(pid);
-      if (!existing) {
-        combined.byProvider.set(pid, { ...acc });
-      } else {
-        existing.calls += acc.calls;
-        existing.totalTokens += acc.totalTokens;
-        if (!existing.latestModel && acc.latestModel) existing.latestModel = acc.latestModel;
-      }
-    }
-  }
-  return combined;
 }
 
 function summarizeModelsList(models, cap = 6) {
@@ -1508,6 +1334,10 @@ export async function collectZCodeQuota({
       outputTokens: dbStats.outputTokens,
       cacheReadTokens: dbStats.cacheReadTokens,
       cacheCreationTokens: dbStats.cacheCreationTokens,
+      cacheHitRate: (dbStats.inputTokens + dbStats.cacheReadTokens + dbStats.cacheCreationTokens) > 0
+        ? dbStats.cacheReadTokens / (dbStats.inputTokens + dbStats.cacheReadTokens + dbStats.cacheCreationTokens)
+        : null,
+      requestCount: dbStats.requestCount || 0,
       inputTokenSemantics: 2,
       latestUpdatedAt: dbStats.latestUpdatedAt,
     },
@@ -1544,7 +1374,8 @@ export async function collectOpenCodeQuota({
   ccSwitchProviders = [],
 } = {}) {
   const locations = discoverOpenCodeLocations({ home: homeDir, env });
-  const dbStats = readOpenCodeLocalDbStatsFromLocations(locations);
+  const dbStats = scanOpenCodeUsage(homeDir, env);
+  const providerStats = dbStats.complete ? dbStats.byProvider : dbStats.partialUsage?.byProvider || {};
 
   const authPayloads = [];
   for (const loc of locations) {
@@ -1788,8 +1619,8 @@ export async function collectOpenCodeQuota({
       }
       const mSummary = summarizeModelsList(tp.models);
       const isDefault = Boolean((defaultProviderId && tp.id === defaultProviderId) || (!defaultProviderId && tp.isCurrent));
-      const obsRaw = dbStats.byProvider.get(tp.id);
-      const obs = obsRaw ? { calls: obsRaw.calls, totalTokens: obsRaw.totalTokens, latestModel: obsRaw.latestModel } : null;
+      const obsRaw = providerStats?.[tp.id];
+      const obs = obsRaw ? { calls: obsRaw.calls, totalTokens: obsRaw.totalTokens, latestModel: obsRaw.latestModel || "" } : null;
       return {
         id: tp.id,
         name: tp.name,
@@ -1819,8 +1650,8 @@ export async function collectOpenCodeQuota({
     ...officialItems.map((o) => {
       const mSummary = summarizeModelsList(o.models);
       const isDefault = Boolean(defaultProviderId === o.id || (!defaultProviderId && officialItems.length === 1 && thirdPartyProbed.length === 0));
-      const obsRaw = dbStats.byProvider.get(o.id);
-      const obs = obsRaw ? { calls: obsRaw.calls, totalTokens: obsRaw.totalTokens, latestModel: obsRaw.latestModel } : null;
+      const obsRaw = providerStats?.[o.id];
+      const obs = obsRaw ? { calls: obsRaw.calls, totalTokens: obsRaw.totalTokens, latestModel: obsRaw.latestModel || "" } : null;
       return {
         id: o.id,
         name: o.name,
@@ -1875,11 +1706,19 @@ export async function collectOpenCodeQuota({
     buckets: [],
     providers,
     localUsage: {
-      sessionCount: dbStats.sessionCount,
+      sessionCount: dbStats.sessionCount || 0,
       latestModel: dbStats.latestModel || defaultFullModel,
-      latestContextTokens: dbStats.latestContextTokens,
-      totalTokensObserved: dbStats.totalTokensObserved,
-      latestUpdatedAt: dbStats.latestUpdatedAt,
+      latestContextTokens: dbStats.latestContextTokens || 0,
+      totalTokensObserved: dbStats.complete ? Number(dbStats.totalTokens || 0) : null,
+      usageAvailable: Boolean(dbStats.complete),
+      inputTokens: dbStats.complete ? dbStats.inputTokens : 0,
+      outputTokens: dbStats.complete ? dbStats.outputTokens : 0,
+      cacheReadTokens: dbStats.complete ? dbStats.cacheReadTokens : 0,
+      cacheCreationTokens: dbStats.complete ? dbStats.cacheCreationTokens : 0,
+      cacheHitRate: dbStats.complete ? dbStats.cacheHitRate : null,
+      requestCount: dbStats.complete ? dbStats.requestCount : 0,
+      inputTokenSemantics: 2,
+      latestUpdatedAt: dbStats.latestUpdatedAt || "",
     },
   };
 }
@@ -3749,6 +3588,8 @@ function mergeUsageSummary(base, localUsage, { preferLocalUsage = false } = {}) 
       outputTokens: localUsage.outputTokens,
       cacheReadTokens: localUsage.cacheReadTokens,
       cacheCreationTokens: localUsage.cacheCreationTokens,
+      ...(localUsage.cacheHitRate !== undefined ? { cacheHitRate: localUsage.cacheHitRate } : {}),
+      ...(localUsage.requestCount !== undefined ? { requestCount: localUsage.requestCount } : {}),
       inputTokenSemantics: localUsage.inputTokenSemantics,
     } : {}),
     latestUpdatedAt: base.latestUpdatedAt || localUsage.latestUpdatedAt || "",
@@ -4418,7 +4259,9 @@ export function createQuotaService({
             officialAuth: opencodeQuota.officialAuth,
             buckets: opencodeQuota.buckets || [],
             providers: opencodeQuota.providers || [],
-            usageSummary: mergeUsageSummary(u, opencodeQuota.localUsage),
+            usageSummary: mergeUsageSummary(u, opencodeQuota.localUsage, {
+              preferLocalUsage: u.usageCoverage !== "retained_local_logs" || (u.totalTokensObserved == null && Boolean(opencodeQuota.localUsage?.usageAvailable)),
+            }),
           };
         }
 
