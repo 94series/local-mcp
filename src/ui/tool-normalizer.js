@@ -19,6 +19,7 @@ const DETAIL_PRIORITY_KEYS = [
   "recipient",
   "name",
   "title",
+  "toolSummary",
   "description",
   "question",
   "reason",
@@ -115,6 +116,8 @@ export function extractShortToolName(rawName) {
   if (raw.includes(".") && !raw.includes("/") && !raw.includes("\\")) {
     return raw.split(".").pop() || raw;
   }
+  const mcpMatch = raw.match(/^mcp_[^_]+_(.+)$/i);
+  if (mcpMatch && mcpMatch[1]) return mcpMatch[1];
   return raw;
 }
 

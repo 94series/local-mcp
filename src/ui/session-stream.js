@@ -283,7 +283,17 @@ export function createSessionStreamManager({
       if (shouldQueryDetail) {
         w.lastDetailCheckAt = now;
         if (w.sessionId.startsWith("antigravity:") && typeof sessionCtl.refreshAntigravityInteraction === "function") {
-          void sessionCtl.refreshAntigravityInteraction(w.sessionId);
+          let timeoutId = null;
+          await Promise.race([
+            Promise.resolve()
+              .then(() => sessionCtl.refreshAntigravityInteraction(w.sessionId))
+              .catch(() => null),
+            new Promise((resolve) => {
+              timeoutId = setTimeout(resolve, 250);
+              timeoutId.unref?.();
+            }),
+          ]);
+          if (timeoutId) clearTimeout(timeoutId);
         }
         const bypass = Boolean(fileChanged || forceBypassCache || isDirSource);
         const detailRes = sessionCtl.getSessionDetail(w.sessionId, {

@@ -690,6 +690,9 @@ function shortenRunningToolName(rawName) {
   else if (short.includes(":")) short = short.split(":").pop() || short;
   else if (short.includes(".") && !short.includes("/") && !short.includes("\\")) {
     short = short.split(".").pop() || short;
+  } else {
+    const mcpMatch = short.match(/^mcp_[^_]+_(.+)$/i);
+    if (mcpMatch && mcpMatch[1]) short = mcpMatch[1];
   }
   short = short.trim();
   return short.length > 28 ? `${short.slice(0, 27)}…` : short;
