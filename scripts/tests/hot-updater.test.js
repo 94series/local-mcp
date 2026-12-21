@@ -303,7 +303,7 @@ test("RuntimeManager constructor safely cleans legacy hot-update junctions and d
     await manager.dispose();
   }
 
-  // Verify App.jsx does not reference undefined uiLocale={uiLocale} and all 9 settings/policy blocks + 3 about blocks carry shrink-0
+  // Verify App.jsx does not reference undefined uiLocale={uiLocale} and all 9 settings/policy blocks + 4 about blocks carry shrink-0
   const appJsx = await readFile(path.join(root, "desktop", "renderer-src", "App.jsx"), "utf8");
   assert.equal(appJsx.includes("uiLocale={uiLocale}"), false);
   assert.equal(appJsx.includes("uiLocale={resolvedLang}"), true);
@@ -318,7 +318,7 @@ test("RuntimeManager constructor safely cleans legacy hot-update junctions and d
   }
   const aboutSlice = appJsx.slice(aboutStart, appJsx.indexOf("</section>", aboutStart));
   const aboutPanels = aboutSlice.match(/className="hg-panel[^"]*"/g) || [];
-  assert.equal(aboutPanels.length, 3);
+  assert.equal(aboutPanels.length, 4);
   for (const panel of aboutPanels) {
     assert.ok(panel.includes("shrink-0"), `About panel missing shrink-0: ${panel}`);
   }

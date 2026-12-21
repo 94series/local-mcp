@@ -637,6 +637,7 @@ test("Antigravity supports live mid-turn steer, interrupt+settle, and Connect-RP
     findLsExe: () => "language_server.exe",
     findAgyCli: () => "",
     findActiveHub: () => agHub,
+    fetchImpl: globalThis.fetch,
     brainDir,
     execAgentApi: async (_exe, args) => {
       if (args[1] === "send-message") {
