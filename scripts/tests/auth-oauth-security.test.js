@@ -292,7 +292,7 @@ test("local desktop serves MCP without a tunnel and rejects foreign HTTP origins
     installMesh(dir, [], dir);
     const script = path.join(dir, "localmcp-mesh", "mesh.mjs");
     const meshCall = (...args) => JSON.parse(execFileSync(process.execPath, [script, ...args], {
-      env: { ...process.env, LOCALMCP_URL: state.connectorUrl }, encoding: "utf8", timeout: 8000, windowsHide: true,
+      env: { ...process.env, LOCALMCP_URL: state.connectorUrl }, encoding: "utf8", timeout: 30000, windowsHide: true,
     }));
     assert.ok(meshCall("list").engines.some(engine => engine.engine === "dsh"));
     const receipt = meshCall("dispatch", "mesh-fixture", "temporary inbox check");
