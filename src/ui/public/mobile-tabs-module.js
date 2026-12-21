@@ -965,6 +965,8 @@ export function renderMobileMeTabMarkup({
   permsLabel = "",
   quotaLabel = "",
   logoutLabel = "",
+  publicShareStats = null,
+  shareCopy = {},
   copy = {},
   wbCopy = {},
   icons = {},
@@ -1067,6 +1069,25 @@ export function renderMobileMeTabMarkup({
             </div>
             <div class="me-policy-foot">
               <button type="button" class="btn btn-gold me-policy-save-btn" data-action="me-save-policy">${esc(c.mePolicySaveBtn || "Save Rules")}</button>
+            </div>
+            <label class="toggle-filter me-sandbox-toggle">
+              <input
+                type="checkbox"
+                id="me-public-share-chk"
+                data-action="me-toggle-public-share"
+                ${publicShareStats?.enabled !== false ? "checked" : ""}
+              />
+              <span>${esc(shareCopy.publicShareLabel || "Public Read-Only Share")}</span>
+            </label>
+            <div class="me-policy-token-row">
+              <span class="me-policy-token-label">${esc(shareCopy.publicShareActive || "Active Share Links")}</span>
+              <code class="me-policy-token-val">${Number(publicShareStats?.activeCount || 0)}</code>
+              <button
+                type="button"
+                class="btn btn-compact"
+                data-action="me-revoke-all-shares"
+                ${publicShareStats?.revoking || Number(publicShareStats?.activeCount || 0) === 0 ? "disabled" : ""}
+              >${esc(shareCopy.publicShareRevokeAll || "Revoke All")}</button>
             </div>
           </div>
         </div>

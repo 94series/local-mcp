@@ -582,6 +582,61 @@ test("HTTP public share routes enforce hard switch, read-only isolation, downloa
   assert.equal((await fetch(`${base}/s/${shareToken}`)).status, 404);
   assert.equal((await fetch(`${base}/api/share/${shareToken}`)).status, 404);
 
+  // 7b. Owner cross-device toggle & revoke-all via /api/ui/shares/settings and /api/ui/shares/revoke { all: true }
+  const badToggle = await fetch(`${base}/api/ui/shares/settings`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-secret-key": cfg.state.secretKey },
+    body: JSON.stringify({ allowPublicShare: "nope" }),
+  });
+  assert.equal(badToggle.status, 400);
+
+  const desktopSettingsPath = path.join(cfg.state.artifactDir, "desktop-settings.json");
+  fs.writeFileSync(desktopSettingsPath, JSON.stringify({ allowPublicShare: true, theme: "dark" }, null, 2), "utf8");
+  const s1 = await (await fetch(`${base}/api/ui/shares`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-secret-key": cfg.state.secretKey },
+    body: JSON.stringify({ sessionId: "codex:demo", mode: "snapshot", ttlKey: "7d" }),
+  })).json();
+  const s2 = await (await fetch(`${base}/api/ui/shares`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-secret-key": cfg.state.secretKey },
+    body: JSON.stringify({ sessionId: "codex:demo", mode: "live", ttlKey: "7d" }),
+  })).json();
+  assert.ok(s1.share?.token && s2.share?.token);
+
+  const offRes = await fetch(`${base}/api/ui/shares/settings`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-secret-key": cfg.state.secretKey },
+    body: JSON.stringify({ allowPublicShare: false }),
+  });
+  assert.equal(offRes.status, 200);
+  const offData = await offRes.json();
+  assert.equal(offData.enabled, false);
+  assert.equal(offData.activeCount >= 2, true);
+  assert.equal((await fetch(`${base}/api/share/${s1.share.token}`)).status, 403);
+  const syncedOff = JSON.parse(fs.readFileSync(desktopSettingsPath, "utf8"));
+  assert.equal(syncedOff.allowPublicShare, false);
+  assert.equal(syncedOff.theme, "dark");
+
+  const onRes = await fetch(`${base}/api/ui/shares/settings`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-secret-key": cfg.state.secretKey },
+    body: JSON.stringify({ allowPublicShare: true }),
+  });
+  assert.equal(onRes.status, 200);
+  assert.equal((await fetch(`${base}/api/share/${s1.share.token}`)).status, 200);
+
+  const revokeAllRes = await fetch(`${base}/api/ui/shares/revoke`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-secret-key": cfg.state.secretKey },
+    body: JSON.stringify({ all: true }),
+  });
+  assert.equal(revokeAllRes.status, 200);
+  const revokeAllData = await revokeAllRes.json();
+  assert.equal(revokeAllData.revokedCount >= 2, true);
+  assert.equal((await fetch(`${base}/api/share/${s1.share.token}`)).status, 404);
+  assert.equal((await fetch(`${base}/api/share/${s2.share.token}`)).status, 404);
+
   // A share created before a Bot binds must stop exposing its history, including
   // snapshots, artifacts and old segments after a handoff or Bot deletion.
   const makeShare = async (mode) => (await (await fetch(`${base}/api/ui/shares`, {

@@ -1196,6 +1196,7 @@ const state = {
   questionDrafts: new Map(),
   globalPolicy: null,
   policyDraft: null,
+  publicShareStats: { loaded: false, loading: false, enabled: true, activeCount: 0, revoking: false },
   allRoomsTriggers: new Map(),
   roomDraftById: new DeviceScopedMap(),
   roomSkillsById: new DeviceScopedMap(),
@@ -16548,6 +16549,8 @@ function renderSessionListMarkup() {
         permsLabel: UI_COPY.nav?.permissions || "",
         quotaLabel: UI_COPY.session?.quotaBtn || "",
         logoutLabel: UI_COPY.auth?.logout || "",
+        publicShareStats: state.publicShareStats,
+        shareCopy: UI_COPY.desktop?.settings || {},
         copy: roomCopy(),
         wbCopy: wbCopy(),
         icons: ICONS,
@@ -22149,6 +22152,27 @@ function tryPatchSessionListInPlace(listEl, nextHtml) {
   return true;
 }
 
+async function loadPublicShareStats() {
+  state.publicShareStats.loading = true;
+  try {
+    const res = await apiFetch("/api/ui/shares");
+    if (res.ok && res.data) {
+      const enabled = res.data.enabled !== false;
+      state.publicShareStats = {
+        ...state.publicShareStats,
+        loaded: true,
+        loading: false,
+        enabled,
+        activeCount: Number(res.data.activeCount ?? 0),
+      };
+      if (state.capabilities) state.capabilities.publicShare = enabled;
+      patchSessionListOnly({ force: true });
+      return;
+    }
+  } catch {}
+  state.publicShareStats.loading = false;
+}
+
 function patchSessionListOnly({ force = false } = {}) {
   if (!force && isLeftListRefreshFrozen()) {
     state.pendingListPatch = true;
@@ -26424,14 +26448,17 @@ document.addEventListener("click", async (e) => {
       } catch {}
       state.tempFiles.loading = false;
       patchSessionListOnly({ force: true });
-    } else if (nextSub === "policy" && !state.globalPolicy) {
-      try {
-        const pRes = await apiFetch("/api/ui/policy");
-        if (pRes.ok && pRes.data?.policy) {
-          state.globalPolicy = pRes.data.policy;
-          patchSessionListOnly({ force: true });
-        }
-      } catch {}
+    } else if (nextSub === "policy") {
+      if (!state.globalPolicy) {
+        try {
+          const pRes = await apiFetch("/api/ui/policy");
+          if (pRes.ok && pRes.data?.policy) {
+            state.globalPolicy = pRes.data.policy;
+            patchSessionListOnly({ force: true });
+          }
+        } catch {}
+      }
+      void loadPublicShareStats();
     }
     return;
   }
@@ -26670,6 +26697,55 @@ document.addEventListener("click", async (e) => {
       patchSessionListOnly({ force: true });
     } else {
       pushToast(res.data?.error || "Failed to save policy", true);
+    }
+    return;
+  }
+
+  if (action === "me-toggle-public-share") {
+    const nextEnabled = Boolean(actionEl.checked);
+    const sc = UI_COPY.desktop?.settings || {};
+    const res = await apiFetch("/api/ui/shares/settings", {
+      method: "POST",
+      body: JSON.stringify({ allowPublicShare: nextEnabled }),
+    });
+    if (res.ok && res.data) {
+      const enabled = res.data.enabled !== false;
+      state.publicShareStats = {
+        ...state.publicShareStats,
+        loaded: true,
+        enabled,
+        activeCount: Number(res.data.activeCount ?? state.publicShareStats.activeCount ?? 0),
+      };
+      if (state.capabilities) state.capabilities.publicShare = enabled;
+      pushToast(enabled ? sc.publicShareOnToast || "Public sharing enabled" : sc.publicShareOffToast || "Public sharing disabled");
+      patchSessionListOnly({ force: true });
+    } else {
+      actionEl.checked = !nextEnabled;
+      pushToast(res.data?.error || "Failed to update share settings", true);
+    }
+    return;
+  }
+
+  if (action === "me-revoke-all-shares") {
+    if (state.publicShareStats.revoking || Number(state.publicShareStats.activeCount || 0) === 0) return;
+    const sc = UI_COPY.desktop?.settings || {};
+    state.publicShareStats.revoking = true;
+    patchSessionListOnly({ force: true });
+    try {
+      const res = await apiFetch("/api/ui/shares/revoke", {
+        method: "POST",
+        body: JSON.stringify({ all: true }),
+      });
+      if (res.ok) {
+        const count = Number(res.data?.revokedCount ?? 0);
+        pushToast(String(sc.publicShareRevokedToast || "Revoked {n}").replace("{n}", String(count)));
+        await loadPublicShareStats();
+      } else {
+        pushToast(res.data?.error || "Failed to revoke shares", true);
+      }
+    } finally {
+      state.publicShareStats.revoking = false;
+      patchSessionListOnly({ force: true });
     }
     return;
   }
