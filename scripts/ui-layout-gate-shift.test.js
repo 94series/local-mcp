@@ -351,7 +351,12 @@ with sync_playwright() as p:
             tabs: Array.from(document.querySelectorAll('#desktop-left-rail .desktop-rail-tab')).map(b => b.getBoundingClientRect()),
         })""")
         assert_box_same(rail_0["rail"], rail_cur["rail"], f"web-left-rail-{mtab}")
-        assert_box_same(rail_0["detail"], rail_cur["detail"], f"web-detail-pane-{mtab}", ("x", "width"))
+        if mtab == "contacts":
+            # Contacts master-detail hides the right tools pane on desktop, keeping left edge locked and expanding width.
+            assert_box_same(rail_0["detail"], rail_cur["detail"], f"web-detail-pane-{mtab}", ("x",))
+            assert rail_cur["detail"]["width"] > rail_0["detail"]["width"] + 100, f"contacts detail pane should expand: {rail_0['detail']} -> {rail_cur['detail']}"
+        else:
+            assert_box_same(rail_0["detail"], rail_cur["detail"], f"web-detail-pane-{mtab}", ("x", "width"))
         for idx in range(len(rail_0["tabs"])):
             assert_box_same(rail_0["tabs"][idx], rail_cur["tabs"][idx], f"web-rail-tab-{idx}-on-{mtab}")
 
