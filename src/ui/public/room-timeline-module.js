@@ -660,6 +660,10 @@ export function renderRoomPlusPopoverMarkup({
   icons = {},
 } = {}) {
   if (!open) return "";
+  const uploadLabel = copy.plusUploadFile || wbCopy.plusUploadFile || "Upload Image / File";
+  const cameraLabel = wbCopy.plusTakePhoto || "Take Photo";
+  const skillsLabel = copy.plusUseSkill || wbCopy.plusSkills || "/ Use Local Skill";
+  const mentionLabel = copy.plusMentionMember || copy.typeMention || "@ Mention Member";
   return `
     <div class="combo-popover composer-popover plus-popover room-plus-popover" data-combo-popover="room-plus">
       <div class="composer-popover-head">
@@ -667,22 +671,22 @@ export function renderRoomPlusPopoverMarkup({
         <button type="button" class="btn btn-icon btn-compact composer-popover-close" data-action="room-close-popover" aria-label="${esc(wbCopy.closePopover || "Close")}">${icons.close || ""}</button>
       </div>
       <div class="plus-menu-list">
-        <button type="button" class="plus-menu-item" data-action="room-plus-upload-file">
-          <span class="plus-menu-icon">${icons.upload || ""}</span>
-          <span class="plus-menu-label">${esc(copy.plusUploadFile || wbCopy.plusUploadFile || "Upload Image / File")}</span>
+        <button type="button" class="plus-menu-item" data-action="room-plus-upload-file" title="${esc(uploadLabel)}" aria-label="${esc(uploadLabel)}">
+          <span class="plus-menu-icon" aria-hidden="true">${icons.upload || ""}</span>
+          <span class="plus-menu-label">${esc(uploadLabel)}</span>
         </button>
-        <button type="button" class="plus-menu-item" data-action="room-plus-take-photo">
-          <span class="plus-menu-icon">${icons.camera || ""}</span>
-          <span class="plus-menu-label">${esc(wbCopy.plusTakePhoto || "Take Photo")}</span>
+        <button type="button" class="plus-menu-item" data-action="room-plus-take-photo" title="${esc(cameraLabel)}" aria-label="${esc(cameraLabel)}">
+          <span class="plus-menu-icon" aria-hidden="true">${icons.camera || ""}</span>
+          <span class="plus-menu-label">${esc(cameraLabel)}</span>
         </button>
-        <button type="button" class="plus-menu-item" data-action="room-plus-open-skills">
-          <span class="plus-menu-icon">${icons.sparkles || ""}</span>
-          <span class="plus-menu-label">${esc(copy.plusUseSkill || wbCopy.plusSkills || "/ Use Local Skill")}</span>
-          ${selectedSkillCount > 0 ? `<span class="combo-item-meta">${selectedSkillCount}</span>` : ""}
+        <button type="button" class="plus-menu-item" data-action="room-plus-open-skills" title="${esc(skillsLabel)}" aria-label="${esc(skillsLabel)}">
+          <span class="plus-menu-icon" aria-hidden="true">${icons.sparkles || ""}</span>
+          <span class="plus-menu-label">${esc(skillsLabel)}</span>
+          ${selectedSkillCount > 0 ? `<span class="plus-menu-badge">${selectedSkillCount}</span>` : ""}
         </button>
-        <button type="button" class="plus-menu-item" data-action="room-plus-open-mention">
-          <span class="plus-menu-icon">${icons.atSign || ""}</span>
-          <span class="plus-menu-label">${esc(copy.plusMentionMember || copy.typeMention || "@ Mention Member")}</span>
+        <button type="button" class="plus-menu-item" data-action="room-plus-open-mention" title="${esc(mentionLabel)}" aria-label="${esc(mentionLabel)}">
+          <span class="plus-menu-icon" aria-hidden="true">${icons.atSign || ""}</span>
+          <span class="plus-menu-label">${esc(mentionLabel)}</span>
         </button>
       </div>
     </div>
@@ -907,12 +911,14 @@ export function renderRoomComposerMarkup({
         <div class="room-composer-bar-left">
           <button
             type="button"
-            class="btn btn-icon composer-plus-btn${resolvedMode === "plus" || resolvedMode === "skills" || hasExtras ? " is-active" : ""}"
+            class="btn btn-icon composer-plus-btn${resolvedMode === "plus" || resolvedMode === "skills" || hasExtras ? " is-active" : ""}${resolvedMode === "plus" || resolvedMode === "skills" ? " is-open" : ""}"
             data-action="room-toggle-plus"
-            title="${esc(wbCopy.plusMenuTitle || "Add Context & Files")}"
-            aria-label="${esc(wbCopy.plusMenuTitle || "Add Context & Files")}"
+            data-plus-open="${resolvedMode === "plus" || resolvedMode === "skills" ? "1" : "0"}"
+            aria-expanded="${resolvedMode === "plus" || resolvedMode === "skills" ? "true" : "false"}"
+            title="${esc(resolvedMode === "plus" || resolvedMode === "skills" ? (wbCopy.closePopover || "Close") : (wbCopy.plusMenuTitle || "Add Context & Files"))}"
+            aria-label="${esc(resolvedMode === "plus" || resolvedMode === "skills" ? (wbCopy.closePopover || "Close") : (wbCopy.plusMenuTitle || "Add Context & Files"))}"
           >
-            ${icons.plus || "+"}
+            <span class="composer-plus-icon" aria-hidden="true">${resolvedMode === "plus" || resolvedMode === "skills" ? (icons.close || "×") : (icons.plus || "+")}</span>
             ${hasExtras ? '<span class="composer-plus-dot" aria-hidden="true"></span>' : ""}
           </button>
           <button

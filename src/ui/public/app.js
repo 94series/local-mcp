@@ -14714,13 +14714,10 @@ function patchRoomComposerChipsOnly() {
   if (plusBtn) {
     const hasExtras = atts.length > 0 || skills.length > 0;
     const mode = state.roomComposerPopover || "";
-    plusBtn.classList.toggle("is-active", mode === "plus" || mode === "skills" || hasExtras);
-    let dot = plusBtn.querySelector(".composer-plus-dot");
-    if (hasExtras && !dot) {
-      plusBtn.insertAdjacentHTML("beforeend", '<span class="composer-plus-dot" aria-hidden="true"></span>');
-    } else if (!hasExtras && dot) {
-      dot.remove();
-    }
+    syncComposerPlusButtonState(plusBtn, {
+      open: mode === "plus" || mode === "skills",
+      hasExtras,
+    });
   }
   patchRoomComposerSendButton();
 }
@@ -14747,7 +14744,12 @@ function patchRoomComposerPopoverOnly() {
   const plusBtn = document.querySelector('#room-composer-form [data-action="room-toggle-plus"]');
   const atBtn = document.querySelector('#room-composer-form [data-action="room-toggle-mention"]');
   const hasExtras = getRoomAttachments(rid).length > 0 || getRoomSkills(rid).length > 0;
-  if (plusBtn) plusBtn.classList.toggle("is-active", mode === "plus" || mode === "skills" || hasExtras);
+  if (plusBtn) {
+    syncComposerPlusButtonState(plusBtn, {
+      open: mode === "plus" || mode === "skills",
+      hasExtras,
+    });
+  }
   if (atBtn) atBtn.classList.toggle("is-active", mode === "mention");
   if (mode) positionComposerPopovers();
 }
@@ -18004,13 +18006,10 @@ function patchComposerAttachmentTray() {
       (state.selectedPresetsBySession.get(sid) || []).length > 0 ||
       getSessionAttachments(sid).length > 0 ||
       getSessionSnippets(sid).length > 0;
-    plusBtn.classList.toggle("is-active", state.openCombo === "plus" || state.openCombo === "mention" || state.openCombo === "skills" || hasTools);
-    let dot = plusBtn.querySelector(".composer-plus-dot");
-    if (hasTools && !dot) {
-      plusBtn.insertAdjacentHTML("beforeend", '<span class="composer-plus-dot" aria-hidden="true"></span>');
-    } else if (!hasTools && dot) {
-      dot.remove();
-    }
+    syncComposerPlusButtonState(plusBtn, {
+      open: state.openCombo === "plus" || state.openCombo === "mention" || state.openCombo === "skills",
+      hasExtras: hasTools,
+    });
   }
 }
 
@@ -18457,6 +18456,33 @@ function patchComposerSendButton() {
   btn.outerHTML = renderComposerSendButtonMarkup(state.activeDetail);
 }
 
+function syncComposerPlusButtonState(plusBtn, { open = false, hasExtras = false } = {}) {
+  if (!plusBtn) return;
+  const wb = wbCopy();
+  const nextLabel = open
+    ? (wb.closePopover || "Close")
+    : (wb.plusMenuTitle || "Add Context & Files");
+  plusBtn.classList.toggle("is-active", open || hasExtras);
+  plusBtn.classList.toggle("is-open", open);
+  plusBtn.setAttribute("aria-expanded", open ? "true" : "false");
+  plusBtn.setAttribute("title", nextLabel);
+  plusBtn.setAttribute("aria-label", nextLabel);
+  const nextState = open ? "1" : "0";
+  let iconEl = plusBtn.querySelector(".composer-plus-icon");
+  if (!iconEl || plusBtn.dataset.plusOpen !== nextState) {
+    plusBtn.dataset.plusOpen = nextState;
+    const dotHtml = hasExtras ? '<span class="composer-plus-dot" aria-hidden="true"></span>' : "";
+    plusBtn.innerHTML = `<span class="composer-plus-icon" aria-hidden="true">${open ? ICONS.close : ICONS.plus}</span>${dotHtml}`;
+    return;
+  }
+  const dot = plusBtn.querySelector(".composer-plus-dot");
+  if (hasExtras && !dot) {
+    plusBtn.insertAdjacentHTML("beforeend", '<span class="composer-plus-dot" aria-hidden="true"></span>');
+  } else if (!hasExtras && dot) {
+    dot.remove();
+  }
+}
+
 function renderComposerPlusPopoverMarkup(detail) {
   if (state.openCombo !== "plus" || !detail) return "";
   const wb = wbCopy();
@@ -18466,6 +18492,11 @@ function renderComposerPlusPopoverMarkup(detail) {
     (state.selectedSkillsBySession.get(sid) || []).length +
     (state.selectedCapabilitiesBySession.get(sid) || []).length +
     (state.selectedPresetsBySession.get(sid) || []).length;
+  const uploadLabel = wb.plusUploadFile || "Upload File / Image";
+  const cameraLabel = wb.plusTakePhoto || "Take Photo";
+  const mentionLabel = wb.plusMentionFile || "@ Cite Workspace File";
+  const skillsLabel = wb.plusSkills || "/ Skills & Capabilities";
+  const envLabel = wb.plusSaveEnvSecret || "Save Secret (.env)";
   return `
     <div class="combo-popover composer-popover plus-popover" data-combo-popover="plus">
       <div class="composer-popover-head">
@@ -18473,26 +18504,26 @@ function renderComposerPlusPopoverMarkup(detail) {
         <button type="button" class="btn btn-icon btn-compact composer-popover-close" data-action="close-composer-popover" aria-label="${esc(wb.closePopover || "Close")}">${ICONS.close}</button>
       </div>
       <div class="plus-menu-list">
-        <button type="button" class="plus-menu-item" data-action="plus-upload-file">
-          <span class="plus-menu-icon">${ICONS.upload}</span>
-          <span class="plus-menu-label">${esc(wb.plusUploadFile || "Upload File / Image")}</span>
+        <button type="button" class="plus-menu-item" data-action="plus-upload-file" title="${esc(uploadLabel)}" aria-label="${esc(uploadLabel)}">
+          <span class="plus-menu-icon" aria-hidden="true">${ICONS.upload}</span>
+          <span class="plus-menu-label">${esc(uploadLabel)}</span>
         </button>
-        <button type="button" class="plus-menu-item" data-action="plus-take-photo">
-          <span class="plus-menu-icon">${ICONS.camera}</span>
-          <span class="plus-menu-label">${esc(wb.plusTakePhoto || "Take Photo")}</span>
+        <button type="button" class="plus-menu-item" data-action="plus-take-photo" title="${esc(cameraLabel)}" aria-label="${esc(cameraLabel)}">
+          <span class="plus-menu-icon" aria-hidden="true">${ICONS.camera}</span>
+          <span class="plus-menu-label">${esc(cameraLabel)}</span>
         </button>
-        <button type="button" class="plus-menu-item" data-action="plus-open-mention" ${hasCwd ? "" : "disabled"}>
-          <span class="plus-menu-icon">${ICONS.atSign}</span>
-          <span class="plus-menu-label">${esc(wb.plusMentionFile || "@ Cite Workspace File")}</span>
+        <button type="button" class="plus-menu-item" data-action="plus-open-mention" title="${esc(mentionLabel)}" aria-label="${esc(mentionLabel)}" ${hasCwd ? "" : "disabled"}>
+          <span class="plus-menu-icon" aria-hidden="true">${ICONS.atSign}</span>
+          <span class="plus-menu-label">${esc(mentionLabel)}</span>
         </button>
-        <button type="button" class="plus-menu-item" data-action="plus-open-skills">
-          <span class="plus-menu-icon">${ICONS.sparkles}</span>
-          <span class="plus-menu-label">${esc(wb.plusSkills || "/ Skills & Capabilities")}</span>
-          ${toolsCount > 0 ? `<span class="combo-item-meta">${toolsCount}</span>` : ""}
+        <button type="button" class="plus-menu-item" data-action="plus-open-skills" title="${esc(skillsLabel)}" aria-label="${esc(skillsLabel)}">
+          <span class="plus-menu-icon" aria-hidden="true">${ICONS.sparkles}</span>
+          <span class="plus-menu-label">${esc(skillsLabel)}</span>
+          ${toolsCount > 0 ? `<span class="plus-menu-badge">${toolsCount}</span>` : ""}
         </button>
-        <button type="button" class="plus-menu-item" data-action="plus-open-env-secret" ${hasCwd ? "" : "disabled"}>
-          <span class="plus-menu-icon">${ICONS.key}</span>
-          <span class="plus-menu-label">${esc(wb.plusSaveEnvSecret || "Save Secret (.env)")}</span>
+        <button type="button" class="plus-menu-item" data-action="plus-open-env-secret" title="${esc(envLabel)}" aria-label="${esc(envLabel)}" ${hasCwd ? "" : "disabled"}>
+          <span class="plus-menu-icon" aria-hidden="true">${ICONS.key}</span>
+          <span class="plus-menu-label">${esc(envLabel)}</span>
         </button>
       </div>
     </div>
@@ -19258,13 +19289,15 @@ function renderSessionComposerState(detail) {
         <div class="composer-bar">
           <button
             type="button"
-            class="btn btn-icon composer-plus-btn${plusOpen || totalToolsSelected > 0 ? " is-active" : ""}"
+            class="btn btn-icon composer-plus-btn${plusOpen || totalToolsSelected > 0 ? " is-active" : ""}${plusOpen ? " is-open" : ""}"
             data-action="toggle-combo"
             data-combo="plus"
-            title="${esc(wbCopy().plusMenuTitle || "Add Context & Files")}"
-            aria-label="${esc(wbCopy().plusMenuTitle || "Add Context & Files")}"
+            data-plus-open="${plusOpen ? "1" : "0"}"
+            aria-expanded="${plusOpen ? "true" : "false"}"
+            title="${esc(plusOpen ? (wbCopy().closePopover || "Close") : (wbCopy().plusMenuTitle || "Add Context & Files"))}"
+            aria-label="${esc(plusOpen ? (wbCopy().closePopover || "Close") : (wbCopy().plusMenuTitle || "Add Context & Files"))}"
           >
-            ${ICONS.plus}
+            <span class="composer-plus-icon" aria-hidden="true">${plusOpen ? ICONS.close : ICONS.plus}</span>
             ${totalToolsSelected > 0 ? '<span class="composer-plus-dot" aria-hidden="true"></span>' : ""}
           </button>
           <div class="composer-bar-spacer"></div>
@@ -19336,7 +19369,7 @@ function patchComposerPopoverOnly() {
       getSessionAttachments(sid).length > 0 ||
       getSessionSnippets(sid).length > 0;
     const plusOpen = state.openCombo === "plus" || state.openCombo === "mention" || state.openCombo === "skills";
-    plusBtn.classList.toggle("is-active", plusOpen || hasTools);
+    syncComposerPlusButtonState(plusBtn, { open: plusOpen, hasExtras: hasTools });
   }
   if (state.openCombo) {
     positionComposerPopovers();
@@ -26041,7 +26074,7 @@ function dismissOpenComboInPlace({ skipHistorySync = false } = {}) {
       (state.selectedPresetsBySession.get(sid) || []).length > 0 ||
       getSessionAttachments(sid).length > 0 ||
       getSessionSnippets(sid).length > 0;
-    plusBtn.classList.toggle("is-active", hasPicked);
+    syncComposerPlusButtonState(plusBtn, { open: false, hasExtras: hasPicked });
   }
   const modelBtn = document.querySelector('[data-combo="composer-model"]');
   if (modelBtn && state.activeDetail) {
