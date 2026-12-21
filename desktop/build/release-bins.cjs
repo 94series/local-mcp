@@ -13,7 +13,7 @@ const {
 } = require("../tsfunnel-helper.cjs");
 
 const CLOUDFLARED_VERSION = process.env.CLOUDFLARED_VERSION || "2026.11.2";
-const CUA_DRIVER_VERSION = process.env.CUA_DRIVER_VERSION || "0.73.1";
+const CUA_DRIVER_VERSION = process.env.CUA_DRIVER_VERSION || "0.81.1";
 const EVERYTHING_VERSION = process.env.EVERYTHING_VERSION || "1.4.1.1032";
 const TSFUNNEL_VERSION = process.env.TSFUNNEL_VERSION || TSFUNNEL_RELEASE_TAG;
 const MIN_BINARY_BYTES = 1024 * 1024;

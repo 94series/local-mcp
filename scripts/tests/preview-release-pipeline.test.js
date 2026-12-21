@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 const require = createRequire(import.meta.url);
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const { parseWindowsVersionParts } = require("../../desktop/build/build-release.cjs");
-const { buildBundledPackageManifest } = require("../../desktop/build/release-bins.cjs");
+const { buildBundledPackageManifest, getCuaDriverAssetInfo, getPackagedBinVersions } = require("../../desktop/build/release-bins.cjs");
 
 test("Linux release notes only advertise published desktop assets", async () => {
   const { buildPreviewReleaseNotesMarkdown, buildReleaseNotesMarkdown } = await import("../format-release-notes.mjs");
@@ -70,6 +70,39 @@ test("buildBundledPackageManifest honors versionOverride without mutating reposi
   assert.equal(prodPkg.localmcpRuntime.electronMajor, "45");
   const repoPkgAfter = JSON.parse(readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"));
   assert.equal(repoPkgAfter.version, repoPkg.version);
+});
+
+test("release-bins pins cua-driver 0.81.1 and covers Windows, macOS, and Linux assets", () => {
+  const bins = getPackagedBinVersions();
+  assert.equal(bins.cuaDriver, "0.81.1");
+
+  const winX64 = getCuaDriverAssetInfo("win32", "x64");
+  assert.equal(winX64.filename, "cua-driver-rs-0.81.1-windows-x86_64-binary.zip");
+  assert.deepEqual(winX64.wantedFiles, ["cua-driver.exe", "cua-driver-uia.exe"]);
+  assert.equal(
+    winX64.url,
+    "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.81.1/cua-driver-rs-0.81.1-windows-x86_64-binary.zip"
+  );
+
+  const winArm = getCuaDriverAssetInfo("win32", "arm64");
+  assert.equal(winArm.filename, "cua-driver-rs-0.81.1-windows-arm64-binary.zip");
+  assert.deepEqual(winArm.wantedFiles, ["cua-driver.exe", "cua-driver-uia.exe"]);
+
+  const macArm = getCuaDriverAssetInfo("darwin", "arm64");
+  assert.equal(macArm.filename, "cua-driver-rs-0.81.1-darwin-universal-binary.tar.gz");
+  assert.deepEqual(macArm.wantedFiles, ["cua-driver"]);
+  assert.equal(
+    macArm.url,
+    "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.81.1/cua-driver-rs-0.81.1-darwin-universal-binary.tar.gz"
+  );
+
+  const linuxX64 = getCuaDriverAssetInfo("linux", "x64");
+  assert.equal(linuxX64.filename, "cua-driver-rs-0.81.1-linux-x86_64-binary.tar.gz");
+  assert.deepEqual(linuxX64.wantedFiles, ["cua-driver"]);
+
+  const linuxArm = getCuaDriverAssetInfo("linux", "arm64");
+  assert.equal(linuxArm.filename, "cua-driver-rs-0.81.1-linux-arm64-binary.tar.gz");
+  assert.deepEqual(linuxArm.wantedFiles, ["cua-driver"]);
 });
 
 test("buildBundledPackageManifest fails closed without installed electron and rejects range versions", () => {

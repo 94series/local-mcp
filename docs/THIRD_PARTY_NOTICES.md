@@ -11,7 +11,7 @@
 | 组件名称 | 固定版本 | 许可证 | 用途说明 | 上游项目 |
 | :--- | :--- | :--- | :--- | :--- |
 | **Electron** | `45.6.0` | `MIT` | 跨平台桌面窗口、托盘与渲染运行时 | `electron/electron` |
-| **Cua Driver (`cua-driver-rs`)** | `0.73.1` | `MIT` | 后台原生无障碍树读取与无焦点桌面操控（默认关闭遥测 `CUA_TELEMETRY_ENABLED=0`，不含任何 AGPL 插件） | `trycua/cua` |
+| **Cua Driver (`cua-driver-rs`)** | `0.81.1` | `MIT` | 后台原生无障碍树读取与无焦点桌面操控（默认关闭遥测 `CUA_TELEMETRY_ENABLED=0`，不含任何 AGPL 插件） | `trycua/cua` |
 | **Everything (`voidtools`)** | `1.4.1.1032` | `MIT` | Windows 桌面端内置毫秒级本地文件名与通配符索引检索（仅监听本机 `127.0.0.1` 回环元数据接口，禁用文件下载） | `voidtools.com` |
 | **cloudflared** | `2026.11.2` | `Apache-2.0` | Cloudflare Quick 与自定义域名 HTTPS 隧道客户端 | `cloudflare/cloudflared` |
 | **frpc (`frp`)** | `0.72.0` | `Apache-2.0` | 自定义 FRP 内网穿透客户端 | `fatedier/frp` |
