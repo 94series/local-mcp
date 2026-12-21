@@ -86,7 +86,22 @@ test("real isolated backend supports external Bot UI pairing, polling, reset, re
     rmSync(temporary, { recursive: true, force: true });
   });
   const safeEnv = {};
-  for (const name of ["SystemRoot", "SYSTEMROOT", "WINDIR", "ComSpec", "PATHEXT", "LANG", "LC_ALL"]) {
+  for (const name of [
+    "SystemRoot",
+    "SYSTEMROOT",
+    "WINDIR",
+    "ComSpec",
+    "PATHEXT",
+    "LANG",
+    "LC_ALL",
+    "SYSTEMDRIVE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "USERDOMAIN",
+    "USERDOMAIN_ROAMINGPROFILE",
+    "USERNAME",
+    "LOGONSERVER",
+  ]) {
     if (process.env[name]) safeEnv[name] = process.env[name];
   }
   const systemPath = process.platform === "win32" ? path.join(safeEnv.SystemRoot || safeEnv.SYSTEMROOT || "C:\\Windows", "System32") : "/usr/bin:/bin";

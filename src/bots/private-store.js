@@ -135,33 +135,30 @@ function Verify([bool]$create, $req) {
     CheckPrivate $entry $false
   }
 }
-[Console]::InputEncoding = [Text.Encoding]::UTF8
-[Console]::OutputEncoding = [Text.Encoding]::UTF8
-[Console]::Out.WriteLine('READY')
-[Console]::Out.Flush()
-while ($null -ne ($line = [Console]::In.ReadLine())) {
+$utf8 = New-Object Text.UTF8Encoding($false)
+$stdin = New-Object IO.StreamReader([Console]::OpenStandardInput(), $utf8)
+$stdout = New-Object IO.StreamWriter([Console]::OpenStandardOutput(), $utf8)
+$stdout.AutoFlush = $true
+$stdout.WriteLine('READY')
+while ($null -ne ($line = $stdin.ReadLine())) {
   if (-not $line) { continue }
   try {
     $inputJson = $jsonSer.DeserializeObject($line)
     $op = Field $inputJson 'operation'
     if ($op -eq 'verify' -or $op -eq 'create') {
       Verify ($op -eq 'create') $inputJson
-      [Console]::Out.WriteLine('OK:ok')
-      [Console]::Out.Flush()
+      $stdout.WriteLine('OK:ok')
     } elseif ($op -eq 'seal' -or $op -eq 'unseal') {
       $bytes = [Convert]::FromBase64String((Field $inputJson 'value'))
       $scope = [Security.Cryptography.DataProtectionScope]::CurrentUser
       if ($op -eq 'seal') { $result = [Security.Cryptography.ProtectedData]::Protect($bytes, $null, $scope) }
       else { $result = [Security.Cryptography.ProtectedData]::Unprotect($bytes, $null, $scope) }
-      [Console]::Out.WriteLine('OK:' + [Convert]::ToBase64String($result))
-      [Console]::Out.Flush()
+      $stdout.WriteLine('OK:' + [Convert]::ToBase64String($result))
     } else {
-      [Console]::Out.WriteLine('ERR')
-      [Console]::Out.Flush()
+      $stdout.WriteLine('ERR')
     }
   } catch {
-    [Console]::Out.WriteLine('ERR')
-    [Console]::Out.Flush()
+    $stdout.WriteLine('ERR')
   }
 }
 `;
@@ -170,47 +167,59 @@ function buildWindowsDiagScript(baseScript) {
   return baseScript
     .replace(
       "$ProgressPreference = 'SilentlyContinue'",
-      "$ProgressPreference = 'SilentlyContinue'\n[Console]::Error.WriteLine('DIAG:8')"
+      "$ProgressPreference = 'SilentlyContinue'\n$diagErr = New-Object IO.StreamWriter([Console]::OpenStandardError(), (New-Object Text.UTF8Encoding($false)))\n$diagErr.AutoFlush = $true\n$diagErr.WriteLine('DIAG:8')"
     )
     .replace(
-      "[Console]::Out.WriteLine('READY')",
-      "[Console]::Error.WriteLine('DIAG:9')\n[Console]::Out.WriteLine('READY')"
+      "[void][Reflection.Assembly]::Load('System.Security, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a')",
+      "[void][Reflection.Assembly]::Load('System.Security, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a')\n$diagErr.WriteLine('DIAG:81')"
     )
     .replace(
-      "while ($null -ne ($line = [Console]::In.ReadLine())) {",
-      "while ($null -ne ($line = [Console]::In.ReadLine())) { [Console]::Error.WriteLine('DIAG:10')"
+      "[void][Reflection.Assembly]::Load('System.Web.Extensions, Version=4.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35')",
+      "[void][Reflection.Assembly]::Load('System.Web.Extensions, Version=4.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35')\n$diagErr.WriteLine('DIAG:82')"
+    )
+    .replace(
+      "$isAdmin = (New-Object Security.Principal.WindowsPrincipal($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)",
+      "$isAdmin = (New-Object Security.Principal.WindowsPrincipal($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)\n$diagErr.WriteLine('DIAG:83')"
+    )
+    .replace(
+      "$stdout.WriteLine('READY')",
+      "$diagErr.WriteLine('DIAG:9')\n$stdout.WriteLine('READY')"
+    )
+    .replace(
+      "while ($null -ne ($line = $stdin.ReadLine())) {",
+      "while ($null -ne ($line = $stdin.ReadLine())) { $diagErr.WriteLine('DIAG:10')"
     )
     .replace(
       "    $inputJson = $jsonSer.DeserializeObject($line)",
-      "    $inputJson = $jsonSer.DeserializeObject($line)\n    [Console]::Error.WriteLine('DIAG:11')"
+      "    $inputJson = $jsonSer.DeserializeObject($line)\n    $diagErr.WriteLine('DIAG:11')"
     )
     .replace(
       "    if ($op -eq 'verify' -or $op -eq 'create') {",
-      "    if ($op -eq 'verify' -or $op -eq 'create') {\n      [Console]::Error.WriteLine('DIAG:12')"
+      "    if ($op -eq 'verify' -or $op -eq 'create') {\n      $diagErr.WriteLine('DIAG:12')"
     )
     .replace(
       "    $sandboxAttrs = [IO.File]::GetAttributes($sandboxRoot)",
-      "    $sandboxAttrs = [IO.File]::GetAttributes($sandboxRoot)\n    [Console]::Error.WriteLine('DIAG:13')"
+      "    $sandboxAttrs = [IO.File]::GetAttributes($sandboxRoot)\n    $diagErr.WriteLine('DIAG:13')"
     )
     .replace(
       "    $sandboxAcl = [IO.Directory]::GetAccessControl($sandboxRoot)",
-      "    [Console]::Error.WriteLine('DIAG:14')\n    $sandboxAcl = [IO.Directory]::GetAccessControl($sandboxRoot)\n    [Console]::Error.WriteLine('DIAG:15')"
+      "    $diagErr.WriteLine('DIAG:14')\n    $sandboxAcl = [IO.Directory]::GetAccessControl($sandboxRoot)\n    $diagErr.WriteLine('DIAG:15')"
     )
     .replace(
       "    [IO.Directory]::SetAccessControl($private, $security)",
-      "    [Console]::Error.WriteLine('DIAG:16')\n    [IO.Directory]::SetAccessControl($private, $security)\n    [Console]::Error.WriteLine('DIAG:17')"
+      "    $diagErr.WriteLine('DIAG:16')\n    [IO.Directory]::SetAccessControl($private, $security)\n    $diagErr.WriteLine('DIAG:17')"
     )
     .replace(
       "  CheckPrivate $private $true",
-      "  [Console]::Error.WriteLine('DIAG:18')\n  CheckPrivate $private $true\n  [Console]::Error.WriteLine('DIAG:19')"
+      "  $diagErr.WriteLine('DIAG:18')\n  CheckPrivate $private $true\n  $diagErr.WriteLine('DIAG:19')"
     )
     .replace(
-      "      [Console]::Out.WriteLine('OK:ok')",
-      "      [Console]::Error.WriteLine('DIAG:20')\n      [Console]::Out.WriteLine('OK:ok')"
+      "      $stdout.WriteLine('OK:ok')",
+      "      $diagErr.WriteLine('DIAG:20')\n      $stdout.WriteLine('OK:ok')"
     )
     .replace(
-      "    [Console]::Out.WriteLine('ERR')",
-      "    [Console]::Error.WriteLine('DIAG:21')\n    [Console]::Out.WriteLine('ERR')"
+      "    $stdout.WriteLine('ERR')",
+      "    $diagErr.WriteLine('DIAG:21')\n    $stdout.WriteLine('ERR')"
     );
 }
 
