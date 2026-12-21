@@ -9155,7 +9155,7 @@ async function bootstrap() {
         restartLiveTransport("boot_endpoint_switched");
       }
     }
-  });
+  }).catch(() => {});
 
   void loginReadyPromise.then((ok) => {
     if (ok && state.authenticated) startLiveTransport();
@@ -9985,6 +9985,9 @@ async function refreshSessionsSlice({ skipPatch = false, background = false } = 
     }
     if (!background) scheduleWarmTopVisibleSession();
     schedulePersistBootSnapshot();
+    return true;
+  } catch {
+    return false;
   } finally {
     clearTimeout(skelTimer);
     if (seq === listLoadSeq) {
@@ -13000,51 +13003,56 @@ async function syncVisibleCockpitState({ reason = "pulse" } = {}) {
   if (syncInflight) return syncInflight;
 
   syncInflight = (async () => {
-    lastListSyncAt = Date.now();
-    const prevListSig = state.sessions.map((s) => `${s.id}:${s.status}:${s.updatedAt}`).join("|");
-    const prevTurnsSig = document.getElementById("timeline-region")?.dataset.turnsSig || "";
-    const prevDetailStatus = state.activeDetail?.status || "";
+    try {
+      lastListSyncAt = Date.now();
+      const prevListSig = state.sessions.map((s) => `${s.id}:${s.status}:${s.updatedAt}`).join("|");
+      const prevTurnsSig = document.getElementById("timeline-region")?.dataset.turnsSig || "";
+      const prevDetailStatus = state.activeDetail?.status || "";
 
-    const forceDetail =
-      reason === "resume" ||
-      reason === "app_resume" ||
-      reason === "poll" ||
-      reason === "sse_reconnect" ||
-      reason === "sse_watchdog" ||
-      reason === "ws_watchdog" ||
-      reason === "endpoint_switch" ||
-      reason === "delta_init";
-    const listPromise = refreshSessionsSlice({ skipPatch: true, background: true });
-    let detailChanged = false;
-    if (state.selectedId && !isDraftSessionId(state.selectedId)) {
-      const detailRes = await fetchSessionDetail(state.selectedId, { silent: true, forceFresh: forceDetail });
-      detailChanged = Boolean(detailRes && !detailRes.unchanged && !detailRes.aborted);
-    }
-    await listPromise;
+      const forceDetail =
+        reason === "resume" ||
+        reason === "app_resume" ||
+        reason === "poll" ||
+        reason === "sse_reconnect" ||
+        reason === "sse_watchdog" ||
+        reason === "ws_watchdog" ||
+        reason === "endpoint_switch" ||
+        reason === "delta_init";
+      const listPromise = refreshSessionsSlice({ skipPatch: true, background: true });
+      let detailChanged = false;
+      if (state.selectedId && !isDraftSessionId(state.selectedId)) {
+        const detailRes = await fetchSessionDetail(state.selectedId, { silent: true, forceFresh: forceDetail });
+        detailChanged = Boolean(detailRes && !detailRes.unchanged && !detailRes.aborted);
+      }
+      await listPromise;
 
-    const nextListSig = state.sessions.map((s) => `${s.id}:${s.status}:${s.updatedAt}`).join("|");
-    const nextTurnsSig = state.activeDetail ? computeTurnsSignature(state.activeDetail) : "";
-    const nextRenderedSig = state.activeDetail ? computeTimelineSignature(state.activeDetail) : "";
-    const prevRenderedSig = document.getElementById("timeline-region")?.dataset.renderedSig || "";
-    const nextDetailStatus = state.activeDetail?.status || "";
-    if (
-      detailChanged ||
-      nextListSig !== prevListSig ||
-      nextDetailStatus !== prevDetailStatus ||
-      nextTurnsSig !== prevTurnsSig ||
-      nextRenderedSig !== prevRenderedSig
-    ) {
-      patchLiveRegions({ timelineChanged: detailChanged || nextTurnsSig !== prevTurnsSig });
+      const nextListSig = state.sessions.map((s) => `${s.id}:${s.status}:${s.updatedAt}`).join("|");
+      const nextTurnsSig = state.activeDetail ? computeTurnsSignature(state.activeDetail) : "";
+      const nextRenderedSig = state.activeDetail ? computeTimelineSignature(state.activeDetail) : "";
+      const prevRenderedSig = document.getElementById("timeline-region")?.dataset.renderedSig || "";
+      const nextDetailStatus = state.activeDetail?.status || "";
+      if (
+        detailChanged ||
+        nextListSig !== prevListSig ||
+        nextDetailStatus !== prevDetailStatus ||
+        nextTurnsSig !== prevTurnsSig ||
+        nextRenderedSig !== prevRenderedSig
+      ) {
+        patchLiveRegions({ timelineChanged: detailChanged || nextTurnsSig !== prevTurnsSig });
+      }
+      const turnJustFinished = prevDetailStatus === "running" && nextDetailStatus !== "running";
+      if (reason === "resume" || detailChanged || turnJustFinished) {
+        scheduleSilentFilesRefresh({
+          force: turnJustFinished,
+          minAgeMs: reason === "resume" ? 4000 : 3500,
+          delayMs: turnJustFinished ? 500 : 300,
+        });
+      }
+    } catch {
+      // Transient offline/network failures are already tracked by apiFetch; keep polling alive.
+    } finally {
+      scheduleAdaptiveBackupPoll();
     }
-    const turnJustFinished = prevDetailStatus === "running" && nextDetailStatus !== "running";
-    if (reason === "resume" || detailChanged || turnJustFinished) {
-      scheduleSilentFilesRefresh({
-        force: turnJustFinished,
-        minAgeMs: reason === "resume" ? 4000 : 3500,
-        delayMs: turnJustFinished ? 500 : 300,
-      });
-    }
-    scheduleAdaptiveBackupPoll();
   })().finally(() => {
     syncInflight = null;
   });
