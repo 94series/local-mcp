@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import http from "node:http";
 import os from "node:os";
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createRuntimeConfig } from "../../../src/core/config.js";
@@ -11,7 +11,12 @@ import { createAgentHub, markTaskResultUnverified } from "../../../src/agents/hu
 import { createUiRouter } from "../../../src/ui/api.js";
 
 const real = (target) => {
-  try { return realpathSync(target); } catch { return path.resolve(target); }
+  const resolved = path.resolve(target);
+  try {
+    let cur = resolved;
+    while (!existsSync(cur) && path.dirname(cur) !== cur) cur = path.dirname(cur);
+    return path.join(realpathSync(cur), path.relative(cur, resolved));
+  } catch { return resolved; }
 };
 const root = real(process.argv[2] || "");
 const dbPath = path.join(root, "ui", "test.sqlite");

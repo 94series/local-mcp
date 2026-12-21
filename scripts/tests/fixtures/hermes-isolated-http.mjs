@@ -2,11 +2,16 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { mkdirSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 
 const real = (target) => {
-  try { return realpathSync(target); } catch { return path.resolve(target); }
+  const resolved = path.resolve(target);
+  try {
+    let cur = resolved;
+    while (!existsSync(cur) && path.dirname(cur) !== cur) cur = path.dirname(cur);
+    return path.join(realpathSync(cur), path.relative(cur, resolved));
+  } catch { return resolved; }
 };
 const root = real(process.env.HERMES_TEST_ROOT || "");
 const home = path.join(root, "home");

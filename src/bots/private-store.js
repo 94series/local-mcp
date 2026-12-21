@@ -157,6 +157,7 @@ function createWindowsBridge() {
   worker.unref();
   worker.on("error", () => { closed = true; });
   worker.on("exit", () => { closed = true; });
+  let warmed = false;
   return {
     call(input) {
       if (closed) throw unavailable();
@@ -164,8 +165,10 @@ function createWindowsBridge() {
       Atomics.store(ctrl, 1, 0);
       Atomics.store(ctrl, 0, 0);
       worker.postMessage(line);
-      const waitResult = Atomics.wait(ctrl, 0, 0, 15000);
+      const waitMs = warmed ? 15000 : 45000;
+      const waitResult = Atomics.wait(ctrl, 0, 0, waitMs);
       if (waitResult === "timed-out" || Atomics.load(ctrl, 0) !== 2) throw unavailable();
+      warmed = true;
       const len = Atomics.load(ctrl, 1);
       if (len < 0 || len > payload.byteLength) throw unavailable();
       return Buffer.from(payload.subarray(0, len)).toString("utf8").trim();
