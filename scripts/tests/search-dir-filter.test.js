@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createServer as createHttpServer } from "node:http";
+import { existsSync, readFileSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -15,9 +16,12 @@ import {
   buildEmbeddedEverythingIniLines,
   buildEverythingSearchQuery,
   computeEmbeddedFolderScopes,
+  ensureEmbeddedEverythingServer,
   fastSearchCandidateFiles,
+  inspectEmbeddedEverythingIni,
   isLocalMcpIndexCommandLine,
   parseLocalMcpIndexPids,
+  resetEmbeddedEverythingState,
   retireRedundantEmbeddedEverything,
   searchViaLocate,
 } from "../../src/core/fast-search.js";
@@ -582,5 +586,308 @@ test("embedded Everything INI prevents double indexing, sets low-memory exclusio
     assert.deepEqual(calls2, [
       ["Everything.exe", ["-instance", "LocalMCPIndex", "-exit"]],
     ]);
+  }
+});
+
+test("embedded Everything auto-migrates legacy unsafe INI and recovers stuck LocalMCPIndex instances", async (t) => {
+  const tmpRoot = await realpath(await mkdtemp(path.join(os.tmpdir(), "lmcp-ev-migrate-")));
+  t.after(() => {
+    resetEmbeddedEverythingState();
+    return rm(tmpRoot, { recursive: true, force: true });
+  });
+
+  // 1. inspectEmbeddedEverythingIni flags legacy double-indexing, raw drive roots, missing excludes, and service drift
+  const legacyIniPath = path.join(tmpRoot, "legacy.ini");
+  await writeFile(
+    legacyIniPath,
+    [
+      "[Everything]",
+      "auto_include_fixed_volumes=1",
+      'folders="D:\\\\","E:\\\\","C:\\\\Users\\\\Alice, B"',
+    ].join("\n") + "\n",
+    "utf8"
+  );
+  const legacyCheck = inspectEmbeddedEverythingIni(legacyIniPath, { serviceRunning: false });
+  assert.equal(legacyCheck.needsMigration, true);
+  assert.ok(legacyCheck.reasons.includes("double_index_volumes_and_folders"));
+  assert.ok(legacyCheck.reasons.includes("raw_drive_root_folder"));
+  assert.ok(legacyCheck.reasons.includes("missing_exclude_list"));
+
+  const safeFolderIniPath = path.join(tmpRoot, "safe-folder.ini");
+  await writeFile(
+    safeFolderIniPath,
+    buildEmbeddedEverythingIniLines({
+      port: 22083,
+      serviceRunning: false,
+      folders: ["C:\\Users\\Alice, B"],
+    }).join("\n") + "\n",
+    "utf8"
+  );
+  assert.deepEqual(inspectEmbeddedEverythingIni(safeFolderIniPath, { serviceRunning: false }), {
+    needsMigration: false,
+    reasons: [],
+  });
+  const driftedWithService = inspectEmbeddedEverythingIni(safeFolderIniPath, { serviceRunning: true });
+  assert.equal(driftedWithService.needsMigration, true);
+  assert.deepEqual(driftedWithService.reasons, ["stale_folder_fallback_with_service"]);
+
+  const safeSvcIniPath = path.join(tmpRoot, "safe-svc.ini");
+  await writeFile(
+    safeSvcIniPath,
+    buildEmbeddedEverythingIniLines({ port: 22083, serviceRunning: true }).join("\n") + "\n",
+    "utf8"
+  );
+  assert.deepEqual(inspectEmbeddedEverythingIni(safeSvcIniPath, { serviceRunning: true }), {
+    needsMigration: false,
+    reasons: [],
+  });
+  assert.deepEqual(inspectEmbeddedEverythingIni(path.join(tmpRoot, "missing.ini")), {
+    needsMigration: false,
+    reasons: [],
+  });
+
+  // 2. Legacy hung zombie from pre-fix version is retired, rewritten to safe INI, and relaunched
+  {
+    resetEmbeddedEverythingState();
+    const serverDir = path.join(tmpRoot, "case-legacy-hung");
+    await mkdir(serverDir, { recursive: true });
+    const fakeExe = path.join(serverDir, "Everything.exe");
+    const instanceIni = path.join(serverDir, "Everything-LocalMCPIndex.ini");
+    await writeFile(fakeExe, "stub");
+    await writeFile(
+      instanceIni,
+      '[Everything]\nauto_include_fixed_volumes=1\nfolders="D:\\\\","C:\\\\Users\\\\Alice"\n',
+      "utf8"
+    );
+
+    let pids = [7777];
+    let retiredCount = 0;
+    let launchCount = 0;
+    let probeCalls = 0;
+    const res = await ensureEmbeddedEverythingServer({
+      artifactDir: tmpRoot,
+      allowedRoots: ["D:\\", "C:\\Users\\Alice"],
+      serverDir,
+      exePath: fakeExe,
+      serviceRunningFn: () => false,
+      computeFoldersFn: () => ["C:\\Users\\Alice"],
+      probeFn: async () => {
+        probeCalls += 1;
+        return probeCalls === 1 ? { alive: false, total: 0 } : { alive: true, total: 42 };
+      },
+      findPidsFn: async () => pids,
+      retireFn: async () => {
+        retiredCount += 1;
+        pids = [];
+        return { quitAttempted: true, terminatedPids: [7777], removedDb: true };
+      },
+      execFn: async () => {
+        launchCount += 1;
+        return { stdout: "", stderr: "" };
+      },
+      readinessTimeoutMs: 50,
+      readinessPollMs: 0,
+    });
+
+    assert.ok(res);
+    assert.equal(retiredCount, 1);
+    assert.equal(launchCount, 1);
+    const rewritten = readFileSync(instanceIni, "utf8");
+    assert.match(rewritten, /auto_include_fixed_volumes=0/);
+    assert.match(rewritten, /exclude_list_enabled=1/);
+    assert.ok(!rewritten.includes('"D:\\\\"'));
+    assert.equal(inspectEmbeddedEverythingIni(instanceIni, { serviceRunning: false }).needsMigration, false);
+  }
+
+  // 3. Legacy ALIVE instance still gets migrated instead of early-returning with unsafe double-index config
+  {
+    resetEmbeddedEverythingState();
+    const serverDir = path.join(tmpRoot, "case-legacy-alive");
+    await mkdir(serverDir, { recursive: true });
+    const fakeExe = path.join(serverDir, "Everything.exe");
+    const instanceIni = path.join(serverDir, "Everything-LocalMCPIndex.ini");
+    await writeFile(fakeExe, "stub");
+    await writeFile(
+      instanceIni,
+      '[Everything]\nauto_include_fixed_volumes=1\nfolders="F:\\\\"\n',
+      "utf8"
+    );
+
+    let pids = [6666];
+    let retiredCount = 0;
+    let launchCount = 0;
+    const res = await ensureEmbeddedEverythingServer({
+      artifactDir: tmpRoot,
+      allowedRoots: ["F:\\"],
+      serverDir,
+      exePath: fakeExe,
+      serviceRunningFn: () => true,
+      computeFoldersFn: () => [],
+      probeFn: async () => ({ alive: true, total: 100 }),
+      findPidsFn: async () => pids,
+      retireFn: async () => {
+        retiredCount += 1;
+        pids = [];
+        return { quitAttempted: true, terminatedPids: [], removedDb: true };
+      },
+      execFn: async () => {
+        launchCount += 1;
+        return { stdout: "", stderr: "" };
+      },
+      readinessTimeoutMs: 50,
+      readinessPollMs: 0,
+    });
+
+    assert.ok(res);
+    assert.equal(retiredCount, 1);
+    assert.equal(launchCount, 1);
+    const rewritten = readFileSync(instanceIni, "utf8");
+    assert.match(rewritten, /auto_include_fixed_volumes=1/);
+    assert.ok(!/^folders=/m.test(rewritten));
+    assert.match(rewritten, /exclude_list_enabled=1/);
+  }
+
+  // 4. Legacy instance with no service and no safe folder scope is retired and cleaned up without respawning
+  {
+    resetEmbeddedEverythingState();
+    const serverDir = path.join(tmpRoot, "case-legacy-empty-scope");
+    await mkdir(serverDir, { recursive: true });
+    const instanceIni = path.join(serverDir, "Everything-LocalMCPIndex.ini");
+    const metaPath = path.join(serverDir, "scope-meta.json");
+    await writeFile(instanceIni, '[Everything]\nauto_include_fixed_volumes=1\nfolders="D:\\\\"\n', "utf8");
+    await writeFile(metaPath, '{"serviceRunning":false}', "utf8");
+
+    let retiredCount = 0;
+    let launchCount = 0;
+    const res = await ensureEmbeddedEverythingServer({
+      artifactDir: tmpRoot,
+      allowedRoots: ["D:\\"],
+      serverDir,
+      serviceRunningFn: () => false,
+      computeFoldersFn: () => [],
+      probeFn: async () => ({ alive: false, total: 0 }),
+      findPidsFn: async () => [],
+      retireFn: async () => {
+        retiredCount += 1;
+        return { quitAttempted: true, terminatedPids: [4444], removedDb: true };
+      },
+      execFn: async () => {
+        launchCount += 1;
+        return { stdout: "", stderr: "" };
+      },
+      readinessTimeoutMs: 50,
+      readinessPollMs: 0,
+    });
+
+    assert.equal(res, null);
+    assert.equal(retiredCount, 1);
+    assert.equal(launchCount, 0);
+    assert.equal(existsSync(instanceIni), false);
+    assert.equal(existsSync(metaPath), false);
+  }
+
+  // 5. Modern INI with running unresponsive PID waits during indexing window, then self-heals once past stuck threshold
+  {
+    resetEmbeddedEverythingState();
+    const serverDir = path.join(tmpRoot, "case-stuck-recovery");
+    await mkdir(serverDir, { recursive: true });
+    const fakeExe = path.join(serverDir, "Everything.exe");
+    const instanceIni = path.join(serverDir, "Everything-LocalMCPIndex.ini");
+    await writeFile(fakeExe, "stub");
+    await writeFile(
+      instanceIni,
+      buildEmbeddedEverythingIniLines({ port: 22083, serviceRunning: true }).join("\n") + "\n",
+      "utf8"
+    );
+
+    let fakeNow = 1_000_000;
+    let pids = [5555];
+    let retiredCount = 0;
+    let launchCount = 0;
+    let healthyAfterLaunch = false;
+
+    const common = {
+      artifactDir: tmpRoot,
+      allowedRoots: ["C:\\Users\\Alice"],
+      serverDir,
+      exePath: fakeExe,
+      serviceRunningFn: () => true,
+      computeFoldersFn: () => [],
+      nowFn: () => fakeNow,
+      stuckRetireMs: 180_000,
+      stuckMinFailures: 2,
+      readinessTimeoutMs: 0,
+      readinessPollMs: 0,
+      probeFn: async () => (healthyAfterLaunch ? { alive: true, total: 123 } : { alive: false, total: 0 }),
+      findPidsFn: async () => pids,
+      retireFn: async () => {
+        retiredCount += 1;
+        pids = [];
+        return { quitAttempted: true, terminatedPids: [5555], removedDb: true };
+      },
+      execFn: async () => {
+        launchCount += 1;
+        healthyAfterLaunch = true;
+        return { stdout: "", stderr: "" };
+      },
+    };
+
+    // Attempt 1 (t=0): records unresponsive start, does NOT kill legitimately indexing process
+    assert.equal(await ensureEmbeddedEverythingServer(common), null);
+    assert.equal(retiredCount, 0);
+    assert.equal(launchCount, 0);
+
+    // Attempt 2 (t=40s, past 30s backoff, still < 180s stuck threshold): still does NOT kill
+    fakeNow += 40_000;
+    assert.equal(await ensureEmbeddedEverythingServer(common), null);
+    assert.equal(retiredCount, 0);
+    assert.equal(launchCount, 0);
+
+    // Attempt 3 (t=200s, past 60s backoff AND >= 180s threshold AND failures >= 2): retires wedged PID and relaunches
+    fakeNow += 160_000;
+    const recovered = await ensureEmbeddedEverythingServer(common);
+    assert.ok(recovered);
+    assert.equal(retiredCount, 1);
+    assert.equal(launchCount, 1);
+  }
+
+  // 6. If retireFn cannot clear a running PID, never clobber INI or spawn a duplicate process
+  {
+    resetEmbeddedEverythingState();
+    const serverDir = path.join(tmpRoot, "case-retire-stuck-pid");
+    await mkdir(serverDir, { recursive: true });
+    const fakeExe = path.join(serverDir, "Everything.exe");
+    const instanceIni = path.join(serverDir, "Everything-LocalMCPIndex.ini");
+    const legacyContent = '[Everything]\nauto_include_fixed_volumes=1\nfolders="D:\\\\"\n';
+    await writeFile(fakeExe, "stub");
+    await writeFile(instanceIni, legacyContent, "utf8");
+
+    let retiredCount = 0;
+    let launchCount = 0;
+    const res = await ensureEmbeddedEverythingServer({
+      artifactDir: tmpRoot,
+      allowedRoots: ["C:\\Users\\Alice"],
+      serverDir,
+      exePath: fakeExe,
+      serviceRunningFn: () => true,
+      computeFoldersFn: () => [],
+      probeFn: async () => ({ alive: false, total: 0 }),
+      findPidsFn: async () => [9191],
+      retireFn: async () => {
+        retiredCount += 1;
+        return { quitAttempted: true, terminatedPids: [], removedDb: false };
+      },
+      execFn: async () => {
+        launchCount += 1;
+        return { stdout: "", stderr: "" };
+      },
+      readinessTimeoutMs: 0,
+      readinessPollMs: 0,
+    });
+
+    assert.equal(res, null);
+    assert.equal(retiredCount, 1);
+    assert.equal(launchCount, 0);
+    assert.equal(readFileSync(instanceIni, "utf8"), legacyContent);
   }
 });

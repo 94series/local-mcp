@@ -51,13 +51,23 @@ export const DEFAULT_EMBEDDED_EVERYTHING_EXCLUDE_FOLDERS = Object.freeze([
   "System Volume Information",
 ]);
 
+export const EMBEDDED_EVERYTHING_STUCK_RETIRE_MS = 3 * 60 * 1000;
+export const EMBEDDED_EVERYTHING_STUCK_MIN_FAILURES = 2;
+
 let embeddedEverythingFailures = 0;
 let embeddedEverythingCooldownUntil = 0;
+let embeddedEverythingUnresponsiveSince = 0;
 
-function recordEmbeddedEverythingFailure() {
+export function resetEmbeddedEverythingState() {
+  embeddedEverythingFailures = 0;
+  embeddedEverythingCooldownUntil = 0;
+  embeddedEverythingUnresponsiveSince = 0;
+}
+
+function recordEmbeddedEverythingFailure(now = Date.now()) {
   embeddedEverythingFailures = Math.min(embeddedEverythingFailures + 1, 6);
   const backoffMs = Math.min(5 * 60 * 1000, 30_000 * Math.pow(2, embeddedEverythingFailures - 1));
-  embeddedEverythingCooldownUntil = Date.now() + backoffMs;
+  embeddedEverythingCooldownUntil = now + backoffMs;
 }
 
 export const EVERYTHING_ASSETS = {
@@ -416,6 +426,71 @@ export function buildEmbeddedEverythingIniLines({
   return iniLines;
 }
 
+function parseEverythingIniList(rawValue = "") {
+  const text = String(rawValue || "").trim();
+  if (!text) return [];
+  const items = [];
+  let i = 0;
+  while (i < text.length) {
+    while (i < text.length && (text[i] === "," || text[i] === " " || text[i] === "\t")) i += 1;
+    if (i >= text.length) break;
+    if (text[i] === '"') {
+      i += 1;
+      let val = "";
+      while (i < text.length) {
+        const ch = text[i];
+        if (ch === "\\" && i + 1 < text.length) {
+          val += text[i + 1];
+          i += 2;
+          continue;
+        }
+        if (ch === '"') {
+          i += 1;
+          break;
+        }
+        val += ch;
+        i += 1;
+      }
+      if (val.trim()) items.push(val.trim());
+    } else {
+      const start = i;
+      while (i < text.length && text[i] !== ",") i += 1;
+      const val = text.slice(start, i).trim();
+      if (val) items.push(val);
+    }
+  }
+  return items;
+}
+
+export function inspectEmbeddedEverythingIni(iniPathOrMap, { serviceRunning = false } = {}) {
+  const values = iniPathOrMap instanceof Map ? iniPathOrMap : readIniMap(iniPathOrMap);
+  if (values.size === 0) {
+    return { needsMigration: false, reasons: [] };
+  }
+  const reasons = [];
+  const folders = parseEverythingIniList(values.get("folders"));
+  const autoFixed = values.get("auto_include_fixed_volumes");
+  const excludeEnabled = values.get("exclude_list_enabled");
+  const excludeFolders = parseEverythingIniList(values.get("exclude_folders"));
+
+  if (folders.length > 0 && autoFixed === "1") {
+    reasons.push("double_index_volumes_and_folders");
+  }
+  if (folders.some((f) => isRawDriveRoot(f))) {
+    reasons.push("raw_drive_root_folder");
+  }
+  if (serviceRunning && folders.length > 0) {
+    reasons.push("stale_folder_fallback_with_service");
+  }
+  if (excludeEnabled !== "1" || excludeFolders.length === 0) {
+    reasons.push("missing_exclude_list");
+  }
+  return {
+    needsMigration: reasons.length > 0,
+    reasons,
+  };
+}
+
 export function isLocalMcpIndexCommandLine(commandLine, exeName = "") {
   const cleanExe = String(exeName || "").trim();
   if (cleanExe && cleanExe.toLowerCase() !== "everything.exe") return false;
@@ -502,16 +577,34 @@ function resolvePersistentEverythingDir(artifactDir = "") {
   return path.join(artifactDir || os.tmpdir(), "everything");
 }
 
-async function ensureEmbeddedEverythingServer({ artifactDir, allowedRoots }) {
-  if (process.env.LOCAL_MCP_FORCE_FAST_SEARCH !== "1") {
+export async function ensureEmbeddedEverythingServer({
+  artifactDir,
+  allowedRoots,
+  serverDir: serverDirOverride = "",
+  exePath: exePathOverride = "",
+  probeFn = probeEverythingHttp,
+  findPidsFn = findEmbeddedEverythingPids,
+  retireFn = retireRedundantEmbeddedEverything,
+  execFn = execFileAsync,
+  serviceRunningFn = isEverythingServiceRunning,
+  computeFoldersFn = computeEmbeddedFolderScopes,
+  nowFn = () => Date.now(),
+  stuckRetireMs = EMBEDDED_EVERYTHING_STUCK_RETIRE_MS,
+  stuckMinFailures = EMBEDDED_EVERYTHING_STUCK_MIN_FAILURES,
+  readinessTimeoutMs = 2200,
+  readinessPollMs = 220,
+} = {}) {
+  if (process.env.LOCAL_MCP_FORCE_FAST_SEARCH !== "1" && !serverDirOverride) {
     if (process.env.CI || (artifactDir && isTempPath(artifactDir))) {
       return null;
     }
   }
   const port = Number(process.env.LOCAL_MCP_EVERYTHING_PORT) || EVERYTHING_DEFAULT_PORT;
   const baseUrl = `http://127.0.0.1:${port}/`;
-  const serverDir = resolvePersistentEverythingDir(artifactDir);
+  const serverDir = serverDirOverride ? path.resolve(serverDirOverride) : resolvePersistentEverythingDir(artifactDir);
   const metaPath = path.join(serverDir, "scope-meta.json");
+  const instanceIni = path.join(serverDir, `Everything-${EVERYTHING_EMBEDDED_INSTANCE}.ini`);
+  const dbPath = path.join(serverDir, `Everything-${EVERYTHING_EMBEDDED_INSTANCE}.db`);
 
   const readMeta = () => {
     try {
@@ -521,114 +614,166 @@ async function ensureEmbeddedEverythingServer({ artifactDir, allowedRoots }) {
     }
   };
 
-  const initialProbe = await probeEverythingHttp(baseUrl, 600);
-  if (initialProbe.alive && initialProbe.total > 0) {
-    return { baseUrl, meta: readMeta() || { serviceRunning: isEverythingServiceRunning(), folders: computeEmbeddedFolderScopes(allowedRoots) } };
+  const now = nowFn();
+  const serviceRunning = Boolean(serviceRunningFn());
+  const folders = computeFoldersFn(allowedRoots);
+  const meta = { serviceRunning, folders, port, updatedAt: new Date(now).toISOString() };
+  const iniInspection = inspectEmbeddedEverythingIni(instanceIni, { serviceRunning });
+
+  const initialProbe = await probeFn(baseUrl, 600);
+  if (initialProbe.alive && initialProbe.total > 0 && !iniInspection.needsMigration) {
+    resetEmbeddedEverythingState();
+    return { baseUrl, meta: readMeta() || { serviceRunning, folders } };
   }
 
-  let exePath = resolveBundledEverythingExe(artifactDir);
-  if (!exePath) {
-    exePath = await ensureManagedEverythingBinary(artifactDir);
-  }
-  if (!exePath) return null;
-
-  mkdirSync(serverDir, { recursive: true });
-  const localExePath = path.join(serverDir, "Everything.exe");
-  try {
-    if (!existsSync(localExePath) || statSync(localExePath).size !== statSync(exePath).size) {
-      copyFileSync(exePath, localExePath);
-    }
-  } catch {}
-  const runExe = existsSync(localExePath) ? localExePath : exePath;
-
-  const serviceRunning = isEverythingServiceRunning();
-  const folders = computeEmbeddedFolderScopes(allowedRoots);
-  const meta = { serviceRunning, folders, port, updatedAt: new Date().toISOString() };
-
-  if (Date.now() < embeddedEverythingCooldownUntil && !initialProbe.alive) {
+  if (now < embeddedEverythingCooldownUntil && !initialProbe.alive) {
     return null;
   }
 
-  if (!initialProbe.alive) {
-    const existingPids = await findEmbeddedEverythingPids().catch(() => []);
+  let shouldLaunch = false;
+  if (iniInspection.needsMigration) {
+    await retireFn(serverDir, { execFn, findPidsFn, probeFn }).catch(() => {});
+    embeddedEverythingUnresponsiveSince = 0;
+    const remainingPids = await findPidsFn({ execFn }).catch(() => []);
+    if (remainingPids.length > 0) {
+      recordEmbeddedEverythingFailure(now);
+      return null;
+    }
+    if (!serviceRunning && folders.length === 0) {
+      for (const staleFile of [instanceIni, metaPath]) {
+        try {
+          if (existsSync(staleFile)) rmSync(staleFile, { force: true });
+        } catch {}
+      }
+      return null;
+    }
+    shouldLaunch = true;
+  } else if (!initialProbe.alive) {
+    const existingPids = await findPidsFn({ execFn }).catch(() => []);
     if (existingPids.length === 0) {
+      embeddedEverythingUnresponsiveSince = 0;
       if (!serviceRunning && folders.length === 0) {
         return null;
       }
-
-      writeFileSync(
-        path.join(serverDir, "Everything.ini"),
-        "[Everything]\napp_data=0\nrun_as_admin=0\nallow_http_server=1\n",
-        "utf8"
-      );
-
-      const instanceIni = path.join(serverDir, `Everything-${EVERYTHING_EMBEDDED_INSTANCE}.ini`);
-      const dbPath = path.join(serverDir, `Everything-${EVERYTHING_EMBEDDED_INSTANCE}.db`);
-
-      const iniLines = buildEmbeddedEverythingIniLines({ port, serviceRunning, folders });
-      writeFileSync(instanceIni, `${iniLines.join("\n")}\n`, "utf8");
-      writeFileSync(metaPath, JSON.stringify(meta, null, 2), "utf8");
-
-      if (!existsSync(dbPath)) {
-        const seedDb = findSeedEverythingDb();
-        if (seedDb) {
-          try {
-            copyFileSync(seedDb, dbPath);
-          } catch {}
+      shouldLaunch = true;
+    } else {
+      if (embeddedEverythingUnresponsiveSince === 0) {
+        embeddedEverythingUnresponsiveSince = now;
+      }
+      const isStuck =
+        now - embeddedEverythingUnresponsiveSince >= stuckRetireMs &&
+        embeddedEverythingFailures >= stuckMinFailures;
+      if (isStuck) {
+        await retireFn(serverDir, { execFn, findPidsFn, probeFn }).catch(() => {});
+        embeddedEverythingUnresponsiveSince = 0;
+        const remainingPids = await findPidsFn({ execFn }).catch(() => []);
+        if (remainingPids.length > 0) {
+          recordEmbeddedEverythingFailure(now);
+          return null;
         }
+        if (!serviceRunning && folders.length === 0) {
+          return null;
+        }
+        shouldLaunch = true;
       }
+    }
+  } else {
+    embeddedEverythingUnresponsiveSince = 0;
+  }
 
-      try {
-        // Launch via async Start-Process (bInheritHandles=FALSE) so Everything never blocks the event loop or holds stdio pipes.
-        const launchArgs = [
-          "-instance",
-          EVERYTHING_EMBEDDED_INSTANCE,
-          "-startup",
-          "-config",
-          instanceIni,
-          "-db",
-          dbPath,
-        ];
-        await execFileAsync(
-          "powershell.exe",
-          [
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            buildEverythingLaunchPsCommand(),
-          ],
-          {
-            timeout: 6000,
-            windowsHide: true,
-            env: {
-              ...process.env,
-              __MCP_EV_EXE: runExe,
-              __MCP_EV_DIR: serverDir,
-              __MCP_EV_ARGS: JSON.stringify(launchArgs),
-            },
-          }
-        );
-      } catch {
-        recordEmbeddedEverythingFailure();
-        return null;
+  if (shouldLaunch) {
+    let exePath = exePathOverride || resolveBundledEverythingExe(artifactDir);
+    if (!exePath) {
+      exePath = await ensureManagedEverythingBinary(artifactDir);
+    }
+    if (!exePath) return null;
+
+    mkdirSync(serverDir, { recursive: true });
+    const localExePath = path.join(serverDir, "Everything.exe");
+    try {
+      if (
+        path.resolve(localExePath) !== path.resolve(exePath) &&
+        (!existsSync(localExePath) || statSync(localExePath).size !== statSync(exePath).size)
+      ) {
+        copyFileSync(exePath, localExePath);
       }
+    } catch {}
+    const runExe = existsSync(localExePath) ? localExePath : exePath;
+
+    writeFileSync(
+      path.join(serverDir, "Everything.ini"),
+      "[Everything]\napp_data=0\nrun_as_admin=0\nallow_http_server=1\n",
+      "utf8"
+    );
+
+    const iniLines = buildEmbeddedEverythingIniLines({ port, serviceRunning, folders });
+    writeFileSync(instanceIni, `${iniLines.join("\n")}\n`, "utf8");
+    writeFileSync(metaPath, JSON.stringify(meta, null, 2), "utf8");
+
+    if (!existsSync(dbPath)) {
+      const seedDb = findSeedEverythingDb();
+      if (seedDb) {
+        try {
+          copyFileSync(seedDb, dbPath);
+        } catch {}
+      }
+    }
+
+    try {
+      // Launch via async Start-Process (bInheritHandles=FALSE) so Everything never blocks the event loop or holds stdio pipes.
+      const launchArgs = [
+        "-instance",
+        EVERYTHING_EMBEDDED_INSTANCE,
+        "-startup",
+        "-config",
+        instanceIni,
+        "-db",
+        dbPath,
+      ];
+      await execFn(
+        "powershell.exe",
+        [
+          "-NoLogo",
+          "-NoProfile",
+          "-NonInteractive",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-Command",
+          buildEverythingLaunchPsCommand(),
+        ],
+        {
+          timeout: 6000,
+          windowsHide: true,
+          env: {
+            ...process.env,
+            __MCP_EV_EXE: runExe,
+            __MCP_EV_DIR: serverDir,
+            __MCP_EV_ARGS: JSON.stringify(launchArgs),
+          },
+        }
+      );
+      embeddedEverythingUnresponsiveSince = now;
+    } catch {
+      recordEmbeddedEverythingFailure(now);
+      return null;
     }
   }
 
-  const deadline = Date.now() + 2200;
-  while (Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, 220));
-    const probe = await probeEverythingHttp(baseUrl, 700);
+  const deadline = nowFn() + readinessTimeoutMs;
+  do {
+    if (readinessPollMs > 0) {
+      await new Promise((r) => setTimeout(r, readinessPollMs));
+    }
+    const probe = await probeFn(baseUrl, 700);
     if (probe.alive && probe.total > 0) {
-      embeddedEverythingFailures = 0;
-      embeddedEverythingCooldownUntil = 0;
+      resetEmbeddedEverythingState();
       return { baseUrl, meta };
     }
-  }
-  recordEmbeddedEverythingFailure();
+    if (probe.alive) {
+      embeddedEverythingUnresponsiveSince = 0;
+    }
+  } while (nowFn() < deadline);
+  recordEmbeddedEverythingFailure(nowFn());
   return null;
 }
 
