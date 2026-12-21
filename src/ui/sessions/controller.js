@@ -1523,13 +1523,14 @@ export function createSessionController({
     const { session, engines } = resolveSessionTarget(effectiveId);
     if (!session) throw new Error("未找到对应会话");
     let effectiveSession = applyAntigravityLiveOverlay(session);
+    const isStaleWaitingCheck = effectiveSession.status === "waiting";
     if (
       effectiveSession.engine === "antigravity" &&
       !isAcpBackedAntigravity(effectiveSession) &&
-      (effectiveSession.status === "running" || effectiveSession.status === "waiting") &&
-      shouldAwaitAntigravityInteraction(effectiveSession.sessionId)
+      (effectiveSession.status === "running" || isStaleWaitingCheck) &&
+      (isStaleWaitingCheck || shouldAwaitAntigravityInteraction(effectiveSession.sessionId))
     ) {
-      await refreshAntigravityInteraction(effectiveSession.sessionId).catch(() => null);
+      await refreshAntigravityInteraction(effectiveSession.sessionId, { force: isStaleWaitingCheck }).catch(() => null);
       effectiveSession = applyAntigravityLiveOverlay(session);
     }
 
@@ -1827,12 +1828,13 @@ export function createSessionController({
     const { session } = resolveSessionTarget(cleanId);
     if (!session) throw new Error("未找到对应会话");
     let effectiveSession = applyAntigravityLiveOverlay(session);
+    const forceSteerWaitingRefresh = effectiveSession.status === "waiting";
     if (
       effectiveSession.engine === "antigravity" &&
       !isAcpBackedAntigravity(effectiveSession) &&
-      shouldAwaitAntigravityInteraction(effectiveSession.sessionId)
+      (forceSteerWaitingRefresh || shouldAwaitAntigravityInteraction(effectiveSession.sessionId))
     ) {
-      await refreshAntigravityInteraction(effectiveSession.sessionId).catch(() => null);
+      await refreshAntigravityInteraction(effectiveSession.sessionId, { force: forceSteerWaitingRefresh }).catch(() => null);
       effectiveSession = applyAntigravityLiveOverlay(session);
     }
     if (effectiveSession.status === "waiting") {

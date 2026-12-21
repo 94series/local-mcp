@@ -34742,6 +34742,13 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
         });
         putDetailCache(sid, { session: state.activeDetail });
         patchLiveRegions({ timelineChanged: !likelyQueue });
+        if ((willSteer || requestDeliveryMode === "steer") && ack.fallbackReason) {
+          const fallbackMsg =
+            ack.fallbackReason === "waiting_interaction"
+              ? UI_COPY.session.steerQueuedWaitingToast || "Session is waiting for confirmation; message queued"
+              : UI_COPY.session.steerQueueFailedToast || "Live steer unavailable right now; message kept in queue";
+          pushToast(fallbackMsg, false);
+        }
       } else {
         if (likelyQueue && state.activeDetail) {
           state.activeDetail = {

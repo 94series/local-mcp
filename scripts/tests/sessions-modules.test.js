@@ -2607,6 +2607,27 @@ test("runningSendMode (steer vs queue), multi-engine routing, waiting guard, and
   assert.equal(waitAskRes.answeredQuestion, true);
   assert.equal(interactionReplies.length, 1);
   assert.equal(interactionReplies[0].responses[0].writeInResponse, "Yes proceed");
+
+  // 8. Stale waiting cache inside TTL must force-refresh before falling back to waiting_interaction
+  agLiveState = {
+    sessionId: agSid,
+    trajectoryId: "traj-1",
+    runStatus: "CASCADE_RUN_STATUS_RUNNING",
+    running: true,
+    waiting: false,
+    stepIndex: -1,
+    pendingPermission: null,
+    pendingQuestion: null,
+  };
+  const recoveredSteer = await ctl.sendToSession({
+    id: `antigravity:${agSid}`,
+    prompt: "Recovered steer after waiting cleared",
+    deliveryMode: "steer",
+    steer: true,
+  });
+  assert.equal(recoveredSteer.steered, true);
+  assert.equal(Boolean(recoveredSteer.queued), false);
+  assert.equal(agSteers.length, 3);
 });
 
 test("Issue #46(a): Codex strips new AGENTS.md instructions, preserves SQLite title, filters subagents and internal dirs", async (t) => {
