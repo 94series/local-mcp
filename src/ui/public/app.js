@@ -171,11 +171,13 @@ import {
   renderDesktopLeftRailMarkup,
   renderMobileAutomationTabMarkup,
   renderMobileBottomNavMarkup,
+  renderDesktopContactDetailMarkup,
   renderMobileConnectLanListMarkup,
   renderMobileConnectTabMarkup,
   renderMobileContactsTabMarkup,
   renderMobileMeTabMarkup,
   renderMobileQuickAddPopoverMarkup,
+  resolveSelectedContactKey,
   renderDeviceTypeIconSvg,
   resolveDeviceIconKind,
 } from "/assets/mobile-tabs-module.js";
@@ -1160,6 +1162,7 @@ const state = {
     } catch {}
     return "messages";
   })(),
+  selectedContactKey: "",
   meSubView: (() => {
     try {
       const qTab = String(new URLSearchParams(window.location.search).get("tab") || "").trim().toLowerCase();
@@ -10096,6 +10099,23 @@ function patchDetailPaneOnly({ skipHistorySync = false } = {}) {
       const targetRoomBtn = listEl.querySelector(`.room-item[data-room-id="${escapeAttrSelectorValue(state.activeRoomId)}"]`);
       if (targetRoomBtn) targetRoomBtn.classList.add("is-selected");
     }
+    if (isContactsMasterDetailActive()) {
+      const selectedKey = ensureSelectedContactKey();
+      for (const cRow of listEl.querySelectorAll("[data-contact-key].is-selected")) {
+        if (cRow.dataset.contactKey !== selectedKey) cRow.classList.remove("is-selected");
+      }
+      if (selectedKey) {
+        const targetContact = listEl.querySelector(`[data-contact-key="${escapeAttrSelectorValue(selectedKey)}"]`);
+        if (targetContact) targetContact.classList.add("is-selected");
+      }
+    }
+  }
+  if (isContactsMasterDetailActive()) {
+    syncMobileVisibilityClasses();
+    detailPane.innerHTML = renderDesktopContactDetailMarkup(buildContactsRenderProps());
+    detailPane.dataset.sessionId = "";
+    detailPane.dataset.roomId = "";
+    return;
   }
   const existingHeader = document.getElementById("detail-header-region");
   const existingTimeline = document.getElementById("timeline-region");
@@ -16470,24 +16490,7 @@ function renderSessionListMarkup() {
       });
     }
     if (state.mobileTab === "contacts") {
-      return renderMobileContactsTabMarkup({
-        devices: state.peersDevices || [],
-        engines: state.engines || [],
-        bots: state.botList || [],
-        canManageBots: !isRemoteDeviceSelected(),
-        templates: state.botTemplates || [],
-        rooms: state.rooms || [],
-        activeDeviceId: state.activeDeviceId || state.deviceId || "",
-        serverName: state.serverName || "LocalMCP",
-        engineLabel,
-        renderEngineIcon: renderEngineIconMarkup,
-        launchingEngines: state.launchingEngines,
-        stoppingEngines: state.stoppingEngines,
-        canDispatchAgents: Boolean(state.capabilities?.agents),
-        agentIdleStopMinutes: normalizeAgentIdleStopMinutesUi(state.agentIdleStopMinutes),
-        copy: roomCopy(),
-        icons: ICONS,
-      });
+      return renderMobileContactsTabMarkup(buildContactsRenderProps());
     }
     if (state.mobileTab === "me") {
       const netView = resolveNetworkTelemetryView();
@@ -19142,7 +19145,44 @@ function computeDetailHeaderSignature(detail) {
   return hashTextFnv1a(renderDetailHeaderInnerMarkup(detail, { stableTelemetry: true }));
 }
 
+function isContactsMasterDetailActive() {
+  return state.mobileTab === "contacts" && !isPhoneViewport() && !isTabletViewport();
+}
+
+function buildContactsRenderProps() {
+  const base = {
+    devices: state.peersDevices || [],
+    engines: state.engines || [],
+    bots: state.botList || [],
+    canManageBots: !isRemoteDeviceSelected(),
+    templates: state.botTemplates || [],
+    rooms: state.rooms || [],
+    activeDeviceId: state.activeDeviceId || state.deviceId || "",
+    serverName: state.serverName || "LocalMCP",
+    pcSidebarCollapsed: Boolean(state.pcSidebarCollapsed),
+    engineLabel,
+    renderEngineIcon: renderEngineIconMarkup,
+    launchingEngines: state.launchingEngines,
+    stoppingEngines: state.stoppingEngines,
+    canDispatchAgents: Boolean(state.capabilities?.agents),
+    agentIdleStopMinutes: normalizeAgentIdleStopMinutesUi(state.agentIdleStopMinutes),
+    copy: roomCopy(),
+    navCopy: UI_COPY.nav || {},
+    icons: ICONS,
+  };
+  base.selectedContactKey = resolveSelectedContactKey(base, state.selectedContactKey);
+  state.selectedContactKey = base.selectedContactKey;
+  return base;
+}
+
+function ensureSelectedContactKey() {
+  return buildContactsRenderProps().selectedContactKey;
+}
+
 function renderDetailPaneMarkup() {
+  if (isContactsMasterDetailActive()) {
+    return renderDesktopContactDetailMarkup(buildContactsRenderProps());
+  }
   const topProgressHtml = '<div class="lmcp-top-progress" aria-hidden="true"></div>';
   if (state.activeRoomId && state.activeRoomDetail) {
     const rCopy = roomCopy();
@@ -22225,6 +22265,14 @@ function patchSessionListOnly({ force = false } = {}) {
   const batchEl = document.getElementById("batch-bar-region");
   if (batchEl && state.batchMode) {
     batchEl.outerHTML = renderBatchBarMarkup();
+  }
+  if (isContactsMasterDetailActive()) {
+    const detailPane = document.getElementById("detail-pane-region");
+    if (detailPane) {
+      detailPane.innerHTML = renderDesktopContactDetailMarkup(buildContactsRenderProps());
+      detailPane.dataset.sessionId = "";
+      detailPane.dataset.roomId = "";
+    }
   }
 }
 
@@ -25832,7 +25880,7 @@ function render({ skipHistorySync = false } = {}) {
 
         <div class="pane-resizer pane-resizer-left" data-resizer="left" role="separator" aria-orientation="vertical"></div>
 
-        <main class="detail-pane hg-stage${state.loadingDetailFor || state.loadingOlderFor ? " is-top-loading" : ""}" id="detail-pane-region" data-session-id="${esc(state.activeRoomId ? "" : state.activeDetail?.id || "")}" data-room-id="${esc(state.activeRoomId || "")}">
+        <main class="detail-pane hg-stage${state.loadingDetailFor || state.loadingOlderFor ? " is-top-loading" : ""}" id="detail-pane-region" data-session-id="${esc(isContactsMasterDetailActive() || state.activeRoomId ? "" : state.activeDetail?.id || "")}" data-room-id="${esc(isContactsMasterDetailActive() ? "" : state.activeRoomId || "")}">
           ${renderDetailPaneMarkup()}
         </main>
 
@@ -26409,6 +26457,19 @@ document.addEventListener("click", async (e) => {
       path: previewImgEl.dataset.localPath || rightPath,
     });
     return;
+  }
+  const contactRowInSidebar = e.target.closest('[data-tab-panel="contacts"] [data-contact-key]');
+  if (
+    contactRowInSidebar &&
+    isContactsMasterDetailActive() &&
+    !e.target.closest('.mobile-contact-actions, [data-action="open-add-external-contact-modal"], [data-action="room-open-create-modal"], [data-action="open-bot-manager"], [data-action="room-open-templates-modal"]')
+  ) {
+    const nextKey = String(contactRowInSidebar.dataset.contactKey || "").trim();
+    if (nextKey) {
+      state.selectedContactKey = nextKey;
+      patchDetailPaneOnly({ skipHistorySync: true });
+      return;
+    }
   }
   const stopProp = e.target.closest("[data-stop-prop]");
   const actionEl = e.target.closest("[data-action]");
