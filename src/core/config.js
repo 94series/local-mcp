@@ -367,6 +367,11 @@ export function isAntigravityOfficialAcpOnly(env = process.env, config = null) {
   return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
 }
 
+export function parseEnvFlag(value, defaultValue = false) {
+  if (value === undefined || value === null || String(value).trim() === "") return defaultValue;
+  return /^(?:1|true|yes|on)$/i.test(String(value).trim());
+}
+
 export function isQuickTunnelMode(rawMode) {
   const mode = String(rawMode ?? "").trim().toLowerCase();
   return mode === "cloudflare" || mode === "cloudflare_quick" || mode === "tunnl_gg" || mode === "localhost_run";
@@ -498,6 +503,7 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env, co
     linuxDesktop: String(env.LOCALMCP_LINUX_DESKTOP ?? "").trim(),
     linuxHyprlandTools: String(env.LOCALMCP_HYPRLAND_TOOLS ?? "").trim(),
     allowAgents: (env.ALLOW_AGENTS ?? "1") === "1",
+    relaxToolAnnotations: parseEnvFlag(env.LOCALMCP_RELAX_TOOL_ANNOTATIONS),
     sensitivePathGuard: (env.SENSITIVE_PATH_GUARD ?? "1") !== "0",
     allowPublicShare: (env.ALLOW_PUBLIC_SHARE ?? "1") === "1",
     antigravityOfficialAcpOnly: isAntigravityOfficialAcpOnly(env),
@@ -549,6 +555,7 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env, co
       state.linuxDesktop = String(pick("LOCALMCP_LINUX_DESKTOP") ?? "").trim();
       state.linuxHyprlandTools = String(pick("LOCALMCP_HYPRLAND_TOOLS") ?? "").trim();
       state.allowAgents = (pick("ALLOW_AGENTS") ?? "1") === "1";
+      state.relaxToolAnnotations = parseEnvFlag(pick("LOCALMCP_RELAX_TOOL_ANNOTATIONS"));
       state.sensitivePathGuard = (pick("SENSITIVE_PATH_GUARD") ?? "1") !== "0";
       state.allowPublicShare = (pick("ALLOW_PUBLIC_SHARE") ?? "1") === "1";
       state.antigravityOfficialAcpOnly = isAntigravityOfficialAcpOnly({
