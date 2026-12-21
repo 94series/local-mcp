@@ -439,7 +439,7 @@ const CLOUDFLARED_CLIENT_CANCEL_RE =
   /(?:Incoming request ended abruptly:\s*context canceled|failed to proxy HTTP:\s*(?:Incoming request ended abruptly:\s*)?context canceled|\berror="(?:Incoming request ended abruptly:\s*)?context canceled")/i;
 const CLOUDFLARED_PROXY_CANCEL_BURST_EVENT_RE =
   /failed to proxy HTTP:\s*(?:Incoming request ended abruptly:\s*)?context canceled/i;
-const CLOUDFLARED_FAKE_IP_RE = /\bip=198\.(?:18|19)\.\d{1,3}\.\d{1,3}\b/i;
+const CLOUDFLARED_FAKE_IP_RE = /\b(?:ip=|->)198\.(?:18|19)\.\d{1,3}\.\d{1,3}\b/i;
 const LEADING_ISO_TS_RE =
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\s+/;
 const LEADING_ISO_TS_PREFIX_RE =
@@ -7828,6 +7828,19 @@ class RuntimeManager extends EventEmitter {
           if (this.generation !== gen || isNonProtocolError) {
             throw err;
           }
+          const tunFakeIpTimeout =
+            Boolean(this.hasActiveTunInterfaceFn()) &&
+            (Boolean(err?.cfFakeIpDetected) ||
+              isCloudflaredFakeIpLog(err?.cfLastErrLine || "") ||
+              isCloudflaredFakeIpLog(msg)) &&
+            (Boolean(err?.cfTimeout) || /注册超时|暂未就绪|timeout/i.test(msg));
+          if (tunFakeIpTimeout) {
+            this.writeAppLog(
+              "warn",
+              `Cloudflare ${candidate} timed out on remembered http2 protocol under TUN/Fake-IP (${msg}); keeping http2 preference`
+            );
+            throw err;
+          }
           this.clearCloudflareProtocolPreference();
           this.writeAppLog(
             "warn",
@@ -9454,6 +9467,7 @@ class RuntimeManager extends EventEmitter {
             timeoutErr.cfTimeout = true;
             timeoutErr.cfEnteredTunnelRun = true;
             timeoutErr.cfQuicFailure = Boolean(child?._cfQuicFailure);
+            timeoutErr.cfFakeIpDetected = Boolean(child?._cfFakeIpDetected);
             timeoutErr.cfTunnelRegistered = Boolean(child?._tunnelRegistered);
             timeoutErr.cfLastErrLine = lastErrLine;
             reject(timeoutErr);
@@ -9766,6 +9780,7 @@ class RuntimeManager extends EventEmitter {
           const timeoutErr = new Error("申请 Cloudflare 临时隧道超时, 请检查网络或 DNS");
           timeoutErr.cfTimeout = true;
           timeoutErr.cfQuicFailure = Boolean(child?._cfQuicFailure);
+          timeoutErr.cfFakeIpDetected = Boolean(child?._cfFakeIpDetected);
           timeoutErr.cfTunnelRegistered = Boolean(child?._tunnelRegistered);
           reject(timeoutErr);
         }

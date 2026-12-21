@@ -633,6 +633,10 @@ test("TUN watchdog preserves hairpin loopback skip without burst, self-heals on 
   assert.equal(isCloudflaredProxyCancelBurstEvent(cancelPair2), true);
   assert.equal(isCloudflaredProxyCancelBurstEvent(cancelSimple), true);
   assert.equal(isCloudflaredFakeIpLog(fakeIpReg), true);
+  assert.equal(
+    isCloudflaredFakeIpLog('ERR Unable to establish connection error="read tcp 198.18.0.1:65497->198.18.1.106:7844: i/o timeout"'),
+    true
+  );
   assert.equal(isCloudflaredFakeIpLog("ip=198.41.192.77"), false);
 
   assert.equal(classifyLogLineLevel("tunnel", cancelPair1), "info");
