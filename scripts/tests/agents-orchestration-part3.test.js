@@ -2367,6 +2367,9 @@ test("agent_dispatch with project/cwd binds Antigravity workspace across helium-
     findActiveHub: () => ({ pid: process.pid, httpPort: srv.address().port, csrfToken: "csrf-dispatch-cwd" }),
     homeDir: home,
     execAgentApi: async (_file, args) => {
+      if (args[1] === "get-conversation-metadata") {
+        return { stdout: JSON.stringify({ running: true }), stderr: "" };
+      }
       cliCalls.push(args);
       if (args[1] === "new-conversation") {
         return { stdout: JSON.stringify({ response: { newConversation: { conversationId: cliNewConvId } } }), stderr: "" };
