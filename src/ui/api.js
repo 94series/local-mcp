@@ -5208,6 +5208,46 @@ export function createUiRouter({
       return true;
     }
 
+    if (req.method === "GET" && pathname === "/api/ui/oauth/grants") {
+      if (!isOwner) {
+        sendJson(res, 403, { ok: false, error: "Owner authorization required." }, SECURITY_HEADERS);
+        return true;
+      }
+      const includeRevoked = url.searchParams.get("includeRevoked") !== "0";
+      const grants = typeof auth.listOAuthGrants === "function" ? auth.listOAuthGrants({ includeRevoked }) : [];
+      const activeCount = grants.filter((item) => item.status === "active").length;
+      sendJson(res, 200, { ok: true, activeCount, grants }, SECURITY_HEADERS);
+      return true;
+    }
+
+    if (req.method === "POST" && pathname === "/api/ui/oauth/grants/revoke") {
+      if (!isOwner) {
+        sendJson(res, 403, { ok: false, error: "Owner authorization required." }, SECURITY_HEADERS);
+        return true;
+      }
+      try {
+        const body = await readJsonBody(req);
+        if (body.all === true) {
+          const result = auth.revokeAllOAuthGrants();
+          await audit.record({ tool: "ui_oauth_grant_revoke_all", ...result, ok: true, authKind: "ui-session" });
+          sendJson(res, 200, result, SECURITY_HEADERS);
+        } else if (body.clientId) {
+          const result = auth.revokeOAuthClient(String(body.clientId));
+          await audit.record({ tool: "ui_oauth_grant_revoke_client", ...result, ok: true, authKind: "ui-session" });
+          sendJson(res, 200, result, SECURITY_HEADERS);
+        } else if (body.grantId) {
+          const result = auth.revokeOAuthGrant(String(body.grantId));
+          await audit.record({ tool: "ui_oauth_grant_revoke", ...result, ok: true, authKind: "ui-session" });
+          sendJson(res, 200, result, SECURITY_HEADERS);
+        } else {
+          sendJson(res, 400, { ok: false, error: "grantId, clientId, or all=true is required." }, SECURITY_HEADERS);
+        }
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || "Failed to revoke OAuth grant" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
     if (req.method === "GET" && pathname === "/api/ui/file-shares/qr") {
       if (!isOwner) {
         sendJson(res, 403, { ok: false, error: "Owner authorization required." }, SECURITY_HEADERS);

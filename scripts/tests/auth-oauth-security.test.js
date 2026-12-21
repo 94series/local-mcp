@@ -25,7 +25,7 @@ import frp from "../../desktop/frp-helper.cjs";
 import { createAgentHub } from "../../src/agents/hub.js";
 import { createRuntimeConfig } from "../../src/core/config.js";
 import { installMesh, uninstallMesh, meshInstalled } from "../../src/core/mesh.js";
-import { createAuthService } from "../../src/core/auth.js";
+import { createAuthService, signUiSessionToken } from "../../src/core/auth.js";
 import { extractRequestOrigin } from "../../src/core/remote-links.js";
 import { root, temporary } from "./backend-test-helpers.mjs";
 
@@ -1310,4 +1310,353 @@ test("OAuth multi-instance persistence merges clients without overwrite, enforce
   } finally {
     s2.child.kill("SIGTERM");
   }
+});
+
+test("OAuth authorize supports logged-in owner session without secret key, enforces CSRF/scope fidelity, and supports grant listing and revocation", async (t) => {
+  const dir = await realpath(await temporary(t));
+  const secretKey = `sk-oauth-sess-${randomUUID()}`;
+  const { isSensitiveArtifactPath } = await import("../../src/core/share-store.js");
+  assert.equal(isSensitiveArtifactPath(path.join(dir, "oauth-grants.json")), true);
+
+  const tmpSrv = createHttpServer();
+  await new Promise((resolve) => tmpSrv.listen(0, "127.0.0.1", resolve));
+  const port = tmpSrv.address().port;
+  await new Promise((resolve) => tmpSrv.close(resolve));
+  const origin = `http://127.0.0.1:${port}`;
+
+  const child = spawn(process.execPath, [path.join(root, "src", "server.js")], {
+    cwd: dir,
+    env: {
+      ...process.env,
+      PORT: String(port),
+      LOCALMCP_RUNTIME_DIR: dir,
+      SECRET_KEY: secretKey,
+      ALLOW_AGENTS: "0",
+      ALLOWED_ROOTS: dir,
+      CONNECTION_MODE: "tunnel",
+      PUBLIC_MCP_URL: `${origin}/mcp`,
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  t.after(() => {
+    try { child.kill("SIGKILL"); } catch {}
+  });
+
+  let booted = false;
+  for (let i = 0; i < 60; i += 1) {
+    try {
+      const h = await fetch(`${origin}/health`);
+      if (h.status === 200) { booted = true; break; }
+    } catch {}
+    await delay(80);
+  }
+  assert.ok(booted, "Server failed to boot in time");
+
+  const remoteHeaders = { "x-forwarded-for": "203.0.113.77" };
+  const extractCsrf = (html) => {
+    const m = String(html || "").match(/name="csrf_token"\s+value="([^"]+)"/);
+    return m ? m[1] : "";
+  };
+  const mcpRpc = async (authHeaders, method, params = {}) =>
+    fetch(`${origin}/mcp`, {
+      method: "POST",
+      headers: {
+        ...remoteHeaders,
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        ...authHeaders,
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    });
+
+  // 1. Login to workbench via /api/ui/login to obtain owner session cookie
+  const loginRes = await fetch(`${origin}/api/ui/login`, {
+    method: "POST",
+    headers: {
+      ...remoteHeaders,
+      origin,
+      host: `127.0.0.1:${port}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ key: secretKey }),
+  });
+  assert.equal(loginRes.status, 200);
+  const ownerCookie = String(loginRes.headers.get("set-cookie") || "").split(";")[0];
+  assert.ok(ownerCookie.startsWith("lmcp_ui_sess="));
+
+  // Second distinct owner cookie for cross-session CSRF test
+  await delay(5);
+  const loginRes2 = await fetch(`${origin}/api/ui/login`, {
+    method: "POST",
+    headers: {
+      ...remoteHeaders,
+      origin,
+      host: `127.0.0.1:${port}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ key: secretKey }),
+  });
+  assert.equal(loginRes2.status, 200);
+  const ownerCookie2 = String(loginRes2.headers.get("set-cookie") || "").split(";")[0];
+
+  // Register two clients
+  const registerClient = async (clientName, redirectUri) => {
+    const reg = await fetch(`${origin}/oauth/register`, {
+      method: "POST",
+      headers: { ...remoteHeaders, "content-type": "application/json" },
+      body: JSON.stringify({ client_name: clientName, redirect_uris: [redirectUri] }),
+    });
+    assert.equal(reg.status, 201);
+    return (await reg.json()).client_id;
+  };
+  const redirect1 = "https://muse.example.com/callback";
+  const redirect2 = "https://other.example.com/callback";
+  const client1 = await registerClient("Muse Desktop", redirect1);
+  const client2 = await registerClient("Other Client", redirect2);
+  const verifier = "s".repeat(48);
+  const challenge = createHash("sha256").update(verifier).digest("base64url");
+
+  // 2. Omitted scope defaults to local.read (never amplified to local.control)
+  const defaultScopeGet = await fetch(
+    `${origin}/oauth/authorize?${new URLSearchParams({
+      client_id: client1,
+      redirect_uri: redirect1,
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+      state: "st-default",
+    })}`,
+    { headers: { ...remoteHeaders, cookie: ownerCookie, "accept-language": "zh-CN" } }
+  );
+  assert.equal(defaultScopeGet.status, 200);
+  assert.match(String(defaultScopeGet.headers.get("cache-control") || ""), /no-store/i);
+  assert.equal(defaultScopeGet.headers.get("x-frame-options"), "DENY");
+  const defaultScopeHtml = await defaultScopeGet.text();
+  assert.ok(defaultScopeHtml.includes("已登录工作台会话"), "Should show logged-in session badge");
+  assert.ok(defaultScopeHtml.includes("Muse Desktop"), "Should display client name");
+  assert.ok(defaultScopeHtml.includes("只读权限"), "Should display read-only scope");
+  assert.ok(!defaultScopeHtml.includes('id="js-scope-control-title"'), "Must not default-amplify to local.control");
+  assert.ok(!defaultScopeHtml.includes('id="js-pin-input"'), "Logged-in view must not ask for key");
+  assert.ok(defaultScopeHtml.includes('id="js-deny-btn"'), "Logged-in view must include deny button");
+  const csrfRead = extractCsrf(defaultScopeHtml);
+  assert.ok(csrfRead, "Session authorize page must embed csrf_token");
+
+  // 3. CSRF & cross-origin & scope-tampering rejections
+  const postAuth = (params, extraHeaders = {}) =>
+    fetch(`${origin}/oauth/authorize`, {
+      method: "POST",
+      redirect: "manual",
+      headers: {
+        ...remoteHeaders,
+        cookie: ownerCookie,
+        origin,
+        "sec-fetch-site": "same-origin",
+        "content-type": "application/x-www-form-urlencoded",
+        ...extraHeaders,
+      },
+      body: new URLSearchParams(params).toString(),
+    });
+
+  // Missing CSRF
+  const noCsrf = await postAuth({
+    client_id: client1, redirect_uri: redirect1, code_challenge: challenge,
+    code_challenge_method: "S256", scope: "local.read", state: "st-default", approve: "1",
+  });
+  assert.equal(noCsrf.status, 403);
+
+  // Foreign Origin even with valid CSRF
+  const badOrigin = await postAuth(
+    {
+      client_id: client1, redirect_uri: redirect1, code_challenge: challenge,
+      code_challenge_method: "S256", scope: "local.read", state: "st-default",
+      csrf_token: csrfRead, approve: "1",
+    },
+    { origin: "https://evil.example", "sec-fetch-site": "cross-site" }
+  );
+  assert.equal(badOrigin.status, 403);
+
+  // Cross-session CSRF reuse
+  const crossSess = await postAuth(
+    {
+      client_id: client1, redirect_uri: redirect1, code_challenge: challenge,
+      code_challenge_method: "S256", scope: "local.read", state: "st-default",
+      csrf_token: csrfRead, approve: "1",
+    },
+    { cookie: ownerCookie2 }
+  );
+  assert.equal(crossSess.status, 403);
+
+  // Scope escalation tampering fails CSRF
+  const scopeTamper = await postAuth({
+    client_id: client1, redirect_uri: redirect1, code_challenge: challenge,
+    code_challenge_method: "S256", scope: "local.read local.control", state: "st-default",
+    csrf_token: csrfRead, approve: "1",
+  });
+  assert.equal(scopeTamper.status, 403);
+
+  // Cross-client CSRF reuse fails
+  const clientTamper = await postAuth({
+    client_id: client2, redirect_uri: redirect2, code_challenge: challenge,
+    code_challenge_method: "S256", scope: "local.read", state: "st-default",
+    csrf_token: csrfRead, approve: "1",
+  });
+  assert.equal(clientTamper.status, 403);
+
+  // Peer session cookie must NOT grant keyless approval
+  const peerToken = signUiSessionToken({ peerToken: "peer-tok-abc", peerDeviceId: "dev-peer-1", permission: "readonly" }).token;
+  const peerGet = await fetch(
+    `${origin}/oauth/authorize?${new URLSearchParams({
+      client_id: client1, redirect_uri: redirect1, code_challenge: challenge,
+      code_challenge_method: "S256", scope: "local.read",
+    })}`,
+    { headers: { ...remoteHeaders, cookie: `lmcp_ui_sess=${encodeURIComponent(peerToken)}` } }
+  );
+  assert.equal(peerGet.status, 200);
+  const peerHtml = await peerGet.text();
+  assert.ok(peerHtml.includes('id="js-pin-input"'), "Peer cookie must fall back to key entry");
+
+  // 4. Deny flow redirects with error=access_denied (and rejects missing CSRF)
+  const badDeny = await postAuth({
+    client_id: client1, redirect_uri: redirect1, code_challenge: challenge,
+    code_challenge_method: "S256", scope: "local.read", state: "st-default", approve: "0",
+  });
+  assert.equal(badDeny.status, 403);
+
+  const okDeny = await postAuth({
+    client_id: client1, redirect_uri: redirect1, code_challenge: challenge,
+    code_challenge_method: "S256", scope: "local.read", state: "st-default",
+    csrf_token: csrfRead, approve: "0",
+  });
+  assert.equal(okDeny.status, 302);
+  const denyDest = new URL(okDeny.headers.get("location"));
+  assert.equal(denyDest.searchParams.get("error"), "access_denied");
+  assert.equal(denyDest.searchParams.get("state"), "st-default");
+
+  // 5. Logged-in one-click approve (NO key!) -> token exchange -> MCP tool call
+  const approveRes = await postAuth({
+    client_id: client1, redirect_uri: redirect1, code_challenge: challenge,
+    code_challenge_method: "S256", scope: "local.read", state: "st-default",
+    csrf_token: csrfRead, approve: "1",
+  });
+  assert.equal(approveRes.status, 302);
+  const approvedCode = new URL(approveRes.headers.get("location")).searchParams.get("code");
+  assert.ok(approvedCode);
+
+  const tokRes = await fetch(`${origin}/oauth/token`, {
+    method: "POST",
+    headers: { ...remoteHeaders, "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "authorization_code",
+      client_id: client1,
+      redirect_uri: redirect1,
+      code: approvedCode,
+      code_verifier: verifier,
+    }).toString(),
+  });
+  assert.equal(tokRes.status, 200);
+  const tokJson = await tokRes.json();
+  assert.equal(tokJson.scope, "local.read");
+
+  // Call MCP tools with read-only token
+  const listRes = await mcpRpc({ authorization: `Bearer ${tokJson.access_token}` }, "tools/list");
+  assert.equal(listRes.status, 200);
+  const statusRes = await mcpRpc({ authorization: `Bearer ${tokJson.access_token}` }, "tools/call", {
+    name: "computer_status",
+    arguments: {},
+  });
+  assert.equal(statusRes.status, 200);
+  const statusJson = await statusRes.json();
+  assert.ok(!statusJson.result?.isError, `Expected computer_status to succeed, got: ${JSON.stringify(statusJson)}`);
+
+  // 6. Full-control scope displays both badges and unauthenticated key fallback still works
+  const ctrlGet = await fetch(
+    `${origin}/oauth/authorize?${new URLSearchParams({
+      client_id: client2, redirect_uri: redirect2, code_challenge: challenge,
+      code_challenge_method: "S256", scope: "local.read local.control", state: "st-ctrl",
+    })}`,
+    { headers: { ...remoteHeaders, "accept-language": "zh-CN" } }
+  );
+  assert.equal(ctrlGet.status, 200);
+  const ctrlHtml = await ctrlGet.text();
+  assert.ok(ctrlHtml.includes('id="js-pin-input"'), "Unauthenticated view must show key input");
+  assert.ok(ctrlHtml.includes('id="js-scope-read-title"') && ctrlHtml.includes('id="js-scope-control-title"'));
+
+  const keyApprove = await fetch(`${origin}/oauth/authorize`, {
+    method: "POST",
+    redirect: "manual",
+    headers: { ...remoteHeaders, "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      client_id: client2, redirect_uri: redirect2, code_challenge: challenge,
+      code_challenge_method: "S256", scope: "local.read local.control", state: "st-ctrl",
+      approve: "1", pin: secretKey,
+    }).toString(),
+  });
+  assert.equal(keyApprove.status, 302);
+  const code2 = new URL(keyApprove.headers.get("location")).searchParams.get("code");
+  const tok2Res = await fetch(`${origin}/oauth/token`, {
+    method: "POST",
+    headers: { ...remoteHeaders, "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "authorization_code",
+      client_id: client2,
+      redirect_uri: redirect2,
+      code: code2,
+      code_verifier: verifier,
+    }).toString(),
+  });
+  assert.equal(tok2Res.status, 200);
+  const tok2Json = await tok2Res.json();
+  assert.equal(tok2Json.scope, "local.read local.control");
+
+  // 7. Grant listing & revocation via owner UI API
+  const unauthGrants = await fetch(`${origin}/api/ui/oauth/grants`, { headers: remoteHeaders });
+  assert.equal(unauthGrants.status, 401);
+
+  const grantsRes = await fetch(`${origin}/api/ui/oauth/grants`, {
+    headers: { ...remoteHeaders, cookie: ownerCookie },
+  });
+  assert.equal(grantsRes.status, 200);
+  const grantsJson = await grantsRes.json();
+  assert.equal(grantsJson.ok, true);
+  assert.equal(grantsJson.activeCount, 2);
+  const sessionGrant = grantsJson.grants.find((g) => g.clientId === client1);
+  const keyGrant = grantsJson.grants.find((g) => g.clientId === client2);
+  assert.equal(sessionGrant.authMethod, "session");
+  assert.equal(sessionGrant.scope, "local.read");
+  assert.equal(keyGrant.authMethod, "key");
+  assert.equal(keyGrant.scope, "local.read local.control");
+
+  // Revoke only sessionGrant
+  const revokeRes = await fetch(`${origin}/api/ui/oauth/grants/revoke`, {
+    method: "POST",
+    headers: { ...remoteHeaders, cookie: ownerCookie, origin, "content-type": "application/json" },
+    body: JSON.stringify({ grantId: sessionGrant.grantId }),
+  });
+  assert.equal(revokeRes.status, 200);
+  assert.equal((await revokeRes.json()).revoked, true);
+
+  // Revoked access_token and refresh_token fail immediately
+  const afterRevokeMcp = await mcpRpc({ authorization: `Bearer ${tokJson.access_token}` }, "tools/list");
+  assert.equal(afterRevokeMcp.status, 401);
+  const afterRevokeRefresh = await fetch(`${origin}/oauth/token`, {
+    method: "POST",
+    headers: { ...remoteHeaders, "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "refresh_token",
+      client_id: client1,
+      refresh_token: tokJson.refresh_token,
+    }).toString(),
+  });
+  assert.equal(afterRevokeRefresh.status, 400);
+
+  // Other grant (client2) remains valid!
+  const client2StillOk = await mcpRpc({ authorization: `Bearer ${tok2Json.access_token}` }, "tools/list");
+  assert.equal(client2StillOk.status, 200);
+
+  // Revoked grant stays marked revoked in listing
+  const grantsAfter = await (await fetch(`${origin}/api/ui/oauth/grants`, {
+    headers: { ...remoteHeaders, cookie: ownerCookie },
+  })).json();
+  assert.equal(grantsAfter.activeCount, 1);
+  assert.equal(grantsAfter.grants.find((g) => g.grantId === sessionGrant.grantId)?.status, "revoked");
 });

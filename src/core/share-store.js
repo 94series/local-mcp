@@ -29,7 +29,7 @@ const MAX_OFFLINE_IMAGE_ARTIFACT_BYTES = 4 * 1024 * 1024;
 const MAX_OFFLINE_TOTAL_EMBED_BYTES = 10 * 1024 * 1024;
 
 const SENSITIVE_BASENAME_RE =
-  /^(?:\.env(?:\..+)?|secret-key\.txt|desktop-settings\.json|oauth-clients\.json|credentials\.json|auth\.json|\.npmrc|\.netrc|\.git-credentials|\.pypirc|cookies\.sqlite|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|shadow|passwd|master\.key|htpasswd)$/i;
+  /^(?:\.env(?:\..+)?|secret-key\.txt|desktop-settings\.json|oauth-clients\.json|oauth-grants\.json|credentials\.json|auth\.json|\.npmrc|\.netrc|\.git-credentials|\.pypirc|cookies\.sqlite|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|shadow|passwd|master\.key|htpasswd)$/i;
 const SENSITIVE_EXT_RE = /\.(?:pem|key|p12|pfx|jks|keystore|kdbx|ovpn)$/i;
 const SENSITIVE_DIR_SEGMENT_RE = /^(?:\.ssh|\.gnupg|\.aws|\.kube)$/i;
 
@@ -108,7 +108,7 @@ export function isSensitiveArtifactPath(rawPath) {
   for (let i = 0; i < segments.length - 1; i += 1) {
     if (SENSITIVE_DIR_SEGMENT_RE.test(segments[i])) return true;
   }
-  if (/\.mcp-artifacts\/(?:shares|oauth-clients\.json|secret-key\.txt)/i.test(normalized)) {
+  if (/\.mcp-artifacts\/(?:shares|oauth-clients\.json|oauth-grants\.json|secret-key\.txt)/i.test(normalized)) {
     return true;
   }
   return false;

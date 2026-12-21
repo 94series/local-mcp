@@ -134,6 +134,20 @@ const OAUTH_I18N = {
     step1Pre: "打开 LocalMCP「01 接入」，点击",
     step1Chip: "复制连接地址",
     step2Text: "回到此页点击下方「粘贴」并确认授权",
+    sessionBadge: "已登录工作台会话 · 免填密钥",
+    sessionDescTpl: "「{client}」请求访问「{server}」，请核对申请权限后一键确认：",
+    clientLabel: "请求方",
+    redirectLabel: "回调地址",
+    scopesLabel: "申请权限",
+    scopeReadTitle: "只读权限",
+    scopeReadDesc: "读取已授权目录、会话与状态信息",
+    scopeControlTitle: "完全控制",
+    scopeControlDesc: "可执行命令、修改文件及调用控制类工具",
+    approveBtn: "确认授权",
+    denyBtn: "拒绝",
+    denyingBtn: "正在拒绝...",
+    errorCsrf: "页面验证已过期或来源校验未通过，请刷新后重试。",
+    sessionFooter: "授权后可随时在工作台查看或撤销该连接。",
   },
   en: {
     pageTitle: "Authorize Connection · LocalMCP",
@@ -157,6 +171,20 @@ const OAUTH_I18N = {
     step1Pre: "Open LocalMCP \"01 Connect\" and click",
     step1Chip: "Copy Connector URL",
     step2Text: "Return here, click Paste below, and authorize",
+    sessionBadge: "Signed in via workbench session · No key needed",
+    sessionDescTpl: "\"{client}\" is requesting access to \"{server}\". Review the permissions below:",
+    clientLabel: "Requester",
+    redirectLabel: "Callback",
+    scopesLabel: "Requested permissions",
+    scopeReadTitle: "Read-only",
+    scopeReadDesc: "Read authorized folders, sessions, and status info",
+    scopeControlTitle: "Full control",
+    scopeControlDesc: "Run commands, edit files, and invoke control tools",
+    approveBtn: "Authorize",
+    denyBtn: "Deny",
+    denyingBtn: "Denying...",
+    errorCsrf: "Session check expired or origin validation failed. Refresh and try again.",
+    sessionFooter: "You can inspect or revoke this grant anytime from the workbench.",
   },
   ja: {
     pageTitle: "接続の許可 · LocalMCP",
@@ -180,6 +208,20 @@ const OAUTH_I18N = {
     step1Pre: "LocalMCP の「01 接続」を開き、クリック：",
     step1Chip: "接続URLをコピー",
     step2Text: "下の「貼付」を押して認証を完了",
+    sessionBadge: "作業台セッションで認証済み・キー不要",
+    sessionDescTpl: "「{client}」が「{server}」へのアクセスを要求しています。権限を確認して承認してください：",
+    clientLabel: "リクエスト元",
+    redirectLabel: "コールバック",
+    scopesLabel: "要求された権限",
+    scopeReadTitle: "読み取り専用",
+    scopeReadDesc: "許可されたフォルダ・セッション・状態の読み取り",
+    scopeControlTitle: "フルコントロール",
+    scopeControlDesc: "コマンド実行・ファイル編集・制御ツールの呼び出し",
+    approveBtn: "許可する",
+    denyBtn: "拒否",
+    denyingBtn: "拒否中...",
+    errorCsrf: "ページの検証期限切れ、または送信元チェックに失敗しました。再読み込みしてください。",
+    sessionFooter: "この許可はいつでも作業台から確認・取り消しできます。",
   },
   "zh-Hant": {
     pageTitle: "連線授權 · LocalMCP",
@@ -203,6 +245,20 @@ const OAUTH_I18N = {
     step1Pre: "開啟 LocalMCP「01 接入」，點擊",
     step1Chip: "複製連線位址",
     step2Text: "回到此頁點擊下方「貼上」並確認授權",
+    sessionBadge: "已登入工作台工作階段 · 免填金鑰",
+    sessionDescTpl: "「{client}」要求存取「{server}」，請核對申請權限後一鍵確認：",
+    clientLabel: "請求方",
+    redirectLabel: "回呼位址",
+    scopesLabel: "申請權限",
+    scopeReadTitle: "唯讀權限",
+    scopeReadDesc: "讀取已授權目錄、工作階段與狀態資訊",
+    scopeControlTitle: "完全控制",
+    scopeControlDesc: "可執行指令、修改檔案及呼叫控制類工具",
+    approveBtn: "確認授權",
+    denyBtn: "拒絕",
+    denyingBtn: "正在拒絕...",
+    errorCsrf: "頁面驗證已過期或來源校驗未通過，請重新整理後重試。",
+    sessionFooter: "授權後可隨時在工作台檢視或撤銷此連線。",
   },
   es: {
     pageTitle: "Autorizar conexión · LocalMCP",
@@ -226,6 +282,20 @@ const OAUTH_I18N = {
     step1Pre: "Abre LocalMCP \"01 Conectar\" y pulsa",
     step1Chip: "Copiar URL",
     step2Text: "Vuelve aquí, pulsa Pegar abajo y autoriza",
+    sessionBadge: "Sesión del panel activa · Sin clave",
+    sessionDescTpl: "\"{client}\" solicita acceso a \"{server}\". Revisa los permisos antes de confirmar:",
+    clientLabel: "Solicitante",
+    redirectLabel: "Retorno",
+    scopesLabel: "Permisos solicitados",
+    scopeReadTitle: "Solo lectura",
+    scopeReadDesc: "Leer carpetas, sesiones y estado autorizados",
+    scopeControlTitle: "Control total",
+    scopeControlDesc: "Ejecutar comandos, editar archivos y usar herramientas de control",
+    approveBtn: "Autorizar",
+    denyBtn: "Denegar",
+    denyingBtn: "Denegando...",
+    errorCsrf: "La validación caducó o el origen no es válido. Recarga e inténtalo de nuevo.",
+    sessionFooter: "Puedes revisar o revocar este acceso en cualquier momento desde el panel.",
   },
   ko: {
     pageTitle: "연결 승인 · LocalMCP",
@@ -249,6 +319,20 @@ const OAUTH_I18N = {
     step1Pre: "LocalMCP \"01 연결\"에서 클릭:",
     step1Chip: "연결 URL 복사",
     step2Text: "여기로 돌아와 아래 붙여넣기를 누르고 승인하세요",
+    sessionBadge: "워크벤치 세션 로그인됨 · 키 입력 불필요",
+    sessionDescTpl: "\"{client}\"이(가) \"{server}\" 접근을 요청합니다. 권한을 확인하고 승인하세요:",
+    clientLabel: "요청 앱",
+    redirectLabel: "콜백 주소",
+    scopesLabel: "요청 권한",
+    scopeReadTitle: "읽기 전용",
+    scopeReadDesc: "허용된 폴더, 세션 및 상태 정보 읽기",
+    scopeControlTitle: "전체 제어",
+    scopeControlDesc: "명령 실행, 파일 수정 및 제어 도구 호출",
+    approveBtn: "승인",
+    denyBtn: "거부",
+    denyingBtn: "거부 중...",
+    errorCsrf: "페이지 검증이 만료되었거나 출처 확인에 실패했습니다. 새로고침 후 다시 시도하세요.",
+    sessionFooter: "승인 후 언제든지 워크벤치에서 조회하거나 취소할 수 있습니다.",
   },
   fr: {
     pageTitle: "Autoriser la connexion · LocalMCP",
@@ -272,6 +356,20 @@ const OAUTH_I18N = {
     step1Pre: "Ouvrez LocalMCP \"01 Connexion\" et cliquez sur",
     step1Chip: "Copier l'URL",
     step2Text: "Revenez ici, cliquez sur Coller et autorisez",
+    sessionBadge: "Session du cockpit active · Sans clé",
+    sessionDescTpl: "\"{client}\" demande l'accès à \"{server}\". Vérifiez les droits avant de confirmer :",
+    clientLabel: "Demandeur",
+    redirectLabel: "Redirection",
+    scopesLabel: "Permissions demandées",
+    scopeReadTitle: "Lecture seule",
+    scopeReadDesc: "Lire les dossiers, sessions et états autorisés",
+    scopeControlTitle: "Contrôle total",
+    scopeControlDesc: "Exécuter des commandes, modifier des fichiers et appeler les outils de contrôle",
+    approveBtn: "Autoriser",
+    denyBtn: "Refuser",
+    denyingBtn: "Refus...",
+    errorCsrf: "La vérification a expiré ou l'origine est invalide. Actualisez puis réessayez.",
+    sessionFooter: "Vous pouvez consulter ou révoquer cet accès à tout moment depuis le cockpit.",
   },
   de: {
     pageTitle: "Verbindung autorisieren · LocalMCP",
@@ -295,6 +393,20 @@ const OAUTH_I18N = {
     step1Pre: "Öffnen Sie LocalMCP \"01 Verbinden\" und klicken Sie auf",
     step1Chip: "URL kopieren",
     step2Text: "Unten auf Einfügen klicken und autorisieren",
+    sessionBadge: "Per Cockpit-Sitzung angemeldet · Kein Schlüssel nötig",
+    sessionDescTpl: "\"{client}\" fordert Zugriff auf \"{server}\" an. Prüfen Sie die Rechte:",
+    clientLabel: "Anfragender",
+    redirectLabel: "Rückruf",
+    scopesLabel: "Angeforderte Rechte",
+    scopeReadTitle: "Nur Lesen",
+    scopeReadDesc: "Freigegebene Ordner, Sitzungen und Status lesen",
+    scopeControlTitle: "Vollzugriff",
+    scopeControlDesc: "Befehle ausführen, Dateien ändern und Steuerwerkzeuge nutzen",
+    approveBtn: "Autorisieren",
+    denyBtn: "Ablehnen",
+    denyingBtn: "Wird abgelehnt...",
+    errorCsrf: "Sicherheitsprüfung abgelaufen oder ungültige Herkunft. Bitte neu laden.",
+    sessionFooter: "Diese Freigabe lässt sich jederzeit im Cockpit prüfen oder widerrufen.",
   },
   pt: {
     pageTitle: "Autorizar conexão · LocalMCP",
@@ -318,6 +430,20 @@ const OAUTH_I18N = {
     step1Pre: "Abra o LocalMCP \"01 Conectar\" e clique em",
     step1Chip: "Copiar URL",
     step2Text: "Volte aqui, clique em Colar abaixo e autorize",
+    sessionBadge: "Sessão do cockpit ativa · Sem chave",
+    sessionDescTpl: "\"{client}\" solicita acesso a \"{server}\". Revise as permissões abaixo:",
+    clientLabel: "Solicitante",
+    redirectLabel: "Retorno",
+    scopesLabel: "Permissões solicitadas",
+    scopeReadTitle: "Somente leitura",
+    scopeReadDesc: "Ler pastas, sessões e status autorizados",
+    scopeControlTitle: "Controle total",
+    scopeControlDesc: "Executar comandos, editar arquivos e usar ferramentas de controle",
+    approveBtn: "Autorizar",
+    denyBtn: "Recusar",
+    denyingBtn: "Recusando...",
+    errorCsrf: "A verificação expirou ou a origem é inválida. Recarregue e tente novamente.",
+    sessionFooter: "Você pode consultar ou revogar este acesso a qualquer momento no cockpit.",
   },
 };
 
@@ -710,7 +836,11 @@ export function renderAuthPageHtml({
   langPref = "auto",
   hasExplicitLang = false,
   usePin = false,
+  hasSession = false,
+  scopes = [],
+  redirectHost = "",
   hasError = false,
+  errorKind = "",
   errorMessage = "",
   clientName = "MCP Client",
   serverName = "LocalMCP",
@@ -720,15 +850,21 @@ export function renderAuthPageHtml({
   formAction = "/oauth/authorize",
 }) {
   const isUi = mode === "ui";
+  const isSessionOAuth = !isUi && Boolean(hasSession);
+  const normalizedScopes = Array.isArray(scopes)
+    ? Array.from(new Set(scopes.filter((s) => s === "local.read" || s === "local.control")))
+    : [];
   const dict = isUi ? UI_I18N : OAUTH_I18N;
   const normIn = normalizeSsrLang(lang, "");
   const resolvedLang = dict[lang] ? lang : (dict[normIn] ? normIn : "zh");
   const t = dict[resolvedLang];
   const heading = t.headingTpl.replace("{client}", clientName);
-  const desc = (usePin ? t.descPinTpl : t.descKeyTpl).replace("{server}", serverName);
+  const desc = isSessionOAuth
+    ? t.sessionDescTpl.replace("{client}", clientName).replace("{server}", serverName)
+    : (usePin ? t.descPinTpl : t.descKeyTpl).replace("{server}", serverName);
   const fieldLabel = usePin ? t.fieldPinLabel : t.fieldKeyLabel;
   const placeholder = usePin ? t.placeholderPin : t.placeholderKey;
-  const errText = errorMessage || (usePin ? t.errorPin : t.errorKey);
+  const errText = errorMessage || (errorKind === "csrf" ? t.errorCsrf : (usePin ? t.errorPin : t.errorKey));
   const effectiveHostDisplay = hostDisplay || (isUi ? serverName || "LocalMCP" : "");
 
   const hiddenInputs = Object.entries(hiddenFields)
@@ -748,10 +884,33 @@ export function renderAuthPageHtml({
     langPref: isUi ? normalizedPref : resolvedLang,
     hasExplicitLang: Boolean(hasExplicitLang),
     usePin: Boolean(usePin),
+    hasSession: isSessionOAuth,
+    scopes: normalizedScopes,
     hasError: Boolean(hasError),
+    errorKind: String(errorKind || ""),
     clientName: String(clientName || "MCP Client"),
     serverName: String(serverName || "LocalMCP"),
   }).replaceAll("</", "<\\/");
+
+  const scopeListHtml = !isUi && normalizedScopes.length > 0
+    ? `<div class="scope-box">
+          <div class="scope-box-title" id="js-scopes-label">${htmlEscape(t.scopesLabel)}</div>
+          ${normalizedScopes.map((sc) => {
+            const isControl = sc === "local.control";
+            const titleId = isControl ? "js-scope-control-title" : "js-scope-read-title";
+            const descId = isControl ? "js-scope-control-desc" : "js-scope-read-desc";
+            const titleTxt = isControl ? t.scopeControlTitle : t.scopeReadTitle;
+            const descTxt = isControl ? t.scopeControlDesc : t.scopeReadDesc;
+            return `<div class="scope-item${isControl ? " is-control" : ""}">
+            <div class="scope-head">
+              <span class="scope-title" id="${titleId}">${htmlEscape(titleTxt)}</span>
+              <span class="scope-tag">${htmlEscape(sc)}</span>
+            </div>
+            <div class="scope-desc" id="${descId}">${htmlEscape(descTxt)}</div>
+          </div>`;
+          }).join("\n          ")}
+        </div>`
+    : "";
 
   const uiHeadThemeInit = isUi
     ? `<meta name="theme-color" content="#151412" />
@@ -801,7 +960,7 @@ export function renderAuthPageHtml({
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <meta name="referrer" content="no-referrer" />
+  <meta name="referrer" content="${isSessionOAuth ? "same-origin" : "no-referrer"}" />
   <title>${htmlEscape(t.pageTitle)}</title>
   <link rel="icon" href="/favicon.ico" sizes="any" />
   <link rel="icon" href="/favicon.png" type="image/png" sizes="192x192" />
@@ -1311,6 +1470,146 @@ export function renderAuthPageHtml({
     @media (prefers-reduced-motion: reduce) {
       .step-chip { animation: none; }
     }
+    .session-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 12px;
+      padding: 4px 10px;
+      border: 1px solid rgba(34, 139, 87, 0.32);
+      border-radius: 2px;
+      background: rgba(34, 139, 87, 0.1);
+      color: #166534;
+      font-size: 13px;
+      font-weight: 600;
+      line-height: 1.4;
+    }
+    html.dark .session-badge {
+      border-color: rgba(74, 222, 128, 0.32);
+      background: rgba(34, 197, 94, 0.14);
+      color: #86efac;
+    }
+    .req-meta {
+      margin: 0 0 12px;
+      padding: 10px 12px;
+      border: 1px solid var(--input-border);
+      border-radius: 2px;
+      background: var(--muted-bg);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .req-row {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 13px;
+      line-height: 1.45;
+    }
+    .req-label {
+      color: var(--muted-fg);
+      flex-shrink: 0;
+    }
+    .req-val {
+      color: var(--fg);
+      font-family: var(--font-mono);
+      font-size: 13px;
+      font-weight: 600;
+      text-align: right;
+      word-break: break-all;
+    }
+    .scope-box {
+      margin: 0 0 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .scope-box-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--muted-fg);
+    }
+    .scope-item {
+      padding: 9px 11px;
+      border: 1px solid var(--input-border);
+      border-left: 2px solid var(--fg);
+      border-radius: 2px;
+      background: var(--surface);
+    }
+    .scope-item.is-control {
+      border-left-color: var(--accent);
+      background: rgba(224, 172, 66, 0.08);
+    }
+    .scope-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .scope-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--fg);
+    }
+    .scope-tag {
+      font-family: var(--font-mono);
+      font-size: 13px;
+      padding: 1px 6px;
+      border-radius: 2px;
+      background: var(--muted-bg);
+      color: var(--muted-fg);
+    }
+    .scope-item.is-control .scope-tag {
+      background: var(--accent);
+      color: var(--accent-ink);
+      font-weight: 700;
+    }
+    .scope-desc {
+      margin-top: 3px;
+      font-size: 13px;
+      line-height: 1.45;
+      color: var(--muted-fg);
+    }
+    .action-row {
+      margin-top: 16px;
+      display: flex;
+      gap: 10px;
+    }
+    .action-row .submit-btn {
+      margin-top: 0;
+      flex: 1;
+    }
+    .deny-btn {
+      flex: 0 0 auto;
+      min-width: 96px;
+      height: 38px;
+      padding: 0 16px;
+      border: 1px solid var(--input-border);
+      border-radius: 2px;
+      background: var(--surface);
+      color: var(--fg);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: border-color 120ms ease, background-color 120ms ease;
+    }
+    .deny-btn:hover:not(:disabled) {
+      border-color: var(--err);
+      color: var(--err);
+      background: var(--err-bg);
+    }
+    .deny-btn:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+    }
+    .session-footer {
+      margin: 12px 0 0;
+      font-size: 13px;
+      line-height: 1.45;
+      color: var(--muted-fg);
+    }
     @media (max-width: 440px) {
       .wrap { padding: calc(14px + env(safe-area-inset-top, 0px)) 10px calc(14px + env(safe-area-inset-bottom, 0px)); }
       .topbar, .subbar { padding-left: 14px; padding-right: 14px; }
@@ -1333,9 +1632,10 @@ export function renderAuthPageHtml({
       </header>
       ${subbarHtml}
       <div class="body">
+        ${isSessionOAuth ? `<div class="session-badge" id="js-session-badge">${htmlEscape(t.sessionBadge)}</div>` : ""}
         <h1 id="js-heading">${htmlEscape(heading)}</h1>
         <p class="desc" id="js-desc">${htmlEscape(desc)}</p>
-        ${!usePin ? `<div class="step-list">
+        ${!isSessionOAuth && !usePin ? `<div class="step-list">
           <div class="step-item">
             <span class="step-num">01</span>
             <span id="js-step1-pre">${htmlEscape(t.step1Pre)}</span>
@@ -1347,10 +1647,20 @@ export function renderAuthPageHtml({
           </div>
         </div>` : ""}
         ${effectiveHostDisplay || deviceId ? `<div class="host-meta"><span class="host-avatar" aria-hidden="true">${htmlEscape(String(effectiveHostDisplay || serverName || "PC").slice(0, 2).toUpperCase())}</span><div class="host-info">${effectiveHostDisplay ? `<div class="host-row"><span class="host-label" id="js-host-label">${htmlEscape(t.targetLabel)}</span><span class="host-val">${htmlEscape(effectiveHostDisplay)}</span></div>` : ""}${deviceId ? `<div class="host-row"><span class="host-label" id="js-device-id-label">${htmlEscape(t.deviceIdLabel)}</span><span class="host-val" id="js-device-id-val">${htmlEscape(deviceId)}</span></div>` : ""}</div></div>` : ""}
+        ${isSessionOAuth ? `<div class="req-meta">
+          <div class="req-row"><span class="req-label" id="js-client-label">${htmlEscape(t.clientLabel)}</span><span class="req-val">${htmlEscape(clientName)}</span></div>
+          ${redirectHost ? `<div class="req-row"><span class="req-label" id="js-redirect-label">${htmlEscape(t.redirectLabel)}</span><span class="req-val">${htmlEscape(redirectHost)}</span></div>` : ""}
+        </div>` : ""}
+        ${scopeListHtml}
         <form ${formAttrs}>
       ${hiddenInputs}
           <input type="hidden" name="lang" id="js-lang-input" value="${htmlEscape(resolvedLang)}" />
-          <label class="field-label" for="js-pin-input" id="js-field-label">${htmlEscape(fieldLabel)}</label>
+          ${isSessionOAuth ? `<div class="err-box" role="alert" id="js-err-box"${hasError ? "" : " hidden"}>${hasError ? htmlEscape(errText) : ""}</div>
+          <div class="action-row">
+            <button type="submit" class="deny-btn" id="js-deny-btn" name="approve" value="0">${htmlEscape(t.denyBtn)}</button>
+            <button type="submit" class="submit-btn" id="js-submit-btn" name="approve" value="1">${htmlEscape(t.approveBtn)}</button>
+          </div>
+          <p class="session-footer" id="js-session-footer">${htmlEscape(t.sessionFooter)}</p>` : `<label class="field-label" for="js-pin-input" id="js-field-label">${htmlEscape(fieldLabel)}</label>
           <div class="input-row">
             <div class="input-group">
               <input
@@ -1389,7 +1699,7 @@ export function renderAuthPageHtml({
             </button>
           </div>
           <div class="err-box" role="alert" id="js-err-box"${hasError ? "" : " hidden"}>${hasError ? htmlEscape(errText) : ""}</div>
-          <button type="submit" class="submit-btn" id="js-submit-btn">${htmlEscape(t.submitBtn)}</button>
+          <button type="submit" class="submit-btn" id="js-submit-btn">${htmlEscape(t.submitBtn)}</button>`}
         </form>
       </div>
     </section>
@@ -1603,7 +1913,31 @@ export function renderAuthPageHtml({
         var hEl = document.getElementById("js-heading");
         if (hEl) hEl.textContent = d.headingTpl.replace("{client}", META.clientName);
         var descEl = document.getElementById("js-desc");
-        if (descEl) descEl.textContent = (META.usePin ? d.descPinTpl : d.descKeyTpl).replace("{server}", META.serverName);
+        if (descEl) {
+          descEl.textContent = META.hasSession && d.sessionDescTpl
+            ? d.sessionDescTpl.replace("{client}", META.clientName).replace("{server}", META.serverName)
+            : (META.usePin ? d.descPinTpl : d.descKeyTpl).replace("{server}", META.serverName);
+        }
+        var sessBadgeEl = document.getElementById("js-session-badge");
+        if (sessBadgeEl && d.sessionBadge) sessBadgeEl.textContent = d.sessionBadge;
+        var cliLbl = document.getElementById("js-client-label");
+        if (cliLbl && d.clientLabel) cliLbl.textContent = d.clientLabel;
+        var redirLbl = document.getElementById("js-redirect-label");
+        if (redirLbl && d.redirectLabel) redirLbl.textContent = d.redirectLabel;
+        var scopesLbl = document.getElementById("js-scopes-label");
+        if (scopesLbl && d.scopesLabel) scopesLbl.textContent = d.scopesLabel;
+        var srTitle = document.getElementById("js-scope-read-title");
+        if (srTitle && d.scopeReadTitle) srTitle.textContent = d.scopeReadTitle;
+        var srDesc = document.getElementById("js-scope-read-desc");
+        if (srDesc && d.scopeReadDesc) srDesc.textContent = d.scopeReadDesc;
+        var scTitle = document.getElementById("js-scope-control-title");
+        if (scTitle && d.scopeControlTitle) scTitle.textContent = d.scopeControlTitle;
+        var scDesc = document.getElementById("js-scope-control-desc");
+        if (scDesc && d.scopeControlDesc) scDesc.textContent = d.scopeControlDesc;
+        var denyBtnEl = document.getElementById("js-deny-btn");
+        if (denyBtnEl && d.denyBtn) denyBtnEl.textContent = submitting === "deny" ? (d.denyingBtn || d.denyBtn) : d.denyBtn;
+        var sessFooterEl = document.getElementById("js-session-footer");
+        if (sessFooterEl && d.sessionFooter) sessFooterEl.textContent = d.sessionFooter;
         var hostLbl = document.getElementById("js-host-label");
         if (hostLbl) hostLbl.textContent = d.targetLabel;
         var devLbl = document.getElementById("js-device-id-label");
@@ -1621,12 +1955,15 @@ export function renderAuthPageHtml({
         if (errBox && !errBox.hidden) {
           if (noticeKind === "session_link") {
             errBox.textContent = d.sessionLinkHint || customErrText || "";
+          } else if (META.errorKind === "csrf" && d.errorCsrf) {
+            errBox.textContent = customErrText || d.errorCsrf;
           } else {
             errBox.textContent = customErrText || (META.usePin ? d.errorPin : d.errorKey);
           }
         }
         if (submitBtn) {
-          submitBtn.textContent = submitting ? (d.submittingBtn || d.submitBtn) : d.submitBtn;
+          var idleTxt = META.hasSession && d.approveBtn ? d.approveBtn : d.submitBtn;
+          submitBtn.textContent = submitting === "approve" || submitting === true ? (d.submittingBtn || idleTxt) : idleTxt;
         }
         var s1Pre = document.getElementById("js-step1-pre");
         if (s1Pre) s1Pre.textContent = d.step1Pre;
@@ -1919,7 +2256,29 @@ export function renderAuthPageHtml({
       }
 
       var form = document.getElementById("js-auth-form");
-      if (form && input) {
+      var denyBtn = document.getElementById("js-deny-btn");
+      if (form && META.hasSession && !input) {
+        form.addEventListener("submit", function (e) {
+          if (submitting) {
+            e.preventDefault();
+            return;
+          }
+          var submitter = e.submitter || null;
+          var isDenySubmit = Boolean(submitter && submitter.value === "0");
+          submitting = isDenySubmit ? "deny" : "approve";
+          var d = I18N[META.lang] || I18N.zh;
+          setTimeout(function () {
+            if (submitBtn) {
+              submitBtn.disabled = true;
+              if (!isDenySubmit) submitBtn.textContent = d.submittingBtn || d.approveBtn || d.submitBtn;
+            }
+            if (denyBtn) {
+              denyBtn.disabled = true;
+              if (isDenySubmit) denyBtn.textContent = d.denyingBtn || d.denyBtn;
+            }
+          }, 0);
+        });
+      } else if (form && input) {
         form.addEventListener("submit", function (e) {
           var rawVal = String(input.value || "").trim();
           if (isUi) {
