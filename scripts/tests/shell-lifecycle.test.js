@@ -75,8 +75,9 @@ test("desktop_inspect and desktop_act enforce permissions and call bundled Cua D
   const agentHub = createAgentHub({ baseDir: config.state.artifactDir });
   const registry = createToolRegistry({ config, auth, audit, agentHub });
   const names = registry.descriptors.map((d) => d.name);
-  assert.ok(names.includes("desktop_inspect"));
-  assert.ok(names.includes("desktop_act"));
+  assert.ok(names.includes("computer"));
+  assert.equal(names.includes("desktop_inspect"), false);
+  assert.equal(names.includes("desktop_act"), false);
 
   const denied = await registry.callTool(
     { params: { name: "desktop_act", arguments: { tool: "click", arguments: { pid: 1, x: 1, y: 1 } } } },
@@ -907,8 +908,8 @@ test("Issue #17: repo-wide windowsHide:true gate, run_command .cmd/bat & Electro
   if (keptPid > 0) liveBgPids.push(keptPid);
   assert.ok(keptPid > 0 && isPidUp(keptPid), "keep_background: true must keep spawned child alive");
 
-  // Verify open_target foreground / background routing and keepBackground behavior on current OS copy & registry
-  const openTool = regSafe.descriptors.find((d) => d.name === "open_target");
+  // Verify computer (formerly open_target) foreground / background routing and keepBackground behavior on current OS copy & registry
+  const openTool = regSafe.descriptors.find((d) => d.name === "computer");
   assert.equal(openTool?.inputSchema?.properties?.background?.type, "boolean");
   assert.equal(regSafe.descriptors.find((d) => d.name === "run_command")?.inputSchema?.properties?.keep_background?.type, "boolean");
   assert.equal(regUnsafe.descriptors.find((d) => d.name === "run_shell")?.inputSchema?.properties?.keep_background?.type, "boolean");

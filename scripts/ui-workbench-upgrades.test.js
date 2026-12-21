@@ -2469,6 +2469,7 @@ test("tri-lingual tool, command, skill, and permission i18n catalog switches cle
     "type_text",
     "desktop_inspect",
     "desktop_act",
+    "computer",
     "agent_list",
     "agent_project",
     "agent_register",
