@@ -72,7 +72,11 @@ import {
   readStoredMobileNotifMode,
 } from "/assets/mobile-notifications.js";
 import {
+  extractInlineSkillNames,
   getUserMessageCollapseKey,
+  insertInlineSkillToken,
+  matchInlineAtTrigger,
+  matchInlineSlashTrigger,
   mergeUserMessageSkills,
   parseUserMessageSkillReferences,
   renderUserMessageSkillsMarkup,
@@ -1079,6 +1083,8 @@ const state = {
   selectedCapabilitiesBySession: new DeviceScopedMap(),
   selectedPresetsBySession: new DeviceScopedMap(),
   selectedAskOptionsBySession: new DeviceScopedMap(),
+  composerCaretBySession: new DeviceScopedMap(),
+  roomComposerCaretById: new DeviceScopedMap(),
   attachmentsBySession: new DeviceScopedMap(),
   pastedSnippetsBySession: new DeviceScopedMap(),
   ringPopoverOpen: false,
@@ -10623,7 +10629,7 @@ function patchDetailPaneOnly({ skipHistorySync = false } = {}) {
         skillQuery: state.roomSkillQuery,
         activeIndex: state.roomPopoverActiveIndex,
         skills: state.skills || [],
-        selectedSkills: getRoomSkills(state.activeRoomId),
+        selectedSkills: getEffectiveRoomSkills(state.activeRoomId),
         attachments: getRoomAttachments(state.activeRoomId),
         copy: rCopy,
         wbCopy: wCopy,
@@ -11373,6 +11379,79 @@ function getSessionAttachments(sid) {
 
 function getSessionSnippets(sid) {
   return sid ? state.pastedSnippetsBySession.get(sid) || [] : [];
+}
+
+function rememberComposerCaret(sid, el) {
+  if (!sid || !el) return;
+  const val = String(el.value ?? "");
+  const pos = typeof el.selectionStart === "number" ? el.selectionStart : val.length;
+  state.composerCaretBySession.set(sid, Math.max(0, Math.min(val.length, pos)));
+}
+
+function getComposerCaret(sid, inp, fallbackLen = 0) {
+  if (inp && document.activeElement === inp && typeof inp.selectionStart === "number") {
+    return inp.selectionStart;
+  }
+  const saved = sid ? state.composerCaretBySession.get(sid) : undefined;
+  if (typeof saved === "number" && Number.isFinite(saved)) {
+    return Math.max(0, Math.min(fallbackLen, saved));
+  }
+  if (inp && typeof inp.selectionStart === "number") {
+    return Math.max(0, Math.min(fallbackLen, inp.selectionStart));
+  }
+  return fallbackLen;
+}
+
+function rememberRoomComposerCaret(rid, el) {
+  if (!rid || !el) return;
+  const val = String(el.value ?? "");
+  const pos = typeof el.selectionStart === "number" ? el.selectionStart : val.length;
+  state.roomComposerCaretById.set(rid, Math.max(0, Math.min(val.length, pos)));
+}
+
+function getRoomComposerCaret(rid, inp, fallbackLen = 0) {
+  if (inp && document.activeElement === inp && typeof inp.selectionStart === "number") {
+    return inp.selectionStart;
+  }
+  const saved = rid ? state.roomComposerCaretById.get(rid) : undefined;
+  if (typeof saved === "number" && Number.isFinite(saved)) {
+    return Math.max(0, Math.min(fallbackLen, saved));
+  }
+  if (inp && typeof inp.selectionStart === "number") {
+    return Math.max(0, Math.min(fallbackLen, inp.selectionStart));
+  }
+  return fallbackLen;
+}
+
+function mergeDistinctSkillNames(explicitSkills = [], inlineSkills = []) {
+  const seen = new Set();
+  const out = [];
+  for (const name of [...(Array.isArray(explicitSkills) ? explicitSkills : []), ...(Array.isArray(inlineSkills) ? inlineSkills : [])]) {
+    const clean = String(name || "").trim();
+    const key = clean.toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+  }
+  return out;
+}
+
+function getEffectiveSessionSkills(sid, draftText = null) {
+  if (!sid) return [];
+  const text = draftText !== null ? String(draftText) : String(state.draftBySession.get(sid) || "");
+  return mergeDistinctSkillNames(
+    state.selectedSkillsBySession.get(sid) || [],
+    extractInlineSkillNames(text, state.skills || [])
+  );
+}
+
+function getEffectiveRoomSkills(rid, draftText = null) {
+  if (!rid) return [];
+  const text = draftText !== null ? String(draftText) : String(state.roomDraftById.get(rid) || "");
+  return mergeDistinctSkillNames(
+    getRoomSkills(rid),
+    extractInlineSkillNames(text, state.skills || [])
+  );
 }
 
 function hasComposerPayload(sid) {
@@ -15243,7 +15322,7 @@ function patchRoomComposerPopoverOnly() {
     skillQuery: state.roomSkillQuery,
     activeIndex: state.roomPopoverActiveIndex,
     skills: state.skills || [],
-    selectedSkills: getRoomSkills(rid),
+    selectedSkills: getEffectiveRoomSkills(rid),
     copy: roomCopy(),
     wbCopy: wbCopy(),
     icons: ICONS,
@@ -15251,7 +15330,7 @@ function patchRoomComposerPopoverOnly() {
   });
   const plusBtn = document.querySelector('#room-composer-form [data-action="room-toggle-plus"]');
   const atBtn = document.querySelector('#room-composer-form [data-action="room-toggle-mention"]');
-  const hasExtras = getRoomAttachments(rid).length > 0 || getRoomSkills(rid).length > 0;
+  const hasExtras = getRoomAttachments(rid).length > 0 || getEffectiveRoomSkills(rid).length > 0;
   if (plusBtn) {
     syncComposerPlusButtonState(plusBtn, {
       open: mode === "plus" || mode === "skills",
@@ -15277,17 +15356,21 @@ function insertRoomMentionToken(token) {
   if (!roomId || !token) return;
   const inp = document.getElementById("room-composer-input");
   const cur = String(inp ? inp.value : state.roomDraftById.get(roomId) || "");
-  const caret = inp && typeof inp.selectionStart === "number" ? inp.selectionStart : cur.length;
+  const caret = getRoomComposerCaret(roomId, inp, cur.length);
   const before = cur.slice(0, caret);
   const after = cur.slice(caret);
   let nextBefore = "";
-  if (/(?:^|[\s\n])@[^\s@]{0,32}$/.test(before)) {
-    nextBefore = before.replace(/@[^\s@]{0,32}$/, `${token} `);
+  const atHit = matchInlineAtTrigger(before);
+  if (atHit) {
+    const baseBefore = before.slice(0, atHit.atIndex);
+    const leadSpace = baseBefore && !/[\s\n(\[{<"'`（【「『《]$/.test(baseBefore) ? " " : "";
+    nextBefore = `${baseBefore}${leadSpace}${token} `;
   } else {
     nextBefore = `${before}${before && !/[\s\n]$/.test(before) ? " " : ""}${token} `;
   }
   const nextVal = `${nextBefore}${after}`;
   state.roomDraftById.set(roomId, nextVal);
+  state.roomComposerCaretById.set(roomId, nextBefore.length);
   closeRoomComposerPopoverOnly();
   if (inp) {
     inp.value = nextVal;
@@ -15307,43 +15390,28 @@ function pickRoomSkillItem(skillName) {
   const sk = String(skillName || "").trim();
   if (!roomId || !sk) return;
   const inp = document.getElementById("room-composer-input");
-  const isInline = !state.roomPopoverFromPlus && state.roomComposerPopover === "skills";
-  if (inp && isInline) {
-    const cur = String(inp.value || "");
-    const caret = typeof inp.selectionStart === "number" ? inp.selectionStart : cur.length;
-    const before = cur.slice(0, caret);
-    const after = cur.slice(caret);
-    if (/(?:^|[\s\n])\/[a-z0-9_:-]{0,32}$/i.test(before)) {
-      const strippedBefore = before.replace(/\/[a-z0-9_:-]{0,32}$/i, "");
-      const nextVal = `${strippedBefore}${after}`;
-      state.roomDraftById.set(roomId, nextVal);
-      inp.value = nextVal;
-      autoResizeComposer(inp);
-      inp.setSelectionRange(strippedBefore.length, strippedBefore.length);
-    }
+  const cur = String(inp ? inp.value : state.roomDraftById.get(roomId) || "");
+  const caret = getRoomComposerCaret(roomId, inp, cur.length);
+  const inserted = insertInlineSkillToken(cur, caret, sk, { replaceSlashToken: true });
+  state.roomDraftById.set(roomId, inserted.text);
+  state.roomComposerCaretById.set(roomId, inserted.caret);
+  const prevExplicit = getRoomSkills(roomId);
+  if (prevExplicit.includes(sk)) {
+    state.roomSkillsById.set(roomId, prevExplicit.filter((x) => x !== sk));
   }
-  const prev = getRoomSkills(roomId);
-  const next = isInline
-    ? prev.includes(sk)
-      ? prev
-      : [...prev, sk]
-    : prev.includes(sk)
-    ? prev.filter((x) => x !== sk)
-    : [...prev, sk];
-  state.roomSkillsById.set(roomId, next);
+  closeRoomComposerPopoverOnly();
+  if (inp) {
+    inp.value = inserted.text;
+    autoResizeComposer(inp);
+    try {
+      inp.focus({ preventScroll: true });
+    } catch {
+      try { inp.focus(); } catch {}
+    }
+    inp.setSelectionRange(inserted.caret, inserted.caret);
+  }
   patchRoomComposerChipsOnly();
-  if (isInline) {
-    closeRoomComposerPopoverOnly();
-    if (inp) {
-      try {
-        inp.focus({ preventScroll: true });
-      } catch {
-        try { inp.focus(); } catch {}
-      }
-    }
-  } else {
-    patchRoomComposerPopoverOnly();
-  }
+  patchRoomComposerSendButton();
 }
 
 async function handleRoomComposerFiles(fileList, rid) {
@@ -16473,7 +16541,7 @@ function renderComboListMarkup(kind) {
   if (kind === "skills") {
     const sid = state.activeDetail?.id || "";
     const eng = state.activeDetail?.engine || "";
-    const pickedSkills = new Set(state.selectedSkillsBySession.get(sid) || []);
+    const pickedSkills = new Set(getEffectiveSessionSkills(sid));
     const pickedCaps = new Set(state.selectedCapabilitiesBySession.get(sid) || []);
     const pickedPresets = new Set(state.selectedPresetsBySession.get(sid) || []);
     const presets = getWorkflowPresets().filter(
@@ -18754,7 +18822,7 @@ function patchComposerAttachmentTray() {
   if (plusBtn) {
     const sid = state.activeDetail.id;
     const hasTools =
-      (state.selectedSkillsBySession.get(sid) || []).length > 0 ||
+      getEffectiveSessionSkills(sid).length > 0 ||
       (state.selectedCapabilitiesBySession.get(sid) || []).length > 0 ||
       (state.selectedPresetsBySession.get(sid) || []).length > 0 ||
       getSessionAttachments(sid).length > 0 ||
@@ -19242,7 +19310,7 @@ function renderComposerPlusPopoverMarkup(detail) {
   const hasCwd = Boolean(getActiveWorkspaceCwd());
   const sid = detail.id || "";
   const toolsCount =
-    (state.selectedSkillsBySession.get(sid) || []).length +
+    getEffectiveSessionSkills(sid).length +
     (state.selectedCapabilitiesBySession.get(sid) || []).length +
     (state.selectedPresetsBySession.get(sid) || []).length;
   const uploadLabel = wb.plusUploadFile || "Upload File / Image";
@@ -20006,7 +20074,7 @@ function renderDetailPaneMarkup() {
       skillQuery: state.roomSkillQuery,
       activeIndex: state.roomPopoverActiveIndex,
       skills: state.skills || [],
-      selectedSkills: getRoomSkills(state.activeRoomId),
+      selectedSkills: getEffectiveRoomSkills(state.activeRoomId),
       attachments: getRoomAttachments(state.activeRoomId),
       copy: rCopy,
       wbCopy: wCopy,
@@ -20079,7 +20147,7 @@ function renderDetailPaneMarkup() {
 function renderSessionComposerState(detail) {
   const draft = state.draftBySession.get(detail.id) || "";
   const agentsAllowed = Boolean(state.capabilities?.agents);
-  const pickedSkills = state.selectedSkillsBySession.get(detail.id) || [];
+  const pickedSkills = getEffectiveSessionSkills(detail.id, draft);
   const pickedCaps = state.selectedCapabilitiesBySession.get(detail.id) || [];
   const totalToolsSelected =
     pickedSkills.length +
@@ -20218,7 +20286,7 @@ function patchComposerPopoverOnly() {
   if (plusBtn) {
     const sid = detail.id;
     const hasTools =
-      (state.selectedSkillsBySession.get(sid) || []).length > 0 ||
+      getEffectiveSessionSkills(sid).length > 0 ||
       (state.selectedCapabilitiesBySession.get(sid) || []).length > 0 ||
       (state.selectedPresetsBySession.get(sid) || []).length > 0 ||
       getSessionAttachments(sid).length > 0 ||
@@ -20235,13 +20303,15 @@ function patchComposerPopoverOnly() {
 function stripInlineSlashTokenFromComposer(sid) {
   const inp = document.getElementById("composer-input");
   const cur = String(inp ? inp.value : state.draftBySession.get(sid) || "");
-  const caret = inp && typeof inp.selectionStart === "number" ? inp.selectionStart : cur.length;
+  const caret = getComposerCaret(sid, inp, cur.length);
   const before = cur.slice(0, caret);
   const after = cur.slice(caret);
-  if (/(?:^|[\s\n])\/[a-z0-9_:-]{0,32}$/i.test(before)) {
-    const strippedBefore = before.replace(/\/[a-z0-9_:-]{0,32}$/i, "");
+  const hit = matchInlineSlashTrigger(before);
+  if (hit) {
+    const strippedBefore = before.slice(0, hit.slashIndex);
     const nextVal = `${strippedBefore}${after}`;
     state.draftBySession.set(sid, nextVal);
+    state.composerCaretBySession.set(sid, strippedBefore.length);
     if (inp) {
       inp.value = nextVal;
       autoResizeComposer(inp);
@@ -20251,6 +20321,7 @@ function stripInlineSlashTokenFromComposer(sid) {
   }
   if (cur.trim() === "/") {
     state.draftBySession.set(sid, "");
+    state.composerCaretBySession.set(sid, 0);
     if (inp) {
       inp.value = "";
       autoResizeComposer(inp);
@@ -27579,7 +27650,7 @@ function dismissOpenComboInPlace({ skipHistorySync = false } = {}) {
   const plusBtn = document.querySelector("#composer-form .composer-plus-btn");
   if (plusBtn) {
     const hasPicked =
-      (state.selectedSkillsBySession.get(sid) || []).length > 0 ||
+      getEffectiveSessionSkills(sid).length > 0 ||
       (state.selectedCapabilitiesBySession.get(sid) || []).length > 0 ||
       (state.selectedPresetsBySession.get(sid) || []).length > 0 ||
       getSessionAttachments(sid).length > 0 ||
@@ -31241,40 +31312,29 @@ document.addEventListener("click", async (e) => {
     const sk = actionEl.dataset.skill || "";
     const sid = state.activeDetail?.id || "";
     if (!sk || !sid) return;
-    const isInline = Boolean(state.skillInlineTriggered);
-    const prev = state.selectedSkillsBySession.get(sid) || [];
-    const next = isInline
-      ? prev.includes(sk)
-        ? prev
-        : [...prev, sk]
-      : prev.includes(sk)
-      ? prev.filter((x) => x !== sk)
-      : [...prev, sk];
-    state.selectedSkillsBySession.set(sid, next);
-    if (isInline) {
-      stripInlineSlashTokenFromComposer(sid);
-      dismissOpenComboInPlace();
-      patchComposerAttachmentTray();
-      patchComposerSendButton();
-      const inp = document.getElementById("composer-input");
-      if (inp) {
-        try { inp.focus({ preventScroll: true }); } catch { try { inp.focus(); } catch {} }
+    const inp = document.getElementById("composer-input");
+    const cur = String(inp ? inp.value : state.draftBySession.get(sid) || "");
+    const caret = getComposerCaret(sid, inp, cur.length);
+    const inserted = insertInlineSkillToken(cur, caret, sk, { replaceSlashToken: true });
+    state.draftBySession.set(sid, inserted.text);
+    state.composerCaretBySession.set(sid, inserted.caret);
+    const prevExplicit = state.selectedSkillsBySession.get(sid) || [];
+    if (prevExplicit.includes(sk)) {
+      state.selectedSkillsBySession.set(sid, prevExplicit.filter((x) => x !== sk));
+    }
+    dismissOpenComboInPlace();
+    if (inp) {
+      inp.value = inserted.text;
+      autoResizeComposer(inp);
+      try {
+        inp.focus({ preventScroll: true });
+      } catch {
+        try { inp.focus(); } catch {}
       }
-      return;
+      inp.setSelectionRange(inserted.caret, inserted.caret);
     }
-    if (String(state.draftBySession.get(sid) || "").trim() === "/") {
-      state.draftBySession.set(sid, "");
-    }
-    const listEl = document.getElementById("combo-list-region");
-    const prevTop = listEl ? listEl.scrollTop : 0;
     patchComposerAttachmentTray();
     patchComposerSendButton();
-    if (listEl) {
-      listEl.innerHTML = renderComboListMarkup("skills");
-      listEl.scrollTop = prevTop;
-    } else {
-      render();
-    }
     return;
   }
 
@@ -31841,7 +31901,7 @@ document.addEventListener("click", async (e) => {
           mergedDraft,
           getSessionAttachments(sid),
           getSessionSnippets(sid),
-          state.selectedSkillsBySession.get(sid) || [],
+          getEffectiveSessionSkills(sid, mergedDraft),
           state.selectedCapabilitiesBySession.get(sid) || [],
           state.selectedPresetsBySession.get(sid) || []
         );
@@ -33471,17 +33531,18 @@ document.addEventListener("input", async (e) => {
   if (e.target.id === "room-composer-input" && state.activeRoomId) {
     const val = e.target.value;
     state.roomDraftById.set(state.activeRoomId, val);
+    rememberRoomComposerCaret(state.activeRoomId, e.target);
     autoResizeComposer(e.target);
     patchRoomComposerSendButton();
     const caret = e.target.selectionStart ?? val.length;
     const before = val.slice(0, caret);
-    const mentionMatch = before.match(/(?:^|[\s\n])@([^\s@]{0,32})$/);
-    const skillMatch = !mentionMatch ? before.match(/(?:^|[\s\n])\/([a-z0-9_:-]{0,32})$/i) : null;
+    const mentionMatch = matchInlineAtTrigger(before);
+    const skillMatch = !mentionMatch ? matchInlineSlashTrigger(before) : null;
     if (mentionMatch) {
       state.roomComposerPopover = "mention";
       state.roomPopoverFromPlus = false;
       state.roomMentionOpen = true;
-      state.roomMentionQuery = mentionMatch[1] || "";
+      state.roomMentionQuery = mentionMatch.query || "";
       state.roomSkillQuery = "";
       state.roomPopoverActiveIndex = 0;
       patchRoomComposerPopoverOnly();
@@ -33490,7 +33551,7 @@ document.addEventListener("input", async (e) => {
       state.roomPopoverFromPlus = false;
       state.roomMentionOpen = false;
       state.roomMentionQuery = "";
-      state.roomSkillQuery = skillMatch[1] || "";
+      state.roomSkillQuery = skillMatch.query || "";
       state.roomPopoverActiveIndex = 0;
       patchRoomComposerPopoverOnly();
       if (!state.skillsLoaded) {
@@ -33516,7 +33577,7 @@ document.addEventListener("input", async (e) => {
         skillQuery: state.roomSkillQuery,
         activeIndex: state.roomPopoverActiveIndex,
         skills: state.skills || [],
-        selectedSkills: getRoomSkills(state.activeRoomId),
+        selectedSkills: getEffectiveRoomSkills(state.activeRoomId),
         copy: roomCopy(),
         wbCopy: wbCopy(),
         icons: ICONS,
@@ -33555,15 +33616,16 @@ document.addEventListener("input", async (e) => {
   }
   if (e.target.id === "composer-input" && state.activeDetail) {
     state.draftBySession.set(state.activeDetail.id, e.target.value);
+    rememberComposerCaret(state.activeDetail.id, e.target);
     autoResizeComposer(e.target);
     patchComposerSendButton();
     patchComposerSecretBanner();
     const caret = e.target.selectionStart ?? e.target.value.length;
     const before = e.target.value.slice(0, caret);
-    const slashMatch = before.match(/(?:^|[\s\n])\/([a-z0-9_:-]{0,32})$/i);
-    const atMatch = !slashMatch ? before.match(/(?:^|[\s\n])@([^\s@]{0,48})$/) : null;
+    const slashMatch = matchInlineSlashTrigger(before);
+    const atMatch = !slashMatch ? matchInlineAtTrigger(before) : null;
     if (slashMatch) {
-      const nextQuery = slashMatch[1] || "";
+      const nextQuery = slashMatch.query || "";
       state.comboQuery = nextQuery;
       state.skillInlineTriggered = true;
       state.skillPopoverActiveIndex = 0;
@@ -33580,7 +33642,7 @@ document.addEventListener("input", async (e) => {
         patchComposerPopoverOnly();
       }
     } else if (atMatch && getActiveWorkspaceCwd()) {
-      const nextAtQuery = atMatch[1] || "";
+      const nextAtQuery = atMatch.query || "";
       state.comboQuery = nextAtQuery;
       state.skillInlineTriggered = false;
       if (state.openCombo !== "mention") {
@@ -33660,6 +33722,20 @@ document.addEventListener("input", async (e) => {
     }, 150);
   }
 });
+
+function trackComposerCaretFromEvent(e) {
+  const el = e?.target;
+  if (!el || !(el instanceof HTMLTextAreaElement)) return;
+  if (el.id === "composer-input" && state.activeDetail?.id) {
+    rememberComposerCaret(state.activeDetail.id, el);
+  } else if (el.id === "room-composer-input" && state.activeRoomId) {
+    rememberRoomComposerCaret(state.activeRoomId, el);
+  }
+}
+document.addEventListener("keyup", trackComposerCaretFromEvent);
+document.addEventListener("click", trackComposerCaretFromEvent);
+document.addEventListener("select", trackComposerCaretFromEvent, true);
+document.addEventListener("focusout", trackComposerCaretFromEvent);
 
 document.addEventListener("keydown", (e) => {
   if (e.isComposing || e.keyCode === 229 || e.target?.dataset?.composing === "1") return;
@@ -34199,6 +34275,7 @@ async function submitDraftNewSession(
   if (res.ok) {
     state.pendingCreateClientMsg = null;
     state.draftBySession.delete(DRAFT_SESSION_ID);
+    state.composerCaretBySession.delete(DRAFT_SESSION_ID);
     state.selectedSkillsBySession.delete(DRAFT_SESSION_ID);
     state.selectedCapabilitiesBySession.delete(DRAFT_SESSION_ID);
     state.selectedPresetsBySession.delete(DRAFT_SESSION_ID);
@@ -34259,10 +34336,13 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
     : includeComposerExtras
     ? getSessionSnippets(sid)
     : [];
+  const explicitSkills = includeComposerExtras
+    ? [...(state.selectedSkillsBySession.get(sid) || [])]
+    : [];
   const skills = overrideExtras?.skills
     ? [...overrideExtras.skills]
     : includeComposerExtras
-    ? [...(state.selectedSkillsBySession.get(sid) || [])]
+    ? getEffectiveSessionSkills(sid, prompt)
     : [];
   const capabilities = overrideExtras?.capabilities
     ? [...overrideExtras.capabilities]
@@ -34292,7 +34372,7 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
   }
 
   const prevDraft = state.draftBySession.get(sid) || "";
-  const prevSkills = includeComposerExtras ? [...skills] : null;
+  const prevSkills = includeComposerExtras ? [...explicitSkills] : null;
   const prevCaps = includeComposerExtras ? [...capabilities] : null;
   const prevPresets = includeComposerExtras ? [...presets] : null;
   const prevAtts = includeComposerExtras ? [...atts] : null;
@@ -34341,7 +34421,7 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
     attachments: atts.filter((a) => a.id).map((a) => ({ id: a.id })),
     snippets: snips.map((s) => ({ title: s.title, content: s.content })),
     restoreSnapshot: {
-      skills: [...skills],
+      skills: [...explicitSkills],
       capabilities: [...capabilities],
       presets: [...presets],
       attachments: [...fullRestoreAtts],
@@ -34370,6 +34450,7 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
     state.pendingHandoffTargetBySession.delete(sid);
     if (includeComposerExtras) {
       state.draftBySession.set(sid, "");
+      state.composerCaretBySession.delete(sid);
       state.selectedSkillsBySession.set(sid, []);
       state.selectedCapabilitiesBySession.set(sid, []);
       state.selectedPresetsBySession.set(sid, []);
@@ -34561,6 +34642,7 @@ async function sendSessionPrompt(sid, promptText, { includeComposerExtras = true
 
   if (includeComposerExtras) {
     state.draftBySession.set(sid, "");
+    state.composerCaretBySession.delete(sid);
     state.selectedSkillsBySession.set(sid, []);
     state.selectedCapabilitiesBySession.set(sid, []);
     state.selectedPresetsBySession.set(sid, []);
@@ -35110,6 +35192,7 @@ document.addEventListener("submit", async (e) => {
     const sendDeviceId = activeUiDeviceId();
     const text = String(state.roomDraftById.get(rid) || "").trim();
     const prevSkills = [...getRoomSkills(rid)];
+    const effectiveRoomSkills = getEffectiveRoomSkills(rid, text);
     const prevAtts = [...getRoomAttachments(rid)];
     if (prevAtts.some((a) => a && a.uploading)) {
       pushToast(wbCopy().uploadingFile || "Uploading...", false);
@@ -35127,7 +35210,7 @@ document.addEventListener("submit", async (e) => {
         url: a.url || (a.id ? `/api/ui/attachments/file?id=${encodeURIComponent(a.id)}` : ""),
         size: Number(a.size || 0),
       }));
-    const sigKey = JSON.stringify([text, prevSkills, readyAtts.map((a) => a.id || a.name)]);
+    const sigKey = JSON.stringify([text, effectiveRoomSkills, readyAtts.map((a) => a.id || a.name)]);
     if (state.inflightRoomSends.has(rid)) return;
     const pendingRoomEntry = state.pendingRoomClientMsgById.get(rid);
     const clientMsgId =
@@ -35145,7 +35228,7 @@ document.addEventListener("submit", async (e) => {
       senderKind: "human",
       senderId: state.activeRoomDetail?.room?.selfMemberId || "",
       content: text,
-      skills: prevSkills,
+      skills: effectiveRoomSkills,
       attachments: prevAtts.map((a) => ({
         id: a.id || "",
         name: a.name || "attachment",
@@ -35159,6 +35242,7 @@ document.addEventListener("submit", async (e) => {
     };
     state.roomOptimisticMsgsById.set(rid, [...getRoomOptimisticMessages(rid), optMsg]);
     state.roomDraftById.set(rid, "");
+    state.roomComposerCaretById.delete(rid);
     state.roomSkillsById.set(rid, []);
     state.roomAttachmentsById.set(rid, []);
     const roomInp = document.getElementById("room-composer-input");
@@ -35172,7 +35256,7 @@ document.addEventListener("submit", async (e) => {
     const payloadBody = {
       content: text,
       clientMsgId,
-      ...(prevSkills.length > 0 ? { skills: prevSkills } : {}),
+      ...(effectiveRoomSkills.length > 0 ? { skills: effectiveRoomSkills } : {}),
       ...(readyAtts.length > 0 ? { attachments: readyAtts } : {}),
     };
     let res = { ok: false, data: {} };

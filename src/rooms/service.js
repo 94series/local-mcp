@@ -257,6 +257,7 @@ export function createRoomService({
   sessionCtl = null,
   attachmentStore = null,
   buildEnhancedPrompt = null,
+  resolveInlineSkills = null,
   audit = null,
   onEvent = null,
   fetchFn = globalThis.fetch,
@@ -1631,9 +1632,14 @@ export function createRoomService({
       }
     }
     const activePreset = normalizedPresets[0] || "";
-    const normalizedSkills = normalizeRoomStringList(skills, { maxItems: 8 });
-    const normalizedCapabilities = normalizeRoomStringList(capabilities, { maxItems: 6, lowerCase: true });
     const bodyText = parsedSlash.matched ? parsedSlash.remainingPrompt || "" : text;
+    const inlineSkills =
+      typeof resolveInlineSkills === "function" ? resolveInlineSkills(bodyText || text) : [];
+    const normalizedSkills = normalizeRoomStringList(
+      [...(Array.isArray(skills) ? skills : []), ...inlineSkills],
+      { maxItems: 8 }
+    );
+    const normalizedCapabilities = normalizeRoomStringList(capabilities, { maxItems: 6, lowerCase: true });
     const planTargets = () => {
       const liveRoom = repo.getRoom(room.id);
       if (!liveRoom) throw new Error(`Room not found: ${room.id}`);

@@ -171,3 +171,100 @@ export function renderUserMessageSkillsMarkup(
     .join("");
   return `<details class="turn-user-skills-block"><summary class="turn-user-skills-summary" aria-label="${esc(label)}"><span class="turn-user-skills-icon" aria-hidden="true">${icon}</span><span class="turn-user-skills-chips">${chipsHtml}</span><span class="turn-user-skills-chev" aria-hidden="true">${chevronIcon}</span></summary><div class="turn-user-skills-list">${detailRows}</div></details>`;
 }
+
+const INLINE_SLASH_TRIGGER_RE = /(^|[\s\n,;!?(\[{<"'`]|[^\x00-\x7F])(\/([a-z0-9_:-]{0,64}))$/i;
+const INLINE_AT_TRIGGER_RE = /(^|[\s\n,;!?(\[{<"'`]|[^\x00-\x7F])(@([^\s@]{0,48}))$/;
+const INLINE_SKILL_TOKEN_RE =
+  /(?:^|[\s\n,;!?(\[{<"'`]|[^\x00-\x7F])\/([a-z0-9][a-z0-9_:-]{0,63})(?=$|[^a-z0-9_:/\\-])/gi;
+const OPENING_NO_SPACE_BEFORE_RE = /[\s\n(\[{<"'`（【「『《]$/;
+const NO_SPACE_AFTER_RE = /^[\s\n,.;:!?)\]}>"'`，。、；：！？）】」』》]/;
+
+export function matchInlineSlashTrigger(textBeforeCaret) {
+  const before = String(textBeforeCaret ?? "");
+  const m = before.match(INLINE_SLASH_TRIGGER_RE);
+  if (!m) return null;
+  const prefixChar = m[1] || "";
+  const token = m[2] || "/";
+  const query = m[3] || "";
+  return {
+    query,
+    token,
+    prefixChar,
+    slashIndex: before.length - token.length,
+  };
+}
+
+export function matchInlineAtTrigger(textBeforeCaret) {
+  const before = String(textBeforeCaret ?? "");
+  const m = before.match(INLINE_AT_TRIGGER_RE);
+  if (!m) return null;
+  const prefixChar = m[1] || "";
+  const token = m[2] || "@";
+  const query = m[3] || "";
+  return {
+    query,
+    token,
+    prefixChar,
+    atIndex: before.length - token.length,
+  };
+}
+
+export function insertInlineSkillToken(text, caretPos, skillName, { replaceSlashToken = true } = {}) {
+  const raw = String(text ?? "");
+  const pos = Math.max(0, Math.min(raw.length, Number.isFinite(Number(caretPos)) ? Number(caretPos) : raw.length));
+  const cleanName = String(skillName || "").trim().replace(/^\/+/, "");
+  if (!cleanName) return { text: raw, caret: pos };
+  const before = raw.slice(0, pos);
+  const after = raw.slice(pos);
+  const token = `/${cleanName}`;
+  let baseBefore = before;
+  if (replaceSlashToken) {
+    const hit = matchInlineSlashTrigger(before);
+    if (hit) {
+      baseBefore = before.slice(0, hit.slashIndex);
+    } else if (!after && before.trim() === "/") {
+      baseBefore = "";
+    }
+  }
+  const leadSpace = baseBefore && !OPENING_NO_SPACE_BEFORE_RE.test(baseBefore) ? " " : "";
+  if (after.startsWith(" ")) {
+    const nextBefore = `${baseBefore}${leadSpace}${token}`;
+    return {
+      text: `${nextBefore}${after}`,
+      caret: nextBefore.length + 1,
+    };
+  }
+  const trailSpace = !after || !NO_SPACE_AFTER_RE.test(after) ? " " : "";
+  const nextBefore = `${baseBefore}${leadSpace}${token}${trailSpace}`;
+  return {
+    text: `${nextBefore}${after}`,
+    caret: nextBefore.length,
+  };
+}
+
+export function extractInlineSkillNames(text, availableSkills = []) {
+  const raw = String(text ?? "");
+  if (!raw || !raw.includes("/")) return [];
+  const byLower = new Map();
+  for (const item of Array.isArray(availableSkills) ? availableSkills : []) {
+    const name = typeof item === "string" ? item.trim() : String(item?.name || "").trim();
+    if (!name) continue;
+    const key = name.toLowerCase();
+    if (!byLower.has(key)) byLower.set(key, name);
+  }
+  if (byLower.size === 0) return [];
+  const stripped = raw.replace(/```[\s\S]*?```/g, "\n");
+  const out = [];
+  const seen = new Set();
+  const re = new RegExp(INLINE_SKILL_TOKEN_RE.source, "gi");
+  let match = null;
+  while ((match = re.exec(stripped)) !== null) {
+    const key = String(match[1] || "").trim().toLowerCase();
+    if (!key || seen.has(key)) continue;
+    const canonical = byLower.get(key);
+    if (!canonical) continue;
+    seen.add(key);
+    out.push(canonical);
+  }
+  return out;
+}

@@ -41,6 +41,7 @@ import {
 import { createScopedFileShareP2pHandler } from "../core/file-share-p2p.js";
 import { getUnifiedUpdateStatus, recordUiActivityForMcp } from "../core/updater-client.js";
 import { acceptWebSocketUpgrade } from "../core/ws-server.js";
+import { extractInlineSkillNames } from "./public/user-message-collapse.js";
 import {
   createAttachmentStore,
   isSafeInlinePreviewMime,
@@ -1985,6 +1986,7 @@ export function createUiRouter({
       sessionCtl,
       attachmentStore,
       buildEnhancedPrompt,
+      resolveInlineSkills: (text) => extractInlineSkillNames(text, listEnabledSkills()),
       audit,
       getBotStore: () => getBotStore(),
       getExternalBotAdapter: () => getExternalBotAdapter(),
@@ -2222,15 +2224,21 @@ export function createUiRouter({
         parts.push(`[QUICK CAPABILITIES]\nPrioritize the following requested platform capabilities:\n${capLines.join("\n")}`);
       }
     }
-    if (Array.isArray(skills) && skills.length > 0) {
+    if ((Array.isArray(skills) && skills.length > 0) || basePrompt.includes("/")) {
       const available = listEnabledSkills();
       const byName = new Map(available.map((s) => [s.name.toLowerCase(), s]));
+      const inlineSkillNames = basePrompt.includes("/") ? extractInlineSkillNames(basePrompt, available) : [];
+      const combinedSkills = [...(Array.isArray(skills) ? skills : []), ...inlineSkillNames];
       const refs = [];
-      for (const rawName of skills.slice(0, 8)) {
+      const seenSkillKeys = new Set();
+      for (const rawName of combinedSkills) {
         const key = String(rawName || "").trim().toLowerCase();
+        if (!key || seenSkillKeys.has(key)) continue;
         const found = byName.get(key);
         if (found) {
+          seenSkillKeys.add(key);
           refs.push(`- ${found.name} (${found.path})${found.description ? `: ${found.description}` : ""}`);
+          if (refs.length >= 8) break;
         }
       }
       if (refs.length > 0) {

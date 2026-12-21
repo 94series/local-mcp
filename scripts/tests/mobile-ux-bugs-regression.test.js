@@ -1907,8 +1907,31 @@ with sync_playwright() as p:
         hasChip: Boolean(document.querySelector('#composer-form [data-action="remove-skill-chip"][data-skill="ui-frontend"]')),
     })""")
     assert after_pick["sameNode"], "Picking skill should keep #composer-input intact"
-    assert "/ui" not in after_pick["val"] and "请帮我优化按钮" in after_pick["val"], f"/ui token must be stripped: {after_pick}"
-    assert after_pick["hasChip"], f"Selected skill chip missing: {after_pick}"
+    assert after_pick["val"] == "请帮我优化按钮 /ui-frontend ", f"Skill must insert inline as /ui-frontend: {after_pick}"
+    assert not after_pick["hasChip"], f"Inline skill must not duplicate into top chip tray: {after_pick}"
+
+    # 3b. Chinese-adjacent inline / (no space before /) triggers skill popover and inserts cleanly at caret
+    page.locator('#composer-input').fill("我需要你使用/ui")
+    page.wait_for_selector('#composer-popover-region [data-combo-popover="skills"] [data-action="toggle-skill-item"][data-skill="ui-frontend"]', timeout=8000)
+    page.locator('#composer-popover-region [data-action="toggle-skill-item"][data-skill="ui-frontend"]').click()
+    page.wait_for_timeout(120)
+    after_cjk_pick = page.evaluate("""() => ({
+        sameNode: window.__savedComposerInput === document.getElementById('composer-input'),
+        val: document.getElementById('composer-input')?.value || '',
+    })""")
+    assert after_cjk_pick["sameNode"], "Chinese-adjacent / pick must keep #composer-input intact"
+    assert after_cjk_pick["val"] == "我需要你使用 /ui-frontend ", f"Expected inline /ui-frontend after Chinese text: {after_cjk_pick}"
+
+    # 3c. Picking skill from + menu also inserts /skill-name at caret without duplicating chips
+    page.locator('#composer-input').fill("请帮我用")
+    page.locator('#composer-form .composer-plus-btn').click()
+    page.wait_for_selector('#composer-popover-region [data-action="plus-open-skills"]', timeout=6000)
+    page.locator('#composer-popover-region [data-action="plus-open-skills"]').click()
+    page.wait_for_selector('#composer-popover-region [data-action="toggle-skill-item"][data-skill="ui-frontend"]', timeout=8000)
+    page.locator('#composer-popover-region [data-action="toggle-skill-item"][data-skill="ui-frontend"]').click()
+    page.wait_for_timeout(120)
+    assert (page.locator('#composer-input').input_value() or "") == "请帮我用 /ui-frontend "
+    assert page.locator('#composer-form [data-action="remove-skill-chip"]').count() == 0
 
     # 4. Open Parent Session -> test blank right workspace launcher, image fallback+retry, and collab direct jump + back stack
     page.locator('#detail-header-region [data-action="back-list"]').click()
@@ -2014,12 +2037,14 @@ with sync_playwright() as p:
     assert "@coder " in (page.locator('#room-composer-input').input_value() or "")
 
     cur_val = page.locator('#room-composer-input').input_value()
-    page.locator('#room-composer-input').fill(cur_val + "/ui")
+    page.locator('#room-composer-input').fill(cur_val + "用/ui")
     page.wait_for_selector('#room-composer-popover-region [data-action="room-pick-skill"][data-skill="ui-frontend"]', timeout=6000)
     assert page.evaluate("() => window.__savedRoomInput === document.getElementById('room-composer-input')"), "Typing / in room composer must NOT recreate textarea"
     page.locator('#room-composer-popover-region [data-action="room-pick-skill"][data-skill="ui-frontend"]').click()
-    page.wait_for_selector('#room-composer-chips-region [data-action="room-remove-skill"][data-skill="ui-frontend"]', timeout=6000)
-    assert "/ui" not in (page.locator('#room-composer-input').input_value() or "")
+    page.wait_for_timeout(120)
+    room_val_after_skill = page.locator('#room-composer-input').input_value() or ""
+    assert "/ui-frontend " in room_val_after_skill, f"Expected inline /ui-frontend in room composer: {room_val_after_skill}"
+    assert page.locator('#room-composer-chips-region [data-action="room-remove-skill"]').count() == 0
 
     page.locator('#room-composer-file-input').set_input_files([png_path])
     page.wait_for_function("() => document.querySelectorAll('#room-composer-chips-region .composer-att-chip.is-image-tile:not(.is-uploading)').length === 1", timeout=8000)
@@ -2033,6 +2058,7 @@ with sync_playwright() as p:
     posted = page.evaluate("async (o) => (await (await fetch(o + '/__test/posted-room-messages')).json()).items", origin)
     assert len(posted) == 1, f"Expected 1 posted room message: {posted}"
     assert "@coder" in posted[0].get("content", ""), f"Expected @coder in posted content: {posted[0]}"
+    assert "/ui-frontend" in posted[0].get("content", ""), f"Expected inline /ui-frontend in posted content: {posted[0]}"
     assert posted[0].get("skills") == ["ui-frontend"], f"Expected skills=['ui-frontend'] in room payload: {posted[0]}"
     assert len(posted[0].get("attachments") or []) == 1, f"Expected 1 attachment in room payload: {posted[0]}"
 

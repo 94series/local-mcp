@@ -8,6 +8,10 @@ import fs from "node:fs";
 import { spawn } from "node:child_process";
 
 import {
+  extractInlineSkillNames,
+  insertInlineSkillToken,
+  matchInlineAtTrigger,
+  matchInlineSlashTrigger,
   mergeUserMessageSkills,
   parseUserMessageSkillReferences,
   renderUserMessageSkillsMarkup,
@@ -86,6 +90,211 @@ test("parseUserMessageSkillReferences leaves ordinary user text untouched", () =
   const parsed = parseUserMessageSkillReferences(plain);
   assert.equal(parsed.cleanText, plain);
   assert.deepEqual(parsed.skills, []);
+});
+
+test("inline slash/at triggers support Chinese-adjacent input while ignoring URLs, paths, and emails", () => {
+  assert.deepEqual(matchInlineSlashTrigger("/"), { query: "", token: "/", prefixChar: "", slashIndex: 0 });
+  assert.deepEqual(matchInlineSlashTrigger("我需要你使用/lo"), {
+    query: "lo",
+    token: "/lo",
+    prefixChar: "用",
+    slashIndex: 6,
+  });
+  assert.deepEqual(matchInlineSlashTrigger("请帮我优化按钮 /ui-front"), {
+    query: "ui-front",
+    token: "/ui-front",
+    prefixChar: " ",
+    slashIndex: 8,
+  });
+  assert.equal(
+    matchInlineSlashTrigger("使用/recreate-scientific-figure-in-drawio")?.query,
+    "recreate-scientific-figure-in-drawio"
+  );
+  assert.equal(matchInlineSlashTrigger("https://example.com/lo"), null);
+  assert.equal(matchInlineSlashTrigger("http:/"), null);
+  assert.equal(matchInlineSlashTrigger("C:/Users"), null);
+  assert.equal(matchInlineSlashTrigger("src/ui/app"), null);
+  assert.equal(matchInlineSlashTrigger("./script"), null);
+  assert.equal(matchInlineSlashTrigger("1/2"), null);
+
+  assert.equal(matchInlineAtTrigger("请帮我看@co")?.query, "co");
+  assert.equal(matchInlineAtTrigger("帮忙看下 @coder")?.query, "coder");
+  assert.equal(matchInlineAtTrigger("user@example.com"), null);
+});
+
+test("insertInlineSkillToken inserts /skill-name cleanly at caret for inline / and + menu picks", () => {
+  assert.deepEqual(insertInlineSkillToken("我需要你使用/lo", 9, "localmcp-mesh"), {
+    text: "我需要你使用 /localmcp-mesh ",
+    caret: 22,
+  });
+  assert.deepEqual(insertInlineSkillToken("请帮我优化按钮 /ui", 11, "ui-frontend"), {
+    text: "请帮我优化按钮 /ui-frontend ",
+    caret: 21,
+  });
+  assert.deepEqual(insertInlineSkillToken("我需要你使用", 6, "localmcp-mesh"), {
+    text: "我需要你使用 /localmcp-mesh ",
+    caret: 22,
+  });
+  assert.deepEqual(insertInlineSkillToken("先用，再发布", 2, "agent-history-miner"), {
+    text: "先用 /agent-history-miner，再发布",
+    caret: 23,
+  });
+  assert.deepEqual(insertInlineSkillToken("", 0, "localmcp-mesh"), {
+    text: "/localmcp-mesh ",
+    caret: 15,
+  });
+  assert.deepEqual(insertInlineSkillToken("使用 /ui 帮我检查", 6, "ui-frontend"), {
+    text: "使用 /ui-frontend 帮我检查",
+    caret: 16,
+  });
+});
+
+test("extractInlineSkillNames resolves known inline skills in order and skips paths, URLs, and code fences", () => {
+  const known = [
+    { name: "agent-history-miner" },
+    { name: "localmcp-mesh" },
+    { name: "ui-frontend" },
+  ];
+  assert.deepEqual(
+    extractInlineSkillNames("我需要你使用/localmcp-mesh和/agent-history-miner，再重复一次 /localmcp-mesh", known),
+    ["localmcp-mesh", "agent-history-miner"]
+  );
+  assert.deepEqual(
+    extractInlineSkillNames("先看 https://example.com/localmcp-mesh 和 /skills/ui-frontend/SKILL.md 以及 /unknown-skill", known),
+    []
+  );
+  assert.deepEqual(
+    extractInlineSkillNames("```\n/ui-frontend\n```\n正文用 /localmcp-mesh", known),
+    ["localmcp-mesh"]
+  );
+});
+
+test("API prompt enhancement resolves inline /skill-name to SKILL.md absolute path automatically", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "lmcp-inline-skill-api-"));
+  const homeDir = path.join(tmpDir, "home");
+  const workspaceDir = path.join(tmpDir, "workspace");
+  const skillDir = path.join(homeDir, ".agents", "skills", "demo-inline-skill");
+  const skillMdPath = path.join(skillDir, "SKILL.md");
+  fs.mkdirSync(skillDir, { recursive: true });
+  fs.mkdirSync(workspaceDir, { recursive: true });
+  fs.writeFileSync(
+    skillMdPath,
+    "---\nname: demo-inline-skill\ndescription: Inline skill path test\n---\n# Demo\n",
+    "utf8"
+  );
+
+  const secret = "test-inline-skill-secret-2026";
+  const config = createRuntimeConfig({
+    cwd: workspaceDir,
+    env: {
+      SECRET_KEY: secret,
+      CONNECTION_MODE: "tunnel",
+      LOCAL_CONTROL_ROOTS: workspaceDir,
+      ALLOW_AGENTS: "1",
+    },
+  });
+  config.state.primarySkillDir = path.join(homeDir, ".agents", "skills");
+  const auth = createAuthService({ config });
+  const audit = createAuditLogger({ auditDir: config.state.auditDir });
+  const dispatched = [];
+  const fakeProvider = {
+    probe: () => ({ engine: "codex", available: true, supportsPush: true }),
+    async dispatch(opts) {
+      dispatched.push(opts);
+      return { sessionId: "inline-sess-1", status: "working", transport: "codex_exec" };
+    },
+    async pushMessage() {
+      return { delivered: true };
+    },
+  };
+  const hub = createAgentHub({
+    baseDir: config.state.artifactDir,
+    homeDir,
+    defaultCwd: workspaceDir,
+    getAllowedRoots: () => config.state.allowedRoots,
+    resolveAllowedCwd: async (c, opts = {}) =>
+      config.resolveAllowedPath(c || workspaceDir, { mustExist: opts.mustExist !== false }),
+    audit: (entry) => audit.record(entry),
+    providers: new Map([["codex", fakeProvider]]),
+  });
+  const router = createUiRouter({
+    config,
+    auth,
+    audit,
+    agentHub: hub,
+    homeDir,
+    dbPath: path.join(tmpDir, "ui.db"),
+    imgCacheDir: path.join(tmpDir, "img-cache"),
+    attachmentsDir: path.join(tmpDir, "attachments"),
+  });
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url || "/", "http://127.0.0.1");
+    const handled = await router.handle(req, res, url);
+    if (!handled) {
+      res.writeHead(404);
+      res.end("Not found");
+    }
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const loginRes = await fetch(`${origin}/api/ui/login`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ key: secret }),
+    });
+    assert.equal(loginRes.status, 200);
+    const cookieHeader = String(loginRes.headers.get("set-cookie") || "").split(";")[0];
+
+    // 1. Single-session create with inline /demo-inline-skill WITHOUT passing explicit skills[] array
+    const createRes = await fetch(`${origin}/api/ui/sessions/create`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        cookie: cookieHeader,
+      },
+      body: JSON.stringify({
+        engine: "codex",
+        cwd: workspaceDir,
+        prompt: "我需要你使用 /demo-inline-skill 帮我检查",
+      }),
+    });
+    assert.equal(createRes.status, 200);
+    assert.equal(dispatched.length, 1);
+    assert.ok(dispatched[0].prompt.includes("[SKILL REFERENCES]"), dispatched[0].prompt);
+    assert.ok(dispatched[0].prompt.includes(`demo-inline-skill (${skillMdPath})`), dispatched[0].prompt);
+    assert.ok(dispatched[0].prompt.includes("我需要你使用 /demo-inline-skill 帮我检查"), dispatched[0].prompt);
+
+    // 2. Group room message with inline /demo-inline-skill WITHOUT passing explicit skills[] array
+    const roomCreated = router.roomService.createRoom({ title: "Inline Skill Room", cwd: workspaceDir });
+    const tpl = router.roomService.upsertTemplate({ name: "Coder Bot", engine: "codex" });
+    await router.roomService.addMemberFromTemplate(roomCreated.room.id, {
+      templateId: tpl.id,
+      alias: "coder",
+      role: "master",
+      instantiateNow: false,
+    });
+    const roomMsgRes = await fetch(`${origin}/api/ui/rooms/${encodeURIComponent(roomCreated.room.id)}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie: cookieHeader },
+      body: JSON.stringify({
+        content: "@coder 我需要你使用/demo-inline-skill帮我审查",
+      }),
+    });
+    assert.equal(roomMsgRes.status, 200);
+    const roomMsgJson = await roomMsgRes.json();
+    assert.deepEqual(roomMsgJson.message.skills, ["demo-inline-skill"]);
+    assert.equal(dispatched.length, 2);
+    assert.ok(dispatched[1].prompt.includes("[SKILL REFERENCES]"), dispatched[1].prompt);
+    assert.ok(dispatched[1].prompt.includes(`demo-inline-skill (${skillMdPath})`), dispatched[1].prompt);
+    assert.ok(dispatched[1].prompt.includes("@coder 我需要你使用/demo-inline-skill帮我审查"), dispatched[1].prompt);
+  } finally {
+    server.close();
+    try {
+      await router.close?.();
+    } catch {}
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 test("mobile UI regression: tab order, non-overlapping action btn, clean device name, restrained connect tab, and skill block", async (t) => {
