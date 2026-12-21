@@ -69,7 +69,7 @@ function isPeerDeviceOnline(d) {
   );
 }
 
-function normalizeDeviceEngines(rawEngines, fallbackEngines) {
+function normalizeDeviceEngines(rawEngines) {
   if (Array.isArray(rawEngines) && rawEngines.length > 0) {
     const normalized = rawEngines
       .map((e) => {
@@ -82,21 +82,41 @@ function normalizeDeviceEngines(rawEngines, fallbackEngines) {
         return null;
       })
       .filter(Boolean);
-    const available = normalized.filter((e) => Boolean(e.available || e.cliReady || e.running));
-    if (available.length > 0) return available;
-    if (normalized.length > 0) return normalized;
+    return normalized.filter((e) => Boolean(e.available || e.cliReady || e.running));
   }
-  return fallbackEngines;
+  return [];
+}
+
+export async function loadPeerEngineViews(deviceId, fetchApi) {
+  const id = String(deviceId || "").trim();
+  if (!id) throw new Error("Missing peer device ID");
+  const result = await fetchApi(`/api/peers/${encodeURIComponent(id)}/ui/sessions?view=recent&limit=1`, {
+    bypassDeviceRewrite: true,
+  });
+  if (!result?.ok || result.data?.ok === false || !Array.isArray(result.data?.engines)) {
+    throw new Error("Peer engine list unavailable");
+  }
+  return result.data.engines
+    .filter((entry) => entry && typeof entry.engine === "string" && entry.engine.trim())
+    .map(({ engine, available, cliReady, running, acpSupported }) => ({
+      engine: engine.trim(), available: available === true, cliReady: cliReady === true,
+      running: running === true, acpSupported: acpSupported === true,
+    }));
 }
 
 export function buildRoomPickerDevices(state, engineLabel = (e) => e) {
   const allEngines = Array.isArray(state?.engines) ? state.engines : [];
-  const installedEngines = allEngines.filter((e) => e && e.engine && Boolean(e.available || e.cliReady || e.running));
-  const fallbackEngines = installedEngines.length > 0 ? installedEngines : COMMON_FALLBACK_ENGINES;
+  const contactInstalled = allEngines.filter((e) => e && e.engine && Boolean(e.available || e.cliReady || e.running));
+  const contactFallback = contactInstalled.length ? contactInstalled : COMMON_FALLBACK_ENGINES;
   const rawDevices = Array.isArray(state?.peersDevices) ? state.peersDevices : [];
   const selfDevice = rawDevices.find((d) => d && d.isSelf) || null;
   const selfId = selfDevice?.deviceId || state?.hostDeviceId || state?.deviceId || "local";
   const selfLabel = stripDeviceWrapper(selfDevice?.alias || selfDevice?.name || state?.serverName || "LocalMCP");
+  const activeId = String(state?.activeDeviceId || selfId);
+  const localState = state?.roomEnginesByDevice instanceof Map ? state.roomEnginesByDevice.get(selfId) : null;
+  const installedEngines = activeId === selfId
+    ? allEngines.filter((e) => e && e.engine && Boolean(e.available || e.cliReady || e.running))
+    : normalizeDeviceEngines(localState?.engines);
 
   const remotePeers = rawDevices.filter((d) => d && !d.isSelf && d.deviceId && d.deviceId !== selfId);
   const onlinePeers = remotePeers.filter(isPeerDeviceOnline);
@@ -117,7 +137,7 @@ export function buildRoomPickerDevices(state, engineLabel = (e) => e) {
         contactType: dev.contactType === "contact" ? "contact" : "device",
         engine: eng.engine,
         engineName: engineLabel(eng.engine),
-        models: resolveMemberModelOptions(state?.modelsByEngine, eng.engine),
+        models: dev.contactType === "contact" || (dev.isSelf && activeId === selfId) ? resolveMemberModelOptions(state?.modelsByEngine, eng.engine) : [],
       })),
     };
   };
@@ -135,8 +155,12 @@ export function buildRoomPickerDevices(state, engineLabel = (e) => e) {
 
   const mapRemotePeer = (d, online) => {
     const cType = d.contactType === "contact" ? "contact" : "device";
-    let engs = online ? normalizeDeviceEngines(d.engines, fallbackEngines) : [];
+    const remoteState = state?.roomEnginesByDevice instanceof Map ? state.roomEnginesByDevice.get(d.deviceId) : null;
+    let engs = online ? normalizeDeviceEngines(remoteState?.engines ?? d.engines) : [];
     if (online && cType === "contact") {
+      const raw = Array.isArray(d.engines) ? d.engines.map((e) => typeof e === "string" ? { engine: e.trim(), available: true } : e).filter((e) => e?.engine) : [];
+      const usable = raw.filter((e) => Boolean(e.available || e.cliReady || e.running));
+      engs = usable.length ? usable : raw.length ? raw : contactFallback;
       const allowed = Array.isArray(d.allowedEngines) && d.allowedEngines.length > 0
         ? d.allowedEngines
         : Array.isArray(d.contactProfile?.allowedEngines) && d.contactProfile.allowedEngines.length > 0
@@ -211,6 +235,7 @@ function renderMemberChecklistMarkup({ state, copy = {}, wbCopy = {}, engineLabe
   const requestedId = String(state?.roomPickerActiveDeviceId || "").trim();
   const activeDevice =
     onlineDevices.find((d) => d.deviceId === requestedId) ||
+    onlineDevices.find((d) => d.isSelf) ||
     onlineDevices.find((d) => d.items.length > 0) ||
     onlineDevices[0] ||
     null;
@@ -259,12 +284,14 @@ function renderMemberChecklistMarkup({ state, copy = {}, wbCopy = {}, engineLabe
       : `<div class="room-picker-contacts-empty">${esc(copy.pickerNoContactsHint || "No external contacts")}</div>`;
 
   const rightItems = activeDevice ? activeDevice.items : [];
+  const engineState = activeDevice && state?.roomEnginesByDevice instanceof Map
+    ? state.roomEnginesByDevice.get(activeDevice.deviceId) : null;
   const activeDeviceProjects = activeDevice
     ? resolveDeviceProjectsList(state, activeDevice.deviceId, activeDevice.isSelf)
     : [];
   const rightHtml =
     rightItems.length === 0
-      ? `<div class="combo-empty">${esc(copy.noInstalledEnginesHint || "No installed AI engines available")}</div>`
+      ? `<div class="combo-empty">${esc(engineState?.status === "loading" ? (copy.pickerEnginesLoading || "Loading device engines...") : engineState?.status === "error" ? (copy.pickerEnginesFailed || "Couldn't load device engines. Select the device to retry.") : (copy.noInstalledEnginesHint || "No installed AI engines available"))}</div>`
       : `
         <div class="room-picker-list">
           ${rightItems
