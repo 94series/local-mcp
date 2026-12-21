@@ -3,6 +3,11 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createBotMemoryDistiller } from "./distill.js";
 import { mapBotRuntimeToAvatarState, validateAvatarUpload } from "./avatar.js";
+import { BOT_TEMPLATE_CATEGORIES, listBotTemplates } from "./templates.js";
+import { buildFirstRunGreeting, buildFirstRunPromptBlock, completeFirstRunIfEligible } from "./first-run.js";
+import { matchEventAutomations } from "./automations.js";
+import { parseConnectorEvent } from "./connectors.js";
+import { BOT_IMPORT_EXPORT_PROMPT, applyImportPlan, buildImportPlan, findBotImportSources } from "./importer.js";
 
 function deliveryResult(delivery) {
   const status = delivery.status === "running" && !delivery.task_id ? "uncertain" : delivery.status;
@@ -10,11 +15,19 @@ function deliveryResult(delivery) {
 }
 
 function renderBotContext(store, id) {
-  return [["SOUL.md", "SOUL"], ["MEMORY.md", "MEMORY"], ["AGENTS.md", "AGENTS"]]
+  const bot = store.get(id);
+  const parts = [["SOUL.md", "SOUL"], ["MEMORY.md", "MEMORY"], ["AGENTS.md", "AGENTS"]]
     .map(([name, label]) => {
       const content = store.readDocument(id, name);
       return content ? `[Bot ${label}]\n${content}` : "";
-    }).filter(Boolean).join("\n\n");
+    }).filter(Boolean);
+  const topics = store.listMemoryTopics ? store.listMemoryTopics(id) : [];
+  if (topics.length) {
+    parts.push(`[Bot Memory Topics]\n${topics.map((t) => `- memory/${t}`).join("\n")}`);
+  }
+  const firstRunBlock = buildFirstRunPromptBlock(bot);
+  if (firstRunBlock) parts.push(firstRunBlock);
+  return parts.join("\n\n");
 }
 
 export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdapter = null, sessionCtl, getTask = () => null, recoverPrivateMemory = null, summarizeMemory = null, resolveAllowedPath = null, broadcastBotUpdate = null, readJsonBody, sendJson }) {
@@ -65,6 +78,13 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
       return true;
     }
     try {
+      if (req.method === "GET" && pathname === "/api/ui/bots/templates") {
+        const category = String(url.searchParams.get("category") || "").trim();
+        const query = String(url.searchParams.get("q") || "").trim();
+        const templates = listBotTemplates({ category, query });
+        sendJson(res, 200, { ok: true, categories: BOT_TEMPLATE_CATEGORIES, templates, total: templates.length });
+        return true;
+      }
       if (req.method === "GET" && pathname === "/api/ui/bots/capabilities") {
         const autoMemory = typeof summarizeMemory === "function" && (typeof summarizeMemory.supportsEngine !== "function" || summarizeMemory.supportsEngine("codex"));
         sendJson(res, 200, { ok: true, autoMemory, ...(autoMemory && summarizeMemory.supportsEngine ? { autoMemoryEngines: ["codex"] } : {}) });
@@ -124,6 +144,81 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
         sendJson(res, 200, { ok: true, ...(await recoverPrivateMemory(store, body || {})) });
         return true;
       }
+      if (pathname === "/api/ui/bots/folders" && req.method === "GET") {
+        sendJson(res, 200, { ok: true, folders: store.folders.list() });
+        return true;
+      }
+      if (pathname === "/api/ui/bots/folders" && req.method === "POST") {
+        const body = await readJsonBody(req, 16 * 1024);
+        const folder = store.folders.create(body || {});
+        try { broadcastBotUpdate?.(); } catch {}
+        sendJson(res, 201, { ok: true, folder, folders: store.folders.list() });
+        return true;
+      }
+      if (pathname === "/api/ui/bots/folders/reorder" && req.method === "POST") {
+        const body = await readJsonBody(req, 16 * 1024);
+        const folders = store.folders.reorder(body?.ids || []);
+        try { broadcastBotUpdate?.(); } catch {}
+        sendJson(res, 200, { ok: true, folders });
+        return true;
+      }
+      const folderMatch = pathname.match(/^\/api\/ui\/bots\/folders\/([^/]+)$/);
+      if (folderMatch) {
+        const fid = decodeURIComponent(folderMatch[1]);
+        if (req.method === "PATCH") {
+          const body = await readJsonBody(req, 16 * 1024);
+          const folder = store.folders.update(fid, body || {});
+          try { broadcastBotUpdate?.(); } catch {}
+          sendJson(res, 200, { ok: true, folder, folders: store.folders.list() });
+          return true;
+        }
+        if (req.method === "DELETE") {
+          const removed = store.folders.remove(fid);
+          if (!removed) { sendJson(res, 404, { ok: false, error: "Folder not found." }); return true; }
+          for (const b of store.list()) {
+            if (b.folderId === fid) store.update(b.botId, { folderId: "" });
+          }
+          try { broadcastBotUpdate?.(); } catch {}
+          sendJson(res, 200, { ok: true, folders: store.folders.list() });
+          return true;
+        }
+      }
+      if (pathname === "/api/ui/bots/import/sources" && req.method === "GET") {
+        const sources = findBotImportSources({ existingBots: store.list() });
+        sendJson(res, 200, { ok: true, sources, exportPrompt: BOT_IMPORT_EXPORT_PROMPT });
+        return true;
+      }
+      if (pathname === "/api/ui/bots/import/plan" && req.method === "POST") {
+        const body = await readJsonBody(req, 64 * 1024);
+        const folderPath = String(body?.folderPath || "").trim();
+        if (!folderPath) throw new Error("Import folder path is required.");
+        const existingBot = body?.targetBotId ? store.get(String(body.targetBotId)) : null;
+        const plan = buildImportPlan({ app: body?.app || "export", folderPath, botName: body?.botName || "", existingBot });
+        const { _scanned, ...publicPlan } = plan;
+        sendJson(res, 200, { ok: true, plan: publicPlan });
+        return true;
+      }
+      if (pathname === "/api/ui/bots/import/apply" && req.method === "POST") {
+        const body = await readJsonBody(req, 64 * 1024);
+        if (body?.confirmed !== true) throw new Error("Import requires explicit confirmation.");
+        const folderPath = String(body?.folderPath || "").trim();
+        if (!folderPath) throw new Error("Import folder path is required.");
+        const ownerId = String(getOwnerId?.() || "owner").trim();
+        const defaultCwd = body?.defaultCwd ? await normalizeBotCwd(body.defaultCwd) : "";
+        const applied = applyImportPlan({
+          store,
+          ownerId,
+          app: body?.app || "export",
+          folderPath,
+          botName: body?.botName || "",
+          defaultEngine: String(body?.defaultEngine || "").trim(),
+          defaultCwd,
+          targetBotId: String(body?.targetBotId || "").trim(),
+        });
+        try { broadcastBotUpdate?.(); } catch {}
+        sendJson(res, 201, { ok: true, ...applied });
+        return true;
+      }
       if (pathname === "/api/ui/bots" && req.method === "GET") {
         const rawBots = store.list();
         let extMap = null;
@@ -159,7 +254,7 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
           return { ...bot, runtime, avatarState, lastActiveAt };
         });
         bots.sort((a, b) => (b.lastActiveAt - a.lastActiveAt) || String(a.name || "").localeCompare(String(b.name || "")) || String(a.botId || "").localeCompare(String(b.botId || "")));
-        sendJson(res, 200, { ok: true, bots });
+        sendJson(res, 200, { ok: true, bots, folders: store.folders.list() });
         return true;
       }
       if (pathname === "/api/ui/bots" && req.method === "POST") {
@@ -167,7 +262,7 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
         if (body?.runtimeKind && body.runtimeKind !== "local") throw new Error("Use external bot enrollment for external runtimes.");
         const ownerId = String(getOwnerId?.() || "").trim();
         if (!ownerId) throw new Error("Owner identity is unavailable.");
-        const { soul, memory, ...createInput } = body || {};
+        const { soul, memory, agents, automations, ...createInput } = body || {};
         if (Object.hasOwn(createInput, "defaultCwd")) createInput.defaultCwd = await normalizeBotCwd(createInput.defaultCwd);
         if (Object.hasOwn(createInput, "permissions")) {
           await validatePermissions(createInput.permissions);
@@ -180,8 +275,12 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
         const bot = store.create({ ...createInput, ownerId });
         if (typeof soul === "string" && soul) store.writeDocument(bot.botId, "SOUL.md", soul);
         if (typeof memory === "string" && memory) store.writeDocument(bot.botId, "MEMORY.md", memory);
+        if (typeof agents === "string" && agents) store.writeDocument(bot.botId, "AGENTS.md", agents);
+        if (Array.isArray(automations) && automations.length) {
+          store.writeAutomations(bot.botId, automations.map((item) => ({ ...item, enabled: false })));
+        }
         try { broadcastBotUpdate?.(); } catch {}
-        sendJson(res, 201, { ok: true, bot, runtime: store.runtime(bot.botId) });
+        sendJson(res, 201, { ok: true, bot, runtime: store.runtime(bot.botId), automations: store.readAutomations(bot.botId) });
         return true;
       }
       const deliveryMatch = pathname.match(/^\/api\/ui\/bots\/([^/]+)\/deliveries\/([^/]+)$/);
@@ -203,7 +302,56 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
         sendJson(res, 200, view);
         return true;
       }
-      const match = pathname.match(/^\/api\/ui\/bots\/([^/]+)(?:\/(documents|bind|session|messages|handoff))?$/);
+      const workerItemMatch = pathname.match(/^\/api\/ui\/bots\/([^/]+)\/workers\/([^/]+)$/);
+      if (workerItemMatch) {
+        const id = decodeURIComponent(workerItemMatch[1]);
+        const wid = decodeURIComponent(workerItemMatch[2]);
+        if (!store.get(id)) { sendJson(res, 404, { ok: false, error: "Bot not found." }); return true; }
+        if (req.method === "PATCH") {
+          const body = await readJsonBody(req, 16 * 1024);
+          const worker = store.workers.update(id, wid, body || {});
+          try { broadcastBotUpdate?.(); } catch {}
+          sendJson(res, 200, { ok: true, worker });
+          return true;
+        }
+        if (req.method === "DELETE") {
+          const deleteWorktree = url.searchParams.get("deleteWorktree") === "1";
+          const removed = store.workers.remove(id, wid, { deleteWorktree });
+          if (!removed) { sendJson(res, 404, { ok: false, error: "Worker not found." }); return true; }
+          try { broadcastBotUpdate?.(); } catch {}
+          sendJson(res, 200, { ok: true });
+          return true;
+        }
+      }
+      const connectorMatch = pathname.match(/^\/api\/ui\/bots\/([^/]+)\/connectors\/([^/]+)(?:\/(event))?$/);
+      if (connectorMatch) {
+        const id = decodeURIComponent(connectorMatch[1]);
+        const kind = decodeURIComponent(connectorMatch[2]).toLowerCase();
+        const isEvent = connectorMatch[3] === "event";
+        if (!store.get(id)) { sendJson(res, 404, { ok: false, error: "Bot not found." }); return true; }
+        if (!isEvent && req.method === "PUT") {
+          const body = await readJsonBody(req, 16 * 1024);
+          const saved = store.connectors.upsert(id, { ...(body || {}), kind });
+          try { broadcastBotUpdate?.(); } catch {}
+          sendJson(res, 200, { ok: true, ...saved });
+          return true;
+        }
+        if (isEvent && req.method === "POST") {
+          const body = await readJsonBody(req, 128 * 1024);
+          const parsed = parseConnectorEvent(kind, req.headers || {}, body || {});
+          const matched = matchEventAutomations(store.readAutomations(id), parsed);
+          if (matched.length) {
+            const ts = Date.now();
+            const updatedAutos = store.readAutomations(id).map((a) =>
+              matched.some((m) => m.id === a.id) ? { ...a, lastRunAt: ts, lastStatus: "triggered" } : a
+            );
+            store.writeAutomations(id, updatedAutos);
+          }
+          sendJson(res, 200, { ok: true, event: parsed, triggered: matched.map((m) => ({ id: m.id, name: m.name })) });
+          return true;
+        }
+      }
+      const match = pathname.match(/^\/api\/ui\/bots\/([^/]+)(?:\/(documents|automations|connectors|workers|move|bind|session|messages|handoff))?$/);
       if (match) {
         const id = decodeURIComponent(match[1]);
         const bot = store.get(id);
@@ -216,7 +364,41 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
           const sessionKey = runtime?.engine && runtime?.sessionId ? `${runtime.engine}:${runtime.sessionId}` : "";
           const session = sessionKey ? sessionCtl?.resolveSessionTarget?.(sessionKey)?.session || null : null;
           const avatarState = mapBotRuntimeToAvatarState({ bot, runtime, delivery, session, task });
-          sendJson(res, 200, { ok: true, bot, runtime, avatarState, soul: store.readDocument(id, "SOUL.md"), memory: store.readDocument(id, "MEMORY.md"), agents: store.readDocument(id, "AGENTS.md") });
+          sendJson(res, 200, { ok: true, bot, runtime, avatarState, soul: store.readDocument(id, "SOUL.md"), memory: store.readDocument(id, "MEMORY.md"), agents: store.readDocument(id, "AGENTS.md"), automations: store.readAutomations(id), memoryTopics: store.listMemoryTopics(id), connectors: store.connectors.list(id), workers: store.workers.list(id), firstRunGreeting: bot.firstRun ? buildFirstRunGreeting(bot) : null });
+          return true;
+        }
+        if (match[2] === "connectors" && req.method === "GET") {
+          sendJson(res, 200, { ok: true, connectors: store.connectors.list(id) });
+          return true;
+        }
+        if (match[2] === "workers" && req.method === "GET") {
+          sendJson(res, 200, { ok: true, workers: store.workers.list(id) });
+          return true;
+        }
+        if (match[2] === "workers" && req.method === "POST") {
+          const body = await readJsonBody(req, 32 * 1024);
+          const repoPath = await normalizeBotCwd(body?.repoPath || bot.defaultCwd || "");
+          if (!repoPath) throw new Error("Repository path is required for a worker.");
+          const worker = store.workers.create({
+            botId: id,
+            repoPath,
+            slug: body?.slug || "task",
+            taskPrompt: body?.taskPrompt || "",
+            baseRef: body?.baseRef || "HEAD",
+          });
+          try { broadcastBotUpdate?.(); } catch {}
+          sendJson(res, 201, { ok: true, worker });
+          return true;
+        }
+        if (match[2] === "move" && req.method === "POST") {
+          const body = await readJsonBody(req, 8 * 1024);
+          const folderId = String(body?.folderId || "").trim();
+          if (folderId && !store.folders.get(folderId)) throw new Error("Folder not found.");
+          const patch = { folderId };
+          if (Object.hasOwn(body || {}, "sortOrder")) patch.sortOrder = body.sortOrder === null ? null : Math.trunc(Number(body.sortOrder) || 0);
+          const updated = store.update(id, patch);
+          try { broadcastBotUpdate?.(); } catch {}
+          sendJson(res, 200, { ok: true, bot: updated });
           return true;
         }
         if (!match[2] && req.method === "PATCH") {
@@ -229,6 +411,17 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
           const updated = store.update(id, patch);
           try { broadcastBotUpdate?.(); } catch {}
           sendJson(res, 200, { ok: true, bot: updated });
+          return true;
+        }
+        if (match[2] === "automations" && req.method === "GET") {
+          sendJson(res, 200, { ok: true, automations: store.readAutomations(id) });
+          return true;
+        }
+        if (match[2] === "automations" && req.method === "PUT") {
+          const body = await readJsonBody(req, 128 * 1024);
+          const saved = store.writeAutomations(id, Array.isArray(body?.automations) ? body.automations : body);
+          try { broadcastBotUpdate?.(); } catch {}
+          sendJson(res, 200, { ok: true, automations: saved });
           return true;
         }
         if (match[2] && req.method === "PUT") {
@@ -293,7 +486,10 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
           store.recordInteraction(id);
           const latestTask = { ...task, ...(getTask(taskId) || {}) };
           const pointer = store.bindCreatedTask(latestTask);
-          if (["completed", "failed", "cancelled"].includes(latestTask.status)) store.completeDeliveryByTask(taskId, latestTask.status);
+          if (["completed", "failed", "cancelled"].includes(latestTask.status)) {
+            store.completeDeliveryByTask(taskId, latestTask.status);
+            completeFirstRunIfEligible(store, id, latestTask.status);
+          }
           const currentRuntime = pointer || store.runtime(id);
           try { broadcastBotUpdate?.(); } catch {}
           sendJson(res, 200, { ok: !["failed", "cancelled"].includes(latestTask.status), deliveryId: body.deliveryId, taskId, status: latestTask.status || "running", runtime: currentRuntime, sessionPending: !currentRuntime?.sessionId });
@@ -424,10 +620,18 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
           const latestTask = { ...task, ...(getTask(taskId) || {}) };
           const pointer = store.bindCreatedTask(latestTask);
           if (["completed", "failed", "cancelled"].includes(latestTask.status)) store.completeDeliveryByTask(taskId, latestTask.status);
+          if (!["failed", "cancelled"].includes(latestTask.status)) {
+            store.update(id, {
+              defaultEngine: targetEngine,
+              defaultModel: targetModel,
+              defaultEffort: targetEffort,
+            });
+          }
           const currentRuntime = pointer || store.runtime(id);
           const pointerConflict = !pointer && currentRuntime?.pointerRevision !== runtime.pointerRevision &&
             (currentRuntime?.engine !== targetEngine || currentRuntime?.sessionId !== latestTask.sessionId);
-          sendJson(res, 200, { ok: !["failed", "cancelled"].includes(latestTask.status), deliveryId: body.deliveryId, taskId, status: latestTask.status || "running", runtime: currentRuntime, pointerConflict, sessionPending: !pointer && currentRuntime?.pointerRevision === runtime.pointerRevision });
+          try { broadcastBotUpdate?.(); } catch {}
+          sendJson(res, 200, { ok: !["failed", "cancelled"].includes(latestTask.status), bot: store.get(id), deliveryId: body.deliveryId, taskId, status: latestTask.status || "running", runtime: currentRuntime, pointerConflict, sessionPending: !pointer && currentRuntime?.pointerRevision === runtime.pointerRevision });
           return true;
         }
       }

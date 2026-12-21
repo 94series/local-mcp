@@ -12,3 +12,8 @@ this NOTICE file.
 Author & Contact (enterprise adoption, collaboration, or engineering roles):
 - Email: tongfeng5861#foxmail.com (replace # with @)
 - GitHub: https://github.com/ssesweb
+
+Third-Party Attributions:
+- Portions of the Bot system are adapted from stablyai/orca (MIT License,
+  Copyright (c) 2026 Lovecast Inc.). See THIRD_PARTY_NOTICES.md for the full
+  MIT license text.

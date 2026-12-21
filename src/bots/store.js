@@ -3,6 +3,16 @@ import { mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFile
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { normalizeBotAvatar } from "./avatar.js";
+import {
+  BOT_MEMORY_SEED,
+  buildStarterSoulMarkdown,
+  buildTemplateAutomations,
+  buildTemplateSoulMarkdown,
+  getBotTemplate,
+} from "./templates.js";
+import { createBotFolderStore } from "./folders.js";
+import { createBotWorkerRegistry } from "./workers.js";
+import { createBotConnectorStore } from "./connectors.js";
 
 export const BOT_MEMORY_LIMIT = 8000;
 
@@ -122,6 +132,9 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
   }
   if (!db.prepare("PRAGMA table_info(bot_private_pending)").all().some((column) => column.name === "task_id")) db.exec("ALTER TABLE bot_private_pending ADD COLUMN task_id TEXT NOT NULL DEFAULT ''");
   const dir = (id) => path.join(root, validId(id));
+  const folders = createBotFolderStore({ dataDir, now });
+  const workers = createBotWorkerRegistry({ db, dataDir, now });
+  const connectors = createBotConnectorStore({ dataDir, now });
   const file = (id, name) => path.join(dir(id), name);
   const get = (id) => {
     const raw = readOptional(file(id, "bot.json"));
@@ -136,13 +149,56 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
     try { const result = callback(); db.exec("COMMIT"); return result; }
     catch (error) { db.exec("ROLLBACK"); throw error; }
   }
-  function create({ botId, id = botId || randomUUID(), ownerId = "", name, avatar = "", description = "", homeDeviceId = deviceId, defaultEngine = "", defaultModel = "", defaultEffort = "", defaultCwd = "", defaultDistillEngine = "", permissions = { engineModes: {} }, skills = [], enabled = true, guardrails = {}, runtimeKind = "local", requestId = "", configHash = "" }) {
+  function sanitizeAutomations(list) {
+    if (!Array.isArray(list)) throw new Error("Invalid automations list");
+    if (list.length > 100) throw new Error("Too many automations");
+    return list.map((item, idx) => {
+      if (!item || typeof item !== "object" || Array.isArray(item)) throw new Error("Invalid automation entry");
+      const kind = item.kind === "event" ? "event" : item.kind === "schedule" ? "schedule" : "";
+      if (!kind) throw new Error("Invalid automation kind");
+      const id = typeof item.id === "string" && /^[a-zA-Z0-9_:.-]{1,128}$/.test(item.id) ? item.id : `${kind}:${idx + 1}`;
+      const name = String(item.name || "").trim().slice(0, 200);
+      const prompt = String(item.prompt || "").slice(0, 16000);
+      const base = {
+        id,
+        kind,
+        name: name || id,
+        prompt,
+        enabled: Boolean(item.enabled),
+      };
+      if (kind === "schedule") {
+        base.cron = String(item.cron || item.rrule || "").trim().slice(0, 120);
+        base.when = String(item.when || "").trim().slice(0, 120);
+      } else {
+        base.source = String(item.source || "").trim().slice(0, 64);
+        base.event = String(item.event || "").trim().slice(0, 64);
+      }
+      if (item.sourceTemplateId) base.sourceTemplateId = String(item.sourceTemplateId).trim().slice(0, 80);
+      if (item.sourceApp) base.sourceApp = String(item.sourceApp).trim().slice(0, 64);
+      if (item.lastRunAt) base.lastRunAt = Number(item.lastRunAt) || 0;
+      if (item.lastStatus) base.lastStatus = String(item.lastStatus).trim().slice(0, 40);
+      return base;
+    });
+  }
+  function create({ botId, id = botId || randomUUID(), ownerId = "", name, avatar = "", description = "", purpose = "", templateId = "", folderId = "", sortOrder = null, firstRun = null, importedFrom = null, homeDeviceId = deviceId, defaultEngine = "", defaultModel = "", defaultEffort = "", defaultCwd = "", defaultDistillEngine = "", permissions = { engineModes: {} }, skills = [], enabled = true, guardrails = {}, runtimeKind = "local", requestId = "", configHash = "" }) {
     validId(id);
     if (homeDeviceId !== deviceId) throw new Error("Only the home device can create a bot");
     if (get(id)) throw new Error("Bot already exists");
     assertPermissions(permissions);
     assertEngineSettings({ defaultEngine, defaultModel, defaultEffort, defaultCwd });
     if (!["local", "external"].includes(runtimeKind)) throw new Error("Invalid bot runtime");
+    const cleanPurpose = String(purpose || description || "").trim().slice(0, 500);
+    const tpl = templateId ? getBotTemplate(templateId) : null;
+    if (templateId && !tpl) throw new Error("Unknown bot template");
+    const cleanFolderId = typeof folderId === "string" ? folderId.trim().slice(0, 100) : "";
+    const cleanSortOrder = Number.isFinite(sortOrder) ? Math.trunc(sortOrder) : null;
+    const cleanFirstRun = firstRun === null ? runtimeKind === "local" : Boolean(firstRun);
+    const cleanImportedFrom = importedFrom && typeof importedFrom === "object" && !Array.isArray(importedFrom) ? {
+      app: String(importedFrom.app || "").trim().slice(0, 40),
+      path: String(importedFrom.path || "").trim().slice(0, 1024),
+      ...(importedFrom.agent ? { agent: String(importedFrom.agent).trim().slice(0, 200) } : {}),
+      ...(importedFrom.name ? { name: String(importedFrom.name).trim().slice(0, 200) } : {}),
+    } : null;
     if (requestId) {
       if (typeof requestId !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(requestId) || !/^[a-f0-9]{64}$/.test(String(configHash || ""))) {
         throw new Error("Invalid bot request identity");
@@ -154,13 +210,44 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
         if (existingBot) return existingBot;
       }
     }
-    const safeAvatar = normalizeBotAvatar(avatar);
+    const safeAvatar = normalizeBotAvatar(avatar || (tpl ? tpl.avatar : ""));
     const createdAt = now();
-    const bot = { botId: id, ownerId, homeDeviceId, name: String(name || ""), avatar: safeAvatar, description, defaultEngine, defaultModel, defaultEffort, defaultCwd, defaultDistillEngine, permissions, skills, enabled: Boolean(enabled), guardrails, createdAt, updatedAt: createdAt, ...(runtimeKind === "external" ? { runtimeKind } : {}) };
+    const mergedSkills = Array.isArray(skills) && skills.length ? skills : (tpl?.skills ? [...tpl.skills] : []);
+    const bot = {
+      botId: id,
+      ownerId,
+      homeDeviceId,
+      name: String(name || ""),
+      avatar: safeAvatar,
+      description: description || cleanPurpose,
+      ...(cleanPurpose ? { purpose: cleanPurpose } : {}),
+      ...(tpl ? { templateId: tpl.id } : {}),
+      ...(cleanFolderId ? { folderId: cleanFolderId } : {}),
+      ...(cleanSortOrder !== null ? { sortOrder: cleanSortOrder } : {}),
+      ...(cleanFirstRun ? { firstRun: true } : {}),
+      ...(cleanImportedFrom ? { importedFrom: cleanImportedFrom } : {}),
+      defaultEngine,
+      defaultModel,
+      defaultEffort,
+      defaultCwd,
+      defaultDistillEngine,
+      permissions,
+      skills: mergedSkills,
+      enabled: Boolean(enabled),
+      guardrails,
+      createdAt,
+      updatedAt: createdAt,
+      ...(runtimeKind === "external" ? { runtimeKind } : {}),
+    };
     mkdirSync(dir(id));
+    mkdirSync(path.join(dir(id), "memory"), { recursive: true });
     atomicWrite(file(id, "bot.json"), `${JSON.stringify(bot, null, 2)}\n`);
-    atomicWrite(file(id, "SOUL.md"), "");
-    atomicWrite(file(id, "MEMORY.md"), "");
+    const seedSoul = tpl ? buildTemplateSoulMarkdown(tpl, bot.name) : (cleanPurpose ? buildStarterSoulMarkdown(bot.name, cleanPurpose) : "");
+    atomicWrite(file(id, "SOUL.md"), seedSoul);
+    atomicWrite(file(id, "MEMORY.md"), tpl ? BOT_MEMORY_SEED : "");
+    atomicWrite(file(id, "CLAUDE.md"), "@AGENTS.md\n");
+    const seedAutomations = tpl ? buildTemplateAutomations(tpl).map((item) => ({ ...item, enabled: false })) : [];
+    atomicWrite(file(id, "automations.json"), `${JSON.stringify(seedAutomations, null, 2)}\n`);
     db.prepare("INSERT INTO bot_runtime (bot_id) VALUES (?)").run(id);
     if (requestId) {
       db.prepare("INSERT OR IGNORE INTO bot_create_requests (request_id, bot_id, config_hash, created_at) VALUES (?, ?, ?, ?)").run(requestId, id, configHash, createdAt);
@@ -200,10 +287,14 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
     return withWriteLock(() => {
       const bot = get(id);
       requireHome(bot);
-      const allowed = ["name", "avatar", "description", "defaultEngine", "defaultModel", "defaultEffort", "defaultCwd", "defaultDistillEngine", "permissions", "skills", "enabled", "guardrails"];
+      const allowed = ["name", "avatar", "description", "purpose", "folderId", "sortOrder", "firstRun", "importedFrom", "defaultEngine", "defaultModel", "defaultEffort", "defaultCwd", "defaultDistillEngine", "permissions", "skills", "enabled", "guardrails"];
       for (const key of Object.keys(changes)) if (!allowed.includes(key)) throw new Error("Unsupported bot field");
       if (Object.hasOwn(changes, "permissions")) assertPermissions(changes.permissions);
       const nextChanges = Object.hasOwn(changes, "avatar") ? { ...changes, avatar: normalizeBotAvatar(changes.avatar) } : changes;
+      if (Object.hasOwn(nextChanges, "purpose")) nextChanges.purpose = String(nextChanges.purpose || "").trim().slice(0, 500);
+      if (Object.hasOwn(nextChanges, "folderId")) nextChanges.folderId = String(nextChanges.folderId || "").trim().slice(0, 100);
+      if (Object.hasOwn(nextChanges, "sortOrder")) nextChanges.sortOrder = nextChanges.sortOrder === null ? null : Math.trunc(Number(nextChanges.sortOrder) || 0);
+      if (Object.hasOwn(nextChanges, "firstRun")) nextChanges.firstRun = Boolean(nextChanges.firstRun);
       const next = { ...bot, ...nextChanges, updatedAt: now() };
       assertEngineSettings({ defaultEngine: next.defaultEngine === undefined ? "" : next.defaultEngine, defaultModel: next.defaultModel === undefined ? "" : next.defaultModel, defaultEffort: next.defaultEffort === undefined ? "" : next.defaultEffort, defaultCwd: next.defaultCwd === undefined ? "" : next.defaultCwd });
       atomicWrite(file(id, "bot.json"), `${JSON.stringify(next, null, 2)}\n`);
@@ -517,14 +608,64 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
     listOpenDeliveries(id) { validId(id); return db.prepare("SELECT * FROM bot_deliveries WHERE bot_id = ? AND status IN ('queued', 'running') ORDER BY created_at, rowid").all(id); },
     latestDelivery(id) { validId(id); return db.prepare("SELECT * FROM bot_deliveries WHERE bot_id = ? ORDER BY updated_at DESC, rowid DESC LIMIT 1").get(id) || null; },
     avatarDir: path.join(dataDir, "bot-avatars"),
+    readAutomations(id) {
+      if (!get(id)) throw new Error("Bot not found");
+      const raw = readOptional(file(id, "automations.json"));
+      if (!raw) return [];
+      try {
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? parsed : [];
+      } catch {
+        return [];
+      }
+    },
+    writeAutomations(id, items) {
+      return withWriteLock(() => {
+        requireHome(get(id));
+        const clean = sanitizeAutomations(items);
+        atomicWrite(file(id, "automations.json"), `${JSON.stringify(clean, null, 2)}\n`);
+        return clean;
+      });
+    },
+    listMemoryTopics(id) {
+      if (!get(id)) throw new Error("Bot not found");
+      const memDir = path.join(dir(id), "memory");
+      try {
+        return readdirSync(memDir, { withFileTypes: true })
+          .filter((e) => e.isFile() && /^[a-zA-Z0-9._-]{1,100}\.md$/i.test(e.name))
+          .map((e) => e.name)
+          .sort();
+      } catch (error) {
+        if (error.code === "ENOENT") return [];
+        throw error;
+      }
+    },
+    readMemoryTopic(id, name) {
+      if (!get(id)) throw new Error("Bot not found");
+      if (!/^[a-zA-Z0-9._-]{1,100}\.md$/i.test(String(name || ""))) throw new Error("Invalid memory topic name");
+      return readOptional(path.join(dir(id), "memory", name)) || "";
+    },
+    writeMemoryTopic(id, name, content) {
+      return withWriteLock(() => {
+        requireHome(get(id));
+        if (!/^[a-zA-Z0-9._-]{1,100}\.md$/i.test(String(name || ""))) throw new Error("Invalid memory topic name");
+        const memDir = path.join(dir(id), "memory");
+        mkdirSync(memDir, { recursive: true });
+        atomicWrite(path.join(memDir, name), String(content ?? "").slice(0, 64000));
+        return true;
+      });
+    },
     readDocument(id, name) {
-      if (!["SOUL.md", "MEMORY.md", "AGENTS.md"].includes(name)) throw new Error("Invalid bot document");
+      if (!["SOUL.md", "MEMORY.md", "AGENTS.md", "CLAUDE.md"].includes(name)) throw new Error("Invalid bot document");
       if (!get(id)) throw new Error("Bot not found");
       const content = readOptional(file(id, name)) || "";
       return name === "MEMORY.md" ? content.slice(0, BOT_MEMORY_LIMIT) : content;
     },
     list() { return readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => get(entry.name)).filter(Boolean); },
     pointerHistory(id) { validId(id); return db.prepare("SELECT device_id, engine, session_id, pointer_revision, changed_at FROM bot_switches WHERE bot_id = ? ORDER BY id").all(id).map((row) => ({ pointer: { deviceId: row.device_id, engine: row.engine, sessionId: row.session_id }, pointerRevision: row.pointer_revision, changedAt: row.changed_at })); },
+    folders,
+    workers,
+    connectors,
     close() { db.close(); },
   };
 }

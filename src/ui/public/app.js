@@ -912,9 +912,18 @@ const state = {
   externalContactEditDraft: null,
   botManagerOpen: false,
   botEditor: null,
+  botCreateView: "form",
+  orcaBotTemplates: [],
+  orcaBotTemplatesLoaded: false,
+  botTemplateCategory: "all",
+  botTemplateQuery: "",
+  botTemplateSelectedId: "",
   botChat: null,
   botDeliveries: new Map(Object.entries(readJsonStorage("lmcp_ui_bot_deliveries", {}))),
   botList: [],
+  botFolders: [],
+  botDragId: "",
+  botImportState: null,
   botSaving: false,
   botPermissionState: null,
   externalBotCaps: null,
@@ -3413,6 +3422,8 @@ function buildBotDraftSessionDetail(bot) {
     projectPath: cwd,
     projectName: botProjectLabel(cwd),
     title: bot?.name || id,
+    firstRun: Boolean(bot?.firstRun),
+    templateId: String(bot?.templateId || ""),
     status: "ready",
     canReply: Boolean(bot?.enabled !== false && state.capabilities?.agents !== false),
     canStop: false,
@@ -16940,8 +16951,9 @@ function renderBotSidebarRowMarkup(bot, { inProjectGroup = false } = {}) {
   const action = isExternal ? "open-external-bot-details" : "chat-bot";
   const selected = isBotChatRowSelected(bot);
   const rowCls = inProjectGroup ? "session-item is-bot-pinned is-bot-in-project" : "session-item is-bot-pinned";
+  const dragAttrs = !inProjectGroup && !isExternal ? ` draggable="true" data-bot-drag-id="${esc(bot.botId)}"` : "";
   return `
-    <div role="button" tabindex="0" class="${rowCls}${selected ? " is-selected" : ""}" data-bot-pin-row="1" data-action="${action}" data-bot-id="${esc(bot.botId)}">
+    <div role="button" tabindex="0" class="${rowCls}${selected ? " is-selected" : ""}" data-bot-pin-row="1"${dragAttrs} data-action="${action}" data-bot-id="${esc(bot.botId)}">
       <div class="list-card-shell">
         <span class="session-avatar is-oba" aria-hidden="true">${avatarHtml}</span>
         <div class="list-card-main">
@@ -16996,16 +17008,63 @@ function getFilteredSidebarBots({ onlyUnassigned = false, restrictToProjectFilte
 
 function renderPinnedBotsSectionMarkup({ onlyUnassigned = false, restrictToProjectFilters = false } = {}) {
   const bots = getFilteredSidebarBots({ onlyUnassigned, restrictToProjectFilters });
-  if (bots.length === 0) return "";
+  const folders = Array.isArray(state.botFolders) ? state.botFolders : [];
+  if (bots.length === 0 && folders.length === 0) return "";
   const c = roomCopy();
+  const qActive = Boolean(String(state.searchQuery || "").trim());
+  const folderIds = new Set(folders.map((f) => f.id));
+  const sortedBots = (arr) =>
+    [...arr].sort((a, b) => {
+      const oa = Number.isFinite(a?.sortOrder) ? a.sortOrder : Number.MAX_SAFE_INTEGER;
+      const ob = Number.isFinite(b?.sortOrder) ? b.sortOrder : Number.MAX_SAFE_INTEGER;
+      if (oa !== ob) return oa - ob;
+      return 0;
+    });
+  const pendingCountOf = (bot) => {
+    const st = resolveAvatarStateFromRuntime({ bot, runtime: bot.runtime });
+    return st === "waiting" || st === "working" ? 1 : 0;
+  };
+  const allBotsForCounts = getFilteredSidebarBots({ onlyUnassigned, restrictToProjectFilters });
+  const folderSectionsHtml = folders
+    .map((folder) => {
+      const members = sortedBots(bots.filter((b) => b.folderId === folder.id));
+      if (qActive && members.length === 0) return "";
+      const pending = allBotsForCounts
+        .filter((b) => b.folderId === folder.id)
+        .reduce((sum, b) => sum + pendingCountOf(b), 0);
+      const collapsed = qActive && members.length > 0 ? false : Boolean(folder.collapsed);
+      return `<div class="bot-folder-group${collapsed ? " is-collapsed" : ""}" data-bot-folder-id="${esc(folder.id)}" data-bot-folder-drop="${esc(folder.id)}">
+        <div class="bot-folder-head">
+          <button type="button" class="bot-folder-toggle" data-action="bot-folder-toggle" data-folder-id="${esc(folder.id)}" aria-expanded="${collapsed ? "false" : "true"}">
+            <span class="bot-folder-caret">${collapsed ? ">" : "v"}</span>
+            <span class="bot-folder-name">${esc(folder.name)}</span>
+            <span class="bot-folder-count">${members.length}</span>
+            ${collapsed && pending > 0 ? `<span class="bot-folder-pending" data-pending-count="${pending}">${pending}</span>` : ""}
+          </button>
+          <span class="bot-folder-actions">
+            <button type="button" class="session-inline-action-btn" data-action="bot-folder-rename" data-folder-id="${esc(folder.id)}" title="${esc(c.botFolderRename || "Rename folder")}" aria-label="${esc(c.botFolderRename || "Rename folder")}">${ICONS.edit || ICONS.moreHorizontal}</button>
+            <button type="button" class="session-inline-action-btn" data-action="bot-folder-delete" data-folder-id="${esc(folder.id)}" title="${esc(c.botFolderDelete || "Delete folder")}" aria-label="${esc(c.botFolderDelete || "Delete folder")}">${ICONS.close}</button>
+          </span>
+        </div>
+        ${collapsed ? "" : `<div class="bot-folder-body">${members.length ? members.map((bot) => renderBotSidebarRowMarkup(bot, { inProjectGroup: false })).join("") : `<div class="bot-folder-empty">${esc(c.botFolderEmpty || "Drag bots into this folder")}</div>`}</div>`}
+      </div>`;
+    })
+    .join("");
+  const unfiledBots = sortedBots(bots.filter((b) => !b.folderId || !folderIds.has(b.folderId)));
+  if (bots.length === 0 && !folderSectionsHtml) return "";
   return `
     <section class="pinned-bots-section" data-pinned-bots="1">
       <div class="room-list-sec-head">
         <span class="room-section-tag">[ ${esc(c.pinnedBotsTag || "Pinned Bots")} · ${bots.length} ]</span>
-        <button type="button" class="btn btn-ghost btn-compact" data-action="create-bot" title="${esc(c.botCreate || "Create Bot")}" aria-label="${esc(c.botCreate || "Create Bot")}">${ICONS.plus}</button>
+        <span class="pinned-bots-head-actions">
+          <button type="button" class="btn btn-ghost btn-compact" data-action="bot-folder-create" title="${esc(c.botFolderNew || "New folder")}" aria-label="${esc(c.botFolderNew || "New folder")}">${ICONS.folder || "+F"}</button>
+          <button type="button" class="btn btn-ghost btn-compact" data-action="bot-import-open" title="${esc(c.botImportBtn || "Import from another app")}" aria-label="${esc(c.botImportBtn || "Import from another app")}">${ICONS.download || "Imp"}</button>
+          <button type="button" class="btn btn-ghost btn-compact" data-action="create-bot" title="${esc(c.botCreate || "Create Bot")}" aria-label="${esc(c.botCreate || "Create Bot")}">${ICONS.plus}</button>
+        </span>
       </div>
-      <div class="pinned-bots-list">
-        ${bots.map((bot) => renderBotSidebarRowMarkup(bot, { inProjectGroup: false })).join("")}
+      ${folderSectionsHtml}
+      <div class="pinned-bots-list" data-bot-folder-drop="">
+        ${unfiledBots.map((bot) => renderBotSidebarRowMarkup(bot, { inProjectGroup: false })).join("")}
       </div>
     </section>
   `;
@@ -17859,6 +17918,14 @@ function renderTimelineMarkup(detail) {
       detail.engine ? engineLabel(detail.engine) : "",
       detail.cwd ? shortPath(detail.cwd) : "",
     ].filter(Boolean);
+    const firstRunCard = detail.firstRun ? `<div class="bot-first-run-card" data-bot-first-run="1">
+      <strong>${esc(roomCopy().botFirstRunTitle || "What should I work on first?")}</strong>
+      <p>${esc(roomCopy().botFirstRunHint || "Give me one real task. I will do a small piece first, show you the result, then write down my role in SOUL.md.")}</p>
+      <div class="bot-first-run-chips">
+        <button type="button" class="btn btn-compact" data-action="bot-first-run-suggest" data-prompt="Summarize recent changes in this project and list what needs review.">Summarize recent changes</button>
+        <button type="button" class="btn btn-compact" data-action="bot-first-run-suggest" data-prompt="Check failing tests or risky areas in this workspace.">Check risky areas</button>
+      </div>
+    </div>` : "";
     return `
       <div class="timeline-inner draft-session-stage" data-session-id="${esc(detail.id)}">
         <div class="draft-session-empty draft-bot-stage">
@@ -17866,6 +17933,7 @@ function renderTimelineMarkup(detail) {
           <div class="draft-session-title">${esc(detail.title || detail.botName || detail.botId)}</div>
           ${metaParts.length ? `<div class="draft-session-hint">${esc(metaParts.join(" · "))}</div>` : ""}
           ${detail.description ? `<div class="draft-bot-desc">${esc(detail.description)}</div>` : ""}
+          ${firstRunCard}
         </div>
       </div>
     `;
@@ -25511,6 +25579,7 @@ async function refreshBotList() {
     const res = await apiFetch("/api/ui/bots");
     if (isRemoteDeviceSelected() || (deviceId && (state.activeDeviceId || state.deviceId || "") !== deviceId)) return;
     state.botList = res.ok && Array.isArray(res.data?.bots) ? res.data.bots : [];
+    state.botFolders = res.ok && Array.isArray(res.data?.folders) ? res.data.folders : state.botFolders;
   } catch {
     if (isRemoteDeviceSelected() || (deviceId && (state.activeDeviceId || state.deviceId || "") !== deviceId)) return;
     state.botList = [];
@@ -25679,7 +25748,7 @@ function renderModalsMarkup() {
     return `
       <div class="modal-backdrop" data-action="close-modals">
         <div class="modal-card room-modal-card room-modal-wide" id="bot-manager-modal" data-stop-prop="1" role="dialog" aria-modal="true" ${(external || externalDetail) ? `aria-label="${esc(externalDetail?.name || c.externalBotCreate)}"` : ""}>
-          <div class="modal-head hg-hatch"><div class="modal-head-left"><h3 class="modal-title">${esc(externalDetail?.name || (external ? c.externalBotCreate : chat ? chat.name : d ? c.botEdit || "Edit Bot" : c.botsTitle || "My Bots"))}</h3></div>
+          <div class="modal-head hg-hatch"><div class="modal-head-left"><h3 class="modal-title">${esc(externalDetail?.name || (external ? c.externalBotCreate : chat ? chat.name : d ? (d.botId ? c.botEdit || "Edit Bot" : state.botCreateView === "import" ? c.botImportTitle || "Import a bot" : state.botCreateView === "templates" ? c.botBrowseTemplates || "Browse 24 templates" : c.botCreate || "Create Bot") : c.botsTitle || "My Bots"))}</h3></div>
             <button type="button" class="btn btn-icon btn-compact" data-action="close-modals" aria-label="${esc(c.cancelBtn || "Cancel")}" ${state.botSaving ? "disabled" : ""}>${ICONS.close}</button>
           </div>
           ${externalDetail ? `<div class="modal-body"><div class="field-group"><span class="field-label">${esc(c.externalBotStatus)}</span><span role="status">${esc(externalDetail.loading ? c.externalBotUnknown : externalStatus[externalDetail.status] || c.externalBotUnknown)}${externalDetail.status === "active" && typeof externalDetail.online === "boolean" ? ` · ${esc(externalDetail.online ? c.externalBotOnline : c.externalBotOffline)}` : ""}</span></div>${externalDetail.transports?.length ? `<div class="field-group"><span class="field-label">${esc(c.externalBotAdapters)}</span><span>${esc(externalDetail.transports.join(", "))}</span></div>` : ""}${externalDetail.tools?.length ? `<div class="field-group"><span class="field-label">${esc(c.externalBotTools)}</span><span>${esc(externalDetail.tools.join(", "))}</span></div>` : ""}${externalDetail.guide ? `<div class="field-group"><label class="field-label" for="external-bot-guide">${esc(c.externalBotGuide)}</label><span class="field-hint">${esc(c.externalBotGuideWarning)}</span>${externalDetail.expiresAt ? `<span class="field-hint">${esc((UI_COPY.share.metaExpires || "Expires {time}").replace("{time}", new Date(externalDetail.expiresAt).toLocaleString()))}</span>` : ""}<textarea id="external-bot-guide" class="field-input field-textarea" rows="5" readonly>${esc(externalDetail.guide)}</textarea><button type="button" class="btn btn-gold" data-action="copy-external-bot-guide">${esc(c.externalBotCopyGuide)}</button></div>` : ""}${externalDetail.status === "active" ? externalDetail.rooms === null ? `<span>${esc(c.botUnavailable)}</span>` : externalDetail.rooms.length ? `<form id="external-bot-add-room-form" class="field-group"><label class="field-label" for="external-bot-room">${esc(c.externalBotGroup)}</label><select id="external-bot-room" class="field-input" name="roomId" required>${externalDetail.rooms.map((room) => `<option value="${esc(room.id)}">${esc(room.title || room.id)}</option>`).join("")}</select><button type="submit" class="btn btn-gold" ${state.botSaving ? "disabled" : ""}>${esc(c.addToRoomBtn)}</button></form>` : `<span>${esc(c.emptyRoomsTitle)}</span>` : ""}<div class="field-group" style="display:flex;flex-wrap:wrap;gap:8px;flex-direction:row"><button type="button" class="btn btn-compact" data-action="external-bot-reset" ${state.botSaving ? "disabled" : ""}>${esc(c.externalBotReset)}</button>${externalDetail.status !== "revoked" ? `<button type="button" class="btn btn-compact" data-action="external-bot-revoke" ${state.botSaving ? "disabled" : ""}>${esc(c.externalBotRevoke)}</button>` : ""}</div></div><div class="modal-foot"><button type="button" class="btn" data-action="close-modals" ${state.botSaving ? "disabled" : ""}>${esc(c.cancelBtn)}</button></div>` : external?.guide ? `<div class="modal-body"><div class="field-group"><label class="field-label" for="external-bot-guide">${esc(c.externalBotGuide)}</label><span class="field-hint">${esc(c.externalBotGuideWarning)}</span><span class="field-hint">${esc((UI_COPY.share.metaExpires || "Expires {time}").replace("{time}", new Date(external.expiresAt).toLocaleString()))}</span><textarea id="external-bot-guide" class="field-input field-textarea" rows="6" readonly>${esc(external.guide)}</textarea></div></div><div class="modal-foot"><button type="button" class="btn btn-gold" data-action="copy-external-bot-guide">${esc(c.externalBotCopyGuide)}</button></div>` : external?.uncertain ? `<div class="modal-body" role="alert">${esc(c.externalBotCreateUncertain)}</div><div class="modal-foot"><button type="button" class="btn" data-action="close-modals">${esc(c.cancelBtn)}</button></div>` : external ? renderExternalBotCreate({
@@ -25723,7 +25792,98 @@ function renderModalsMarkup() {
             const projOpts = getCreateProjectOptions();
             const curCwd = String(d.defaultCwd || "");
             const hasCwdOption = Boolean(curCwd && projOpts.some((item) => item.path === curCwd));
+            const isCreating = !d.botId;
+            const createView = isCreating ? (state.botCreateView || "form") : "form";
+            const allTemplates = Array.isArray(state.orcaBotTemplates) ? state.orcaBotTemplates : [];
+            const catLabel = (cat) => ({
+              all: c.botTemplateAll || "All",
+              coding: c.botTemplateCatCoding || "Coding",
+              releases: c.botTemplateCatReleases || "Releases",
+              support: c.botTemplateCatSupport || "Support",
+              planning: c.botTemplateCatPlanning || "Planning",
+              ops: c.botTemplateCatOps || "Ops",
+              personal: c.botTemplateCatPersonal || "Personal",
+            }[cat] || cat);
+            const activeCat = state.botTemplateCategory || "all";
+            const tplQuery = String(state.botTemplateQuery || "").trim().toLowerCase();
+            const filteredTemplates = allTemplates.filter((tpl) => {
+              if (activeCat !== "all" && tpl.category !== activeCat) return false;
+              if (!tplQuery) return true;
+              return `${tpl.name} ${tpl.line} ${tpl.category} ${(tpl.connectors || []).join(" ")}`.toLowerCase().includes(tplQuery);
+            });
+            const selectedTpl = filteredTemplates.find((tpl) => tpl.id === state.botTemplateSelectedId)
+              || allTemplates.find((tpl) => tpl.id === state.botTemplateSelectedId)
+              || filteredTemplates[0]
+              || null;
+            const modeSwitchHtml = isCreating ? `<div class="bot-create-tabs" role="tablist">
+              <button type="button" class="btn btn-compact${createView === "form" ? " btn-gold" : ""}" data-action="bot-create-view" data-view="form">${esc(c.botCreateFromScratch || "Start from scratch")}</button>
+              <button type="button" class="btn btn-compact${createView === "templates" ? " btn-gold" : ""}" data-action="bot-create-view" data-view="templates">${esc(c.botBrowseTemplates || "Browse 24 templates")}</button>
+              <button type="button" class="btn btn-compact${createView === "import" ? " btn-gold" : ""}" data-action="bot-create-view" data-view="import">${esc(c.botImportBtn || "Import from another app")}</button>
+            </div>` : "";
+            if (isCreating && createView === "import") {
+              const imp = state.botImportState || { sources: [], exportPrompt: "", folderPath: "", botName: "", app: "export", plan: null, loading: false };
+              const sourcesHtml = (imp.sources || []).length
+                ? (imp.sources || []).flatMap((src) => (src.bots || []).map((b) => `<button type="button" class="bot-tpl-card" data-action="bot-import-pick-source" data-app="${esc(src.app)}" data-path="${esc(b.absolutePath)}" data-name="${esc(b.name)}"><strong>${esc(b.name)}</strong><span class="bot-tpl-card-line">${esc(src.app)} · ${esc(b.path)}${b.importedAs ? ` (imported as ${esc(b.importedAs.name)})` : ""}</span></button>`)).join("")
+                : `<div class="field-hint">${esc(c.botImportScanEmpty || "No OpenClaw, Hermes, or OpenBot bots found on this computer")}</div>`;
+              const planHtml = imp.plan ? `<div class="bot-import-plan" data-import-plan="1">
+                <strong>${esc(imp.plan.name)} (${esc(imp.plan.appLabel || imp.plan.app)})</strong>
+                ${(imp.plan.items || []).map((it) => `<div class="bot-import-item is-${esc(it.group)}"><span class="bot-tpl-chip">${esc(it.group)}</span> <strong>${esc(it.what)}</strong>${it.to ? ` -> ${esc(it.to)}` : ""}: ${esc(it.why)}</div>`).join("")}
+              </div>` : "";
+              return `<div class="modal-body bot-import-body">
+                ${modeSwitchHtml}
+                <div class="field-group"><span class="field-label">${esc(c.botImportTitle || "Import a bot")}</span>${sourcesHtml}</div>
+                <div class="field-group"><label class="field-label" for="bot-import-folder">${esc(c.botImportExportHint || "Or pick an export folder. Key and login files are skipped.")}</label>
+                  <div class="bot-engine-row"><input class="field-input" id="bot-import-folder" value="${esc(imp.folderPath || "")}" placeholder="/path/to/bot-export" /><button type="button" class="btn btn-compact" data-action="bot-import-copy-prompt">${esc(c.botImportCopyPrompt || "Copy export prompt")}</button></div>
+                </div>
+                <div class="field-group"><label class="field-label" for="bot-import-name">${esc(c.botName || "Bot name")}</label><input class="field-input" id="bot-import-name" value="${esc(imp.botName || "")}" /></div>
+                <button type="button" class="btn" data-action="bot-import-plan">${esc(c.botImportPlanBtn || "Preview import plan")}</button>
+                ${planHtml}
+              </div><div class="modal-foot"><button type="button" class="btn" data-action="close-modals">${esc(c.cancelBtn || "Cancel")}</button>${imp.plan ? `<button type="button" class="btn btn-gold" data-action="bot-import-apply">${esc(c.botImportApplyBtn || "Approve import (schedules paused)")}</button>` : ""}</div>`;
+            }
+            if (isCreating && createView === "templates") {
+              const cats = ["all", "coding", "releases", "support", "planning", "ops", "personal"];
+              return `<div class="modal-body bot-templates-body">
+                ${modeSwitchHtml}
+                <div class="bot-tpl-toolbar">
+                  <input type="search" class="field-input" id="bot-template-search" value="${esc(state.botTemplateQuery || "")}" placeholder="${esc(c.botTemplateSearchPlaceholder || "Search templates...")}" />
+                  <div class="bot-tpl-cats">${cats.map((cat) => `<button type="button" class="btn btn-compact${activeCat === cat ? " btn-gold" : ""}" data-action="bot-template-category" data-category="${esc(cat)}">${esc(catLabel(cat))}</button>`).join("")}</div>
+                </div>
+                <div class="bot-tpl-split">
+                  <div class="bot-tpl-list" role="list">
+                    ${filteredTemplates.length ? filteredTemplates.map((tpl) => {
+                      const isSel = selectedTpl && selectedTpl.id === tpl.id;
+                      const schedCount = (tpl.schedules || []).length;
+                      const evtCount = (tpl.events || []).length;
+                      return `<button type="button" class="bot-tpl-card${isSel ? " is-selected" : ""}" data-action="bot-template-select" data-template-id="${esc(tpl.id)}">
+                        <span class="bot-tpl-card-head"><strong>${esc(tpl.name)}</strong><span class="bot-tpl-cat-tag">${esc(catLabel(tpl.category))}</span></span>
+                        <span class="bot-tpl-card-line">${esc(tpl.line)}</span>
+                        <span class="bot-tpl-card-meta">${(tpl.connectors || []).map((k) => `<span class="bot-tpl-chip">${esc(k)}</span>`).join("")}${schedCount ? `<span class="bot-tpl-chip is-muted">${schedCount} sched · off</span>` : ""}${evtCount ? `<span class="bot-tpl-chip is-muted">${evtCount} evt</span>` : ""}</span>
+                      </button>`;
+                    }).join("") : `<div class="field-hint">${esc(c.emptyRoomsTitle || "No templates matched")}</div>`}
+                  </div>
+                  ${selectedTpl ? `<div class="bot-tpl-detail" data-template-detail="${esc(selectedTpl.id)}">
+                    <div class="bot-tpl-detail-head">
+                      <strong>${esc(selectedTpl.name)}</strong>
+                      <span class="bot-tpl-chip is-muted">${esc(c.botTemplateSchedulesOff || "Schedules off by default")}</span>
+                    </div>
+                    <p class="bot-tpl-detail-line">${esc(selectedTpl.line)}</p>
+                    <div class="bot-tpl-detail-row"><span>Watches:</span> ${esc(selectedTpl.watches)}</div>
+                    <div class="bot-tpl-detail-row"><span>Does:</span> ${esc(selectedTpl.does)}</div>
+                    <div class="bot-tpl-detail-row"><span>Reports:</span> ${esc(selectedTpl.reports)}</div>
+                    ${(selectedTpl.schedules || []).length ? `<div class="bot-tpl-detail-row"><span>Schedules:</span> ${selectedTpl.schedules.map((s) => `${esc(s.when)} (off)`).join("; ")}</div>` : ""}
+                    ${(selectedTpl.events || []).length ? `<div class="bot-tpl-detail-row"><span>Events:</span> ${selectedTpl.events.map((ev) => esc(ev.name)).join("; ")}</div>` : ""}
+                    ${(selectedTpl.example || []).length ? `<div class="bot-tpl-example">${selectedTpl.example.map((ex) => `<div>${esc(ex)}</div>`).join("")}</div>` : ""}
+                  </div>` : ""}
+                </div>
+              </div><div class="modal-foot"><button type="button" class="btn" data-action="close-modals">${esc(c.cancelBtn || "Cancel")}</button>${selectedTpl ? `<button type="button" class="btn btn-gold" data-action="bot-use-template" data-template-id="${esc(selectedTpl.id)}">${esc(c.botUseTemplate || "Use template")}</button>` : ""}</div>`;
+            }
+            const runsModelLabel = d.defaultModel ? modelDisplayLabel(engine, d.defaultModel) : (UI_COPY.session.modelDefault || "Default");
+            const runsEffortLabel = d.defaultEffort ? effortDisplayLabel(d.defaultEffort) : (UI_COPY.session.effortDefault || "Default");
+            const runsOnSummary = `${c.botRunsOnThisComputer || "This computer"} · ${engine ? engineLabel(engine) : "-"} · ${runsModelLabel} · ${runsEffortLabel}`;
+            const selectedTplMeta = d.templateId ? allTemplates.find((tpl) => tpl.id === d.templateId) : null;
             return `<form id="bot-editor-form" class="modal-form"><div class="modal-body"><fieldset style="border:0;padding:0;margin:0;min-width:0" ${state.botSaving ? "disabled" : ""}>
+            ${modeSwitchHtml}
+            ${selectedTplMeta ? `<div class="bot-tpl-banner"><strong>${esc(selectedTplMeta.name)}</strong><span>${esc(c.botTemplateSchedulesOff || "Schedules off by default")}</span></div>` : ""}
             <div class="field-group"><label class="field-label" for="bot-name">${esc(c.botName || "Bot name")}</label><input class="field-input" id="bot-name" name="name" value="${esc(d.name || "")}" required /></div>
             <div class="field-group"><span class="field-label">${esc(c.externalBotAvatar || "Avatar")}</span>${renderBotAvatarPickerMarkup({
               avatar: d.avatar || seedBotAvatar(d.name || ""),
@@ -25737,7 +25897,9 @@ function renderModalsMarkup() {
               showUrlInput: true,
               disabled: state.botSaving,
             })}</div>
-            <div class="field-group"><label class="field-label" for="bot-engine">${esc(c.templateEngineLabel || "Engine")}</label><div class="bot-engine-row"><select class="field-input" id="bot-engine" name="engine" required ${engineLocked ? "disabled" : ""}>${engine ? "" : `<option value="" selected disabled>${esc(c.noInstalledEnginesHint || "No installed AI engines available")}</option>`}${engine && !engineAvailable ? `<option value="${esc(engine)}" selected>${esc(engineLabel(engine))}</option>` : ""}${engines.map((item) => `<option value="${esc(item.engine)}"${item.engine === engine ? " selected" : ""}>${esc(engineLabel(item.engine))}</option>`).join("")}</select><button type="button" class="btn btn-compact bot-copy-cfg-btn" data-action="bot-copy-engine-config" ${!engine || state.botSaving ? "disabled" : ""}>${esc(c.botCopyEngineConfig || "Copy Engine Config")}</button></div>${engineLocked ? `<input type="hidden" name="engine" value="${esc(engine)}" /><span class="field-hint">${esc(d.runtime?.sessionId ? c.botEngineLocked || "Switching engines requires session handoff" : c.botUnavailable || "Bot is not ready")}</span>` : ""}</div>
+            <div class="field-group"><label class="field-label" for="bot-purpose">${esc(c.botPurposeLabel || "Who it is and what it does (optional)")}</label><input class="field-input" id="bot-purpose" name="purpose" maxlength="500" placeholder="${esc(c.botPurposePlaceholder || "One sentence describing its job")}" value="${esc(d.purpose || "")}" /></div>
+            <div class="field-group"><span class="field-label">${esc(c.botRunsOnLabel || "Runs on")}</span><div class="bot-runs-on-row" data-bot-runs-on="1"><span class="bot-runs-on-summary">${esc(runsOnSummary)}</span><button type="button" class="btn btn-compact bot-copy-cfg-btn" data-action="bot-copy-engine-config" ${!engine || state.botSaving ? "disabled" : ""}>${esc(c.botCopyEngineConfig || "Copy Engine Config")}</button><button type="button" class="btn btn-compact" data-action="bot-toggle-run-picker">${esc(d.runPickerOpen ? (c.botRunsOnDone || "Done") : (c.botRunsOnChange || "Change"))}</button></div></div>
+            <div class="field-group" id="bot-run-picker" ${d.runPickerOpen ? "" : 'style="display:none"'}><label class="field-label" for="bot-engine">${esc(c.templateEngineLabel || "Engine")}</label><div class="bot-engine-row"><select class="field-input" id="bot-engine" name="engine" required ${engineLocked ? "disabled" : ""}>${engine ? "" : `<option value="" selected disabled>${esc(c.noInstalledEnginesHint || "No installed AI engines available")}</option>`}${engine && !engineAvailable ? `<option value="${esc(engine)}" selected>${esc(engineLabel(engine))}</option>` : ""}${engines.map((item) => `<option value="${esc(item.engine)}"${item.engine === engine ? " selected" : ""}>${esc(engineLabel(item.engine))}</option>`).join("")}</select></div>${engineLocked ? `<input type="hidden" name="engine" value="${esc(engine)}" /><span class="field-hint">${esc(d.runtime?.sessionId ? c.botEngineLocked || "Switching engines requires session handoff" : c.botUnavailable || "Bot is not ready")}</span>` : ""}</div>
             <div class="field-group"><label class="field-label" for="bot-cwd">${esc(c.botCwd || "Working Directory")}</label><select class="field-input" id="bot-cwd" name="cwd"><option value="">${esc(c.botCwdAuto || "Default directory")}</option>${curCwd && !hasCwdOption ? `<option value="${esc(curCwd)}" selected>${esc(curCwd)}</option>` : ""}${projOpts.map((item) => `<option value="${esc(item.path)}"${item.path === curCwd ? " selected" : ""}>${esc(item.name || item.path)}${item.sub && item.sub !== item.name ? ` (${esc(item.sub)})` : ""}</option>`).join("")}</select></div>
             <div class="field-group"><label class="field-label" for="bot-soul">${esc(c.botSoul || "Soul")}</label><textarea class="field-input field-textarea" id="bot-soul" name="soul" rows="3">${esc(d.soul || "")}</textarea></div>
             <div class="field-group"><label class="field-label" for="bot-memory">${esc(c.botMemory || "Memory")}</label><textarea class="field-input field-textarea" id="bot-memory" name="memory" maxlength="8000" rows="3">${esc(d.memory || "")}</textarea></div>
@@ -25750,7 +25912,33 @@ function renderModalsMarkup() {
                 ${d.agentsSupported ? `<div class="field-group"><label class="field-label" for="bot-agents">${esc(c.botAgents || "Behavior rules (optional)")}</label><textarea class="field-input field-textarea" id="bot-agents" name="agents" rows="3">${esc(d.agents || "")}</textarea></div>` : ""}
               </div>
             </details>
-          </fieldset></div><div class="modal-foot"><button type="button" class="btn" data-action="close-modals" ${state.botSaving ? "disabled" : ""}>${esc(c.cancelBtn || "Cancel")}</button><button class="btn btn-gold" type="submit" ${state.botSaving || (!perm?.selected && !canPreservePermission) ? "disabled" : ""}>${esc(state.botSaving ? wbCopy().filesSaving || "Saving..." : c.saveBtn || "Save")}</button></div></form>`;
+            ${!isCreating ? `
+              ${d.runtime?.sessionId ? `<div class="bot-ext-panel" data-bot-switch-panel="1">
+                <strong>${esc(c.botSwitchEngineTitle || "Switch default engine and continue")}</strong>
+                <div class="field-hint">${esc(c.botSwitchEngineNotice || "Chat continues on the new engine and sets it as default. Memory, skills, and tools stay.")}</div>
+                <div class="bot-engine-row">
+                  <select class="field-input" id="bot-switch-engine-select">${engines.map((item) => `<option value="${esc(item.engine)}"${item.engine === (d.runtime?.engine || engine) ? " selected" : ""}>${esc(engineLabel(item.engine))}</option>`).join("")}</select>
+                  <button type="button" class="btn btn-compact btn-gold" data-action="bot-switch-engine-confirm" data-bot-id="${esc(d.botId)}">${esc(c.botSwitchEngineConfirm || "Switch and continue")}</button>
+                </div>
+              </div>` : ""}
+              <div class="bot-ext-panel" data-bot-automations-panel="1">
+                <strong>${esc(c.botAutomationsTitle || "Automations")} (${(d.automations || []).length})</strong>
+                ${(d.automations || []).length ? (d.automations || []).map((a) => `<div class="bot-ext-row"><span>${esc(a.name)}${a.when ? ` · ${esc(a.when)}` : a.source ? ` · ${esc(a.source)}` : ""}</span><button type="button" class="btn btn-compact${a.enabled ? " btn-gold" : ""}" data-action="bot-automation-toggle" data-bot-id="${esc(d.botId)}" data-automation-id="${esc(a.id)}">${a.enabled ? "ON" : "OFF"}</button></div>`).join("") : `<div class="field-hint">No automations configured yet.</div>`}
+              </div>
+              <div class="bot-ext-panel" data-bot-connectors-panel="1">
+                <strong>${esc(c.botConnectorsTitle || "Connectors")} (${(d.connectors || []).length})</strong>
+                ${(d.connectors || []).map((conn) => `<div class="bot-ext-row"><span><strong>${esc(conn.label)}</strong> · ${esc(conn.status)}</span><button type="button" class="btn btn-compact${conn.enabled ? " btn-gold" : ""}" data-action="bot-connector-toggle" data-bot-id="${esc(d.botId)}" data-connector-kind="${esc(conn.kind)}" data-next-enabled="${conn.enabled ? "0" : "1"}">${conn.enabled ? "ON" : "OFF"}</button></div>`).join("")}
+              </div>
+              <div class="bot-ext-panel" data-bot-workers-panel="1">
+                <strong>${esc(c.botWorkersTitle || "Code workers")} (${(d.workers || []).length})</strong>
+                <div class="bot-engine-row">
+                  <input class="field-input" id="bot-worker-slug" placeholder="${esc(c.botWorkerSlugPlaceholder || "Task slug (e.g. fix-login)")}" />
+                  <button type="button" class="btn btn-compact" data-action="bot-worker-spawn" data-bot-id="${esc(d.botId)}">${esc(c.botWorkerSpawnBtn || "Start worker")}</button>
+                </div>
+                ${(d.workers || []).map((w) => `<div class="bot-ext-row"><span><strong>${esc(w.slug)}</strong> · ${esc(w.branch)} · ${esc(w.status)}${w.prUrl ? ` · <a href="${esc(w.prUrl)}" target="_blank" rel="noopener noreferrer">PR</a>` : ""}</span></div>`).join("")}
+              </div>
+            ` : ""}
+          </fieldset></div><div class="modal-foot"><button type="button" class="btn" data-action="close-modals" ${state.botSaving ? "disabled" : ""}>${esc(c.cancelBtn || "Cancel")}</button><button class="btn btn-gold" type="submit" ${state.botSaving || (!perm?.selected && !canPreservePermission) ? "disabled" : ""}>${esc(state.botSaving ? wbCopy().filesSaving || "Saving..." : isCreating ? (c.botCreate || "Create Bot") : (c.saveBtn || "Save"))}</button></div></form>`;
           })() : `
           <div class="modal-body"><div class="room-tpl-list">${sortBotsByRecent(state.botList).map((bot) => {
             const botState = resolveAvatarStateFromRuntime({ bot, runtime: bot.runtime });
@@ -26689,6 +26877,7 @@ function render({ skipHistorySync = false } = {}) {
   const botEditorForm = state.botManagerOpen && state.botEditor ? document.getElementById("bot-editor-form") : null;
   const botEditorDraft = botEditorForm ? {
     name: botEditorForm.querySelector("#bot-name")?.value ?? "",
+    purpose: botEditorForm.querySelector("#bot-purpose")?.value ?? "",
     cwd: botEditorForm.querySelector("#bot-cwd")?.value ?? "",
     soul: botEditorForm.querySelector("#bot-soul")?.value ?? "",
     memory: botEditorForm.querySelector("#bot-memory")?.value ?? "",
@@ -27034,11 +27223,13 @@ function render({ skipHistorySync = false } = {}) {
     const restored = document.getElementById("bot-editor-form");
     if (restored) {
       const nameEl = restored.querySelector("#bot-name");
+      const purposeEl = restored.querySelector("#bot-purpose");
       const cwdEl = restored.querySelector("#bot-cwd");
       const soulEl = restored.querySelector("#bot-soul");
       const memEl = restored.querySelector("#bot-memory");
       const agentsEl = restored.querySelector("#bot-agents");
       if (nameEl) nameEl.value = botEditorDraft.name;
+      if (purposeEl) purposeEl.value = botEditorDraft.purpose;
       if (cwdEl) cwdEl.value = botEditorDraft.cwd;
       if (soulEl) soulEl.value = botEditorDraft.soul;
       if (memEl) memEl.value = botEditorDraft.memory;
@@ -29303,6 +29494,12 @@ document.addEventListener("click", async (e) => {
         engineModes: { ...(state.botEditor.permissions?.engineModes || {}), [engine]: state.botPermissionState.selected },
       };
     }
+    const sumEl = document.querySelector(".bot-runs-on-summary");
+    if (sumEl) {
+      const mLab = copiedModel ? modelDisplayLabel(engine, copiedModel) : (UI_COPY.session.modelDefault || "Default");
+      const eLab = copiedEffort ? effortDisplayLabel(copiedEffort) : (UI_COPY.session.effortDefault || "Default");
+      sumEl.textContent = `${roomCopy().botRunsOnThisComputer || "This computer"} · ${engineLabel(engine)} · ${mLab} · ${eLab}`;
+    }
     const msg = (roomCopy().botCopiedEngineConfigToast || "Copied {engine} model & config").replace("{engine}", engineLabel(engine));
     pushToast(msg);
     return;
@@ -29334,6 +29531,9 @@ document.addEventListener("click", async (e) => {
         runtime: result.data.runtime,
         soul: result.data.soul || "",
         memory: result.data.memory || "",
+        automations: Array.isArray(result.data.automations) ? result.data.automations : [],
+        connectors: Array.isArray(result.data.connectors) ? result.data.connectors : [],
+        workers: Array.isArray(result.data.workers) ? result.data.workers : [],
         agentsSupported: typeof result.data.agents === "string",
         agents: result.data.agents || "",
         avatar: result.data.bot.avatar || seedBotAvatar(result.data.bot.name || id),
@@ -29343,8 +29543,11 @@ document.addEventListener("click", async (e) => {
       };
       state.botManagerOpen = true;
     } else {
+      state.botCreateView = "form";
       state.botEditor = {
         name: "",
+        purpose: "",
+        templateId: "",
         defaultCwd: state.activeDetail?.cwd || state.createCwd || getCreateProjectOptions()[0]?.path || "",
         soul: "",
         memory: "",
@@ -29353,6 +29556,7 @@ document.addEventListener("click", async (e) => {
         avatarUrl: "",
         avatarDirty: false,
         advancedOpen: false,
+        runPickerOpen: false,
       };
       state.botManagerOpen = true;
     }
@@ -29360,6 +29564,287 @@ document.addEventListener("click", async (e) => {
     const engine = document.getElementById("bot-engine")?.value || "";
     if (engine) void loadBotPermissionOptions(engine, state.botEditor.permissions?.engineModes?.[engine] || "");
     if (!state.modelsFetchedAt && !state.modelsLoading) void refreshModelsCatalog();
+    return;
+  }
+
+  if (action === "bot-create-view") {
+    const view = String(actionEl.dataset.view || "form");
+    state.botCreateView = view === "templates" ? "templates" : view === "import" ? "import" : "form";
+    render({ skipHistorySync: true });
+    if (state.botCreateView === "templates" && !state.orcaBotTemplatesLoaded) {
+      void (async () => {
+        try {
+          const res = await apiFetch("/api/ui/bots/templates");
+          if (res.ok && Array.isArray(res.data?.templates)) {
+            state.orcaBotTemplates = res.data.templates;
+            state.orcaBotTemplatesLoaded = true;
+            if (!state.botTemplateSelectedId && res.data.templates[0]?.id) {
+              state.botTemplateSelectedId = res.data.templates[0].id;
+            }
+            if (state.botManagerOpen && state.botCreateView === "templates") render({ skipHistorySync: true });
+          }
+        } catch {}
+      })();
+    }
+    if (state.botCreateView === "import") {
+      void (async () => {
+        try {
+          const res = await apiFetch("/api/ui/bots/import/sources");
+          if (res.ok) {
+            state.botImportState = {
+              ...(state.botImportState || { folderPath: "", botName: "", app: "export", plan: null }),
+              sources: Array.isArray(res.data?.sources) ? res.data.sources : [],
+              exportPrompt: String(res.data?.exportPrompt || ""),
+            };
+            if (state.botManagerOpen && state.botCreateView === "import") render({ skipHistorySync: true });
+          }
+        } catch {}
+      })();
+    }
+    return;
+  }
+
+  if (action === "bot-folder-create") {
+    const name = window.prompt(roomCopy().botFolderNamePrompt || "Folder name");
+    if (!name || !name.trim()) return;
+    const res = await apiFetch("/api/ui/bots/folders", { method: "POST", body: JSON.stringify({ name: name.trim() }) });
+    if (res.ok && Array.isArray(res.data?.folders)) {
+      state.botFolders = res.data.folders;
+      patchSessionListOnly({ force: true });
+    } else pushToast(res.data?.error || "Failed to create folder", true);
+    return;
+  }
+
+  if (action === "bot-folder-toggle") {
+    const fid = String(actionEl.dataset.folderId || "");
+    const cur = (state.botFolders || []).find((f) => f.id === fid);
+    if (!cur) return;
+    const res = await apiFetch(`/api/ui/bots/folders/${encodeURIComponent(fid)}`, { method: "PATCH", body: JSON.stringify({ collapsed: !cur.collapsed }) });
+    if (res.ok && Array.isArray(res.data?.folders)) {
+      state.botFolders = res.data.folders;
+      patchSessionListOnly({ force: true });
+    }
+    return;
+  }
+
+  if (action === "bot-folder-rename") {
+    const fid = String(actionEl.dataset.folderId || "");
+    const cur = (state.botFolders || []).find((f) => f.id === fid);
+    if (!cur) return;
+    const name = window.prompt(roomCopy().botFolderNamePrompt || "Folder name", cur.name);
+    if (!name || !name.trim()) return;
+    const res = await apiFetch(`/api/ui/bots/folders/${encodeURIComponent(fid)}`, { method: "PATCH", body: JSON.stringify({ name: name.trim() }) });
+    if (res.ok && Array.isArray(res.data?.folders)) {
+      state.botFolders = res.data.folders;
+      patchSessionListOnly({ force: true });
+    }
+    return;
+  }
+
+  if (action === "bot-folder-delete") {
+    const fid = String(actionEl.dataset.folderId || "");
+    const res = await apiFetch(`/api/ui/bots/folders/${encodeURIComponent(fid)}`, { method: "DELETE" });
+    if (res.ok && Array.isArray(res.data?.folders)) {
+      state.botFolders = res.data.folders;
+      await refreshBotList();
+    }
+    return;
+  }
+
+  if (action === "bot-import-open") {
+    state.botCreateView = "import";
+    state.botEditor = { name: "", purpose: "", permissions: { engineModes: {} }, avatar: seedBotAvatar(""), avatarUrl: "", avatarDirty: false };
+    state.botImportState = { sources: [], exportPrompt: "", folderPath: "", botName: "", app: "export", plan: null };
+    state.botManagerOpen = true;
+    render({ skipHistorySync: true });
+    try {
+      const res = await apiFetch("/api/ui/bots/import/sources");
+      if (res.ok) {
+        state.botImportState.sources = Array.isArray(res.data?.sources) ? res.data.sources : [];
+        state.botImportState.exportPrompt = String(res.data?.exportPrompt || "");
+        if (state.botManagerOpen && state.botCreateView === "import") render({ skipHistorySync: true });
+      }
+    } catch {}
+    return;
+  }
+
+  if (action === "bot-import-pick-source") {
+    state.botImportState = {
+      ...(state.botImportState || {}),
+      app: String(actionEl.dataset.app || "export"),
+      folderPath: String(actionEl.dataset.path || ""),
+      botName: String(actionEl.dataset.name || ""),
+      plan: null,
+    };
+    render({ skipHistorySync: true });
+    return;
+  }
+
+  if (action === "bot-import-copy-prompt") {
+    const text = state.botImportState?.exportPrompt || "";
+    if (text) {
+      await copyPlainText(text);
+      pushToast(roomCopy().botCopiedEngineConfigToast || "Copied");
+    }
+    return;
+  }
+
+  if (action === "bot-import-plan") {
+    const folderPath = String(document.getElementById("bot-import-folder")?.value || state.botImportState?.folderPath || "").trim();
+    const botName = String(document.getElementById("bot-import-name")?.value || state.botImportState?.botName || "").trim();
+    if (!folderPath) { pushToast("Import folder path is required.", true); return; }
+    const app = state.botImportState?.app || "export";
+    const res = await apiFetch("/api/ui/bots/import/plan", { method: "POST", body: JSON.stringify({ app, folderPath, botName }) });
+    if (res.ok && res.data?.plan) {
+      state.botImportState = { ...(state.botImportState || {}), app, folderPath, botName: res.data.plan.name || botName, plan: res.data.plan };
+      render({ skipHistorySync: true });
+    } else pushToast(res.data?.error || "Failed to generate import plan", true);
+    return;
+  }
+
+  if (action === "bot-import-apply") {
+    const imp = state.botImportState;
+    if (!imp?.folderPath || !imp?.plan) return;
+    const res = await apiFetch("/api/ui/bots/import/apply", { method: "POST", body: JSON.stringify({ app: imp.app || "export", folderPath: imp.folderPath, botName: imp.botName || imp.plan.name, confirmed: true }) });
+    if (res.ok && res.data?.bot) {
+      state.botManagerOpen = false;
+      state.botEditor = null;
+      state.botImportState = null;
+      await refreshBotList();
+      pushToast(roomCopy().botSaved || "Bot imported (schedules paused)");
+      render({ skipHistorySync: true });
+    } else pushToast(res.data?.error || "Import failed", true);
+    return;
+  }
+
+  if (action === "bot-first-run-suggest") {
+    const promptText = String(actionEl.dataset.prompt || "").trim();
+    const inp = document.getElementById("composer-input");
+    if (inp && promptText) {
+      inp.value = promptText;
+      autoResizeComposer(inp);
+      inp.focus({ preventScroll: true });
+    }
+    return;
+  }
+
+  if (action === "bot-switch-engine-confirm") {
+    const bid = String(actionEl.dataset.botId || state.botEditor?.botId || "");
+    const targetEngine = String(document.getElementById("bot-switch-engine-select")?.value || "").trim();
+    if (!bid || !targetEngine || !state.botEditor?.runtime) return;
+    const msg = window.confirm(roomCopy().botSwitchEngineNotice || "Switch default engine and continue conversation?");
+    if (!msg) return;
+    const deliveryId = createClientMsgId();
+    const res = await apiFetch(`/api/ui/bots/${encodeURIComponent(bid)}/handoff`, {
+      method: "POST",
+      body: JSON.stringify({
+        targetEngine,
+        pointerRevision: state.botEditor.runtime.pointerRevision,
+        deliveryId,
+        content: "Continue this conversation on the new default engine with existing memory, skills, and tools intact.",
+      }),
+    });
+    if (res.ok && res.data?.ok) {
+      pushToast(roomCopy().botSaved || "Engine switched");
+      await refreshBotList();
+    } else pushToast(res.data?.error || "Engine switch failed", true);
+    return;
+  }
+
+  if (action === "bot-automation-toggle") {
+    const bid = String(actionEl.dataset.botId || state.botEditor?.botId || "");
+    const aid = String(actionEl.dataset.automationId || "");
+    if (!bid || !aid || !state.botEditor) return;
+    const nextAutos = (state.botEditor.automations || []).map((a) => (a.id === aid ? { ...a, enabled: !a.enabled } : a));
+    const res = await apiFetch(`/api/ui/bots/${encodeURIComponent(bid)}/automations`, { method: "PUT", body: JSON.stringify({ automations: nextAutos }) });
+    if (res.ok && Array.isArray(res.data?.automations)) {
+      state.botEditor.automations = res.data.automations;
+      render({ skipHistorySync: true });
+    }
+    return;
+  }
+
+  if (action === "bot-connector-toggle") {
+    const bid = String(actionEl.dataset.botId || state.botEditor?.botId || "");
+    const kind = String(actionEl.dataset.connectorKind || "");
+    const nextEnabled = actionEl.dataset.nextEnabled === "1";
+    if (!bid || !kind || !state.botEditor) return;
+    const res = await apiFetch(`/api/ui/bots/${encodeURIComponent(bid)}/connectors/${encodeURIComponent(kind)}`, { method: "PUT", body: JSON.stringify({ enabled: nextEnabled }) });
+    if (res.ok && res.data?.connector) {
+      state.botEditor.connectors = (state.botEditor.connectors || []).map((cItem) => (cItem.kind === kind ? res.data.connector : cItem));
+      render({ skipHistorySync: true });
+    }
+    return;
+  }
+
+  if (action === "bot-worker-spawn") {
+    const bid = String(actionEl.dataset.botId || state.botEditor?.botId || "");
+    const slug = String(document.getElementById("bot-worker-slug")?.value || "").trim();
+    if (!bid || !slug || !state.botEditor) { pushToast("Enter a task slug for the worker.", true); return; }
+    const res = await apiFetch(`/api/ui/bots/${encodeURIComponent(bid)}/workers`, { method: "POST", body: JSON.stringify({ slug, repoPath: state.botEditor.defaultCwd || "" }) });
+    if (res.ok && res.data?.worker) {
+      state.botEditor.workers = [res.data.worker, ...(state.botEditor.workers || [])];
+      render({ skipHistorySync: true });
+      pushToast(`Worker ${res.data.worker.slug} created`);
+    } else pushToast(res.data?.error || "Failed to spawn worker", true);
+    return;
+  }
+
+  if (action === "bot-template-category") {
+    state.botTemplateCategory = String(actionEl.dataset.category || "all");
+    render({ skipHistorySync: true });
+    return;
+  }
+
+  if (action === "bot-template-select") {
+    state.botTemplateSelectedId = String(actionEl.dataset.templateId || "");
+    render({ skipHistorySync: true });
+    return;
+  }
+
+  if (action === "bot-use-template") {
+    const tplId = String(actionEl.dataset.templateId || "");
+    const tpl = (state.orcaBotTemplates || []).find((item) => item.id === tplId);
+    if (!tpl || !state.botEditor) return;
+    const soulLines = [
+      `# ${tpl.name}`,
+      "",
+      tpl.line,
+      "",
+      "## Watches",
+      `- ${tpl.watches}`,
+      "",
+      "## Does",
+      `- ${tpl.does}`,
+      "",
+      "## Reports",
+      `- ${tpl.reports}`,
+    ];
+    state.botEditor = {
+      ...state.botEditor,
+      name: tpl.name,
+      purpose: tpl.line,
+      templateId: tpl.id,
+      avatar: tpl.avatar || seedBotAvatar(tpl.name),
+      avatarUrl: "",
+      avatarDirty: true,
+      soul: `${soulLines.join("\n")}\n`,
+      memory: "# Memory\n\nOne line per durable fact. Date new entries and never store secrets.\n",
+      skills: Array.isArray(tpl.skills) ? [...tpl.skills] : [],
+    };
+    state.botCreateView = "form";
+    render({ skipHistorySync: true });
+    const engine = document.getElementById("bot-engine")?.value || "";
+    if (engine) void loadBotPermissionOptions(engine, state.botEditor.permissions?.engineModes?.[engine] || "");
+    return;
+  }
+
+  if (action === "bot-toggle-run-picker") {
+    if (!state.botEditor) return;
+    state.botEditor.runPickerOpen = !state.botEditor.runPickerOpen;
+    const picker = document.getElementById("bot-run-picker");
+    if (picker) picker.style.display = state.botEditor.runPickerOpen ? "" : "none";
+    actionEl.textContent = state.botEditor.runPickerOpen ? (roomCopy().botRunsOnDone || "Done") : (roomCopy().botRunsOnChange || "Change");
     return;
   }
 
@@ -32865,8 +33350,19 @@ document.addEventListener("input", async (e) => {
     state.externalContactEditDraft[key] = e.target.value;
     return;
   }
-  if (state.botEditor && ["bot-name", "bot-soul", "bot-memory", "bot-agents"].includes(e.target.id)) {
-    const key = e.target.id === "bot-name" ? "name" : e.target.id === "bot-soul" ? "soul" : e.target.id === "bot-memory" ? "memory" : "agents";
+  if (e.target.id === "bot-template-search") {
+    state.botTemplateQuery = e.target.value;
+    const caret = e.target.selectionStart ?? e.target.value.length;
+    render({ skipHistorySync: true });
+    const nextInp = document.getElementById("bot-template-search");
+    if (nextInp) {
+      nextInp.focus({ preventScroll: true });
+      try { nextInp.setSelectionRange(caret, caret); } catch {}
+    }
+    return;
+  }
+  if (state.botEditor && ["bot-name", "bot-purpose", "bot-soul", "bot-memory", "bot-agents"].includes(e.target.id)) {
+    const key = e.target.id === "bot-name" ? "name" : e.target.id === "bot-purpose" ? "purpose" : e.target.id === "bot-soul" ? "soul" : e.target.id === "bot-memory" ? "memory" : "agents";
     state.botEditor[key] = e.target.value;
     if (e.target.id === "bot-name" && !state.botEditor.avatarDirty && !state.botEditor.avatarUrl) {
       state.botEditor.avatar = seedBotAvatar(e.target.value);
@@ -34516,8 +35012,19 @@ document.addEventListener("submit", async (e) => {
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) avatarValue = parsed;
       } catch {}
     }
-    const body = { name, avatar: avatarValue, defaultEngine: engine, defaultModel: model, defaultEffort: effort, defaultCwd, permissions: { engineModes } };
-    Object.assign(d, { name, avatar: avatarValue, avatarUrl: rawAvatarUrl, defaultEngine: engine, defaultModel: model, defaultEffort: effort, defaultCwd, soul: String(fd.get("soul") || ""), memory: String(fd.get("memory") || ""), ...(d.agentsSupported ? { agents: String(fd.get("agents") || "") } : {}) });
+    const purpose = String(fd.get("purpose") || "").trim().slice(0, 500);
+    const body = {
+      name,
+      ...(purpose ? { purpose, description: purpose } : {}),
+      ...(d.templateId ? { templateId: d.templateId } : {}),
+      avatar: avatarValue,
+      defaultEngine: engine,
+      defaultModel: model,
+      defaultEffort: effort,
+      defaultCwd,
+      permissions: { engineModes },
+    };
+    Object.assign(d, { name, purpose, avatar: avatarValue, avatarUrl: rawAvatarUrl, defaultEngine: engine, defaultModel: model, defaultEffort: effort, defaultCwd, soul: String(fd.get("soul") || ""), memory: String(fd.get("memory") || ""), ...(d.agentsSupported ? { agents: String(fd.get("agents") || "") } : {}) });
     state.botSaving = true;
     render({ skipHistorySync: true });
     try {
@@ -36465,5 +36972,41 @@ if (
     { once: true }
   );
 }
+// HTML5 drag-and-drop for Bot folder grouping and manual reorder
+document.addEventListener("dragstart", (e) => {
+  const row = e.target?.closest?.("[data-bot-drag-id]");
+  if (!row) return;
+  const bid = String(row.dataset.botDragId || "");
+  if (!bid) return;
+  state.botDragId = bid;
+  try { e.dataTransfer?.setData("text/x-localmcp-bot-id", bid); } catch {}
+});
+document.addEventListener("dragover", (e) => {
+  if (!state.botDragId) return;
+  const dropZone = e.target?.closest?.("[data-bot-folder-drop]");
+  if (!dropZone) return;
+  e.preventDefault();
+  dropZone.classList.add("is-drag-over");
+});
+document.addEventListener("dragleave", (e) => {
+  const dropZone = e.target?.closest?.("[data-bot-folder-drop]");
+  if (dropZone) dropZone.classList.remove("is-drag-over");
+});
+document.addEventListener("drop", async (e) => {
+  const bid = state.botDragId || e.dataTransfer?.getData("text/x-localmcp-bot-id") || "";
+  if (!bid) return;
+  const dropZone = e.target?.closest?.("[data-bot-folder-drop]");
+  document.querySelectorAll(".is-drag-over").forEach((el) => el.classList.remove("is-drag-over"));
+  state.botDragId = "";
+  if (!dropZone) return;
+  e.preventDefault();
+  const folderId = String(dropZone.dataset.botFolderDrop || "");
+  const res = await apiFetch(`/api/ui/bots/${encodeURIComponent(bid)}/move`, {
+    method: "POST",
+    body: JSON.stringify({ folderId }),
+  });
+  if (res.ok) await refreshBotList();
+});
+
 ensureEngineIconSprite();
 void bootstrap();
