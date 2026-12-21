@@ -700,12 +700,83 @@ async def run_all():
                 finally:
                     await ctx.close()
 
+        async def task_permission_banner_scroll():
+            async with sem:
+                init_js = "try{localStorage.setItem('lmcp_ui_lang', 'zh'); localStorage.setItem('lmcp_ui_right_open', '0');}catch{}"
+                ctx, page = await new_authed_ctx(390, 480, init_js)
+                try:
+                    for vw, vh in ((390, 480), (575, 1280)):
+                        await page.set_viewport_size({"width": vw, "height": vh})
+                        await page.goto(session_url, wait_until="load")
+                        await page.wait_for_selector("#permission-region", timeout=10000, state="attached")
+                        long_cmd = "\\n".join([f"echo step_{i:02d} --arg=abcdefghijklmnopqrstuvwxyz0123456789" for i in range(1, 46)])
+                        await page.evaluate("""(cmd) => {
+                            const region = document.getElementById('permission-region');
+                            if (!region) throw new Error('missing #permission-region');
+                            region.innerHTML = [
+                              '<div class="permission-banner" data-perm-id="perm_long_98">',
+                              '  <div class="permission-head">',
+                              '    <span class="permission-tag">权限请求</span>',
+                              '    <span class="permission-kind">execute</span>',
+                              '  </div>',
+                              '  <div class="permission-title">Run long shell command</div>',
+                              '  <pre class="permission-meta"></pre>',
+                              '  <div class="permission-actions">',
+                              '    <button type="button" class="btn btn-gold" data-test-perm="allow">允许一次</button>',
+                              '    <button type="button" class="btn btn-danger" data-test-perm="deny">拒绝</button>',
+                              '  </div>',
+                              '</div>'
+                            ].join('');
+                            region.querySelector('.permission-meta').textContent = cmd;
+                        }""", long_cmd)
+                        await page.wait_for_timeout(60)
+                        metrics = await page.evaluate("""() => {
+                            const meta = document.querySelector('#permission-region .permission-meta');
+                            const banner = document.querySelector('#permission-region .permission-banner');
+                            const st = getComputedStyle(meta);
+                            const before = meta.scrollTop;
+                            meta.scrollTop = 200;
+                            const after = meta.scrollTop;
+                            const btns = Array.from(document.querySelectorAll('#permission-region .permission-actions button')).map(b => {
+                                const r = b.getBoundingClientRect();
+                                const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+                                return {
+                                    text: b.textContent.trim(),
+                                    top: r.top, bottom: r.bottom, left: r.left, right: r.right,
+                                    hitOk: Boolean(hit && (hit === b || b.contains(hit))),
+                                };
+                            });
+                            return {
+                                overflowX: document.documentElement.scrollWidth - window.innerWidth,
+                                bannerRect: banner.getBoundingClientRect().toJSON(),
+                                metaScrollH: meta.scrollHeight,
+                                metaClientH: meta.clientHeight,
+                                metaOverflowY: st.overflowY,
+                                scrolledFrom: before,
+                                scrolledTo: after,
+                                btns,
+                            };
+                        }""")
+                        assert metrics["overflowX"] <= 1, f"perm-banner {vw}x{vh}: horizontal overflow {metrics['overflowX']}px"
+                        assert metrics["metaOverflowY"] in ("auto", "scroll"), f"perm-banner {vw}x{vh}: meta overflowY={metrics['metaOverflowY']}"
+                        assert metrics["metaScrollH"] > metrics["metaClientH"] + 20, f"perm-banner {vw}x{vh}: expected scrollable meta {metrics}"
+                        assert metrics["scrolledTo"] > metrics["scrolledFrom"], f"perm-banner {vw}x{vh}: meta failed to scroll {metrics}"
+                        assert len(metrics["btns"]) == 2, f"perm-banner {vw}x{vh}: expected 2 buttons {metrics}"
+                        for b in metrics["btns"]:
+                            assert b["top"] >= -0.5 and b["bottom"] <= vh + 0.5, f"perm-banner {vw}x{vh}: button off-screen vertically {b}"
+                            assert b["left"] >= -0.5 and b["right"] <= vw + 0.5, f"perm-banner {vw}x{vh}: button off-screen horizontally {b}"
+                            assert b["hitOk"], f"perm-banner {vw}x{vh}: button not clickable (covered/clipped) {b}"
+                        await inspect_common(page, f"permission-banner-long-{vw}x{vh}")
+                finally:
+                    await ctx.close()
+
         tasks = [
             task_auth_and_portal(),
             *(task_desktop_locale(l) for l in ("zh", "en", "ja")),
             task_modals_and_net(),
             *(task_responsive_locale(l) for l in ("zh", "en", "ja")),
             task_left_pane_and_terminal(),
+            task_permission_banner_scroll(),
         ]
         await asyncio.gather(*tasks)
         assert len(errors) == 0, f"Browser console/page errors: {errors}"

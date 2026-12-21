@@ -35,6 +35,21 @@ const execFileAsync = promisify(execFile);
 export const EVERYTHING_VERSION = "1.4.1.1032";
 export const EVERYTHING_EMBEDDED_INSTANCE = "LocalMCPIndex";
 export const EVERYTHING_DEFAULT_PORT = 22083;
+export const DEFAULT_EMBEDDED_EVERYTHING_EXCLUDE_FOLDERS = Object.freeze([
+  "WinSxS",
+  "SoftwareDistribution",
+  "Installer",
+  "Temp",
+  "node_modules",
+  ".pnpm-store",
+  "__pycache__",
+  ".venv",
+  "Cache",
+  "Code Cache",
+  "GPUCache",
+  "$Recycle.Bin",
+  "System Volume Information",
+]);
 
 let embeddedEverythingFailures = 0;
 let embeddedEverythingCooldownUntil = 0;
@@ -329,27 +344,128 @@ export async function ensureManagedEverythingBinary(artifactDir) {
   return provisionPromise;
 }
 
-function computeEmbeddedFolderScopes(allowedRoots = []) {
-  const systemDrive = String(process.env.SystemDrive || "C:").toUpperCase();
-  const systemRootNorm = `${systemDrive}\\`;
+function isRawDriveRoot(dirPath) {
+  return /^[a-zA-Z]:\\$/i.test(String(dirPath || "").trim());
+}
+
+export function computeEmbeddedFolderScopes(allowedRoots = []) {
   const scopes = new Set();
   const home = os.homedir();
-  if (home && existsSync(home)) scopes.add(path.resolve(home));
+  if (home && existsSync(home)) {
+    const resolvedHome = path.resolve(home);
+    if (!isRawDriveRoot(resolvedHome)) scopes.add(resolvedHome);
+  }
 
   for (const raw of allowedRoots) {
     if (!raw || !existsSync(raw)) continue;
     const resolved = path.resolve(raw);
-    if (resolved.toUpperCase() === systemRootNorm) continue;
+    if (isRawDriveRoot(resolved)) continue;
     scopes.add(resolved);
   }
 
   const sorted = Array.from(scopes).sort((a, b) => a.length - b.length);
   const deduped = [];
   for (const candidate of sorted) {
-    if (deduped.some((parent) => isPathInside(parent, candidate))) continue;
+    if (deduped.some((parent) => isSubPath(parent, candidate))) continue;
     deduped.push(candidate);
   }
   return deduped;
+}
+
+export function buildEmbeddedEverythingIniLines({
+  port = EVERYTHING_DEFAULT_PORT,
+  serviceRunning = false,
+  folders = [],
+  excludeFolders = DEFAULT_EMBEDDED_EVERYTHING_EXCLUDE_FOLDERS,
+} = {}) {
+  const validFolders = Array.isArray(folders)
+    ? folders.map((f) => String(f || "").trim()).filter((f) => f && !isRawDriveRoot(f))
+    : [];
+  const useFolderOnlyMode = !serviceRunning && validFolders.length > 0;
+  const escapedExcludes = excludeFolders
+    .map((f) => String(f || "").trim())
+    .filter(Boolean)
+    .map((f) => `"${f.replaceAll("\\", "\\\\")}"`)
+    .join(",");
+
+  const iniLines = [
+    "[Everything]",
+    "app_data=0",
+    "run_as_admin=0",
+    "show_tray_icon=0",
+    "allow_http_server=1",
+    "http_server_enabled=1",
+    "http_server_bindings=127.0.0.1",
+    `http_server_port=${port}`,
+    "http_server_allow_file_download=0",
+    `auto_include_fixed_volumes=${useFolderOnlyMode ? "0" : "1"}`,
+    "exclude_list_enabled=1",
+    "exclude_system_files_and_folders=1",
+    `exclude_folders=${escapedExcludes}`,
+    "fast_size_sort=0",
+    "fast_date_modified_sort=0",
+    "fast_path_sort=0",
+    "fast_extension_sort=0",
+    "index_date_created=0",
+    "index_attributes=0",
+  ];
+  if (useFolderOnlyMode) {
+    const escaped = validFolders.map((f) => `"${f.replaceAll("\\", "\\\\")}"`).join(",");
+    iniLines.push(`folders=${escaped}`);
+  }
+  return iniLines;
+}
+
+export function isLocalMcpIndexCommandLine(commandLine, exeName = "") {
+  const cleanExe = String(exeName || "").trim();
+  if (cleanExe && cleanExe.toLowerCase() !== "everything.exe") return false;
+  const cmd = String(commandLine || "").trim();
+  if (!cmd) return false;
+  if (!cleanExe && !/\beverything\.exe\b/i.test(cmd)) return false;
+  return new RegExp(`(?:^|\\s)-instance(?:\\s+|=)["']?${EVERYTHING_EMBEDDED_INSTANCE}["']?(?:\\s|$)`, "i").test(cmd);
+}
+
+export function parseLocalMcpIndexPids(stdout = "") {
+  const raw = String(stdout || "").trim();
+  if (!raw) return [];
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return [];
+  }
+  const rows = Array.isArray(parsed) ? parsed : [parsed];
+  const pids = new Set();
+  for (const row of rows) {
+    if (!row || typeof row !== "object") continue;
+    const pid = Number(row.ProcessId);
+    if (!Number.isInteger(pid) || pid <= 0) continue;
+    if (!isLocalMcpIndexCommandLine(row.CommandLine, row.Name)) continue;
+    pids.add(pid);
+  }
+  return Array.from(pids);
+}
+
+export async function findEmbeddedEverythingPids({ execFn = execFileAsync } = {}) {
+  if (process.platform !== "win32") return [];
+  try {
+    const { stdout } = await execFn(
+      "powershell.exe",
+      [
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        "Get-CimInstance Win32_Process -Filter \"Name='Everything.exe'\" | Select-Object ProcessId,Name,CommandLine | ConvertTo-Json -Compress",
+      ],
+      { timeout: 4000, windowsHide: true }
+    );
+    return parseLocalMcpIndexPids(stdout);
+  } catch {
+    return [];
+  }
 }
 
 function findSeedEverythingDb() {
@@ -434,79 +550,71 @@ async function ensureEmbeddedEverythingServer({ artifactDir, allowedRoots }) {
   }
 
   if (!initialProbe.alive) {
-    writeFileSync(
-      path.join(serverDir, "Everything.ini"),
-      "[Everything]\napp_data=0\nrun_as_admin=0\nallow_http_server=1\n",
-      "utf8"
-    );
-
-    const instanceIni = path.join(serverDir, `Everything-${EVERYTHING_EMBEDDED_INSTANCE}.ini`);
-    const dbPath = path.join(serverDir, `Everything-${EVERYTHING_EMBEDDED_INSTANCE}.db`);
-
-    const iniLines = [
-      "[Everything]",
-      "app_data=0",
-      "run_as_admin=0",
-      "show_tray_icon=0",
-      "allow_http_server=1",
-      "http_server_enabled=1",
-      "http_server_bindings=127.0.0.1",
-      `http_server_port=${port}`,
-      "http_server_allow_file_download=0",
-      "auto_include_fixed_volumes=1",
-    ];
-    if (!serviceRunning && folders.length > 0) {
-      const escaped = folders.map((f) => `"${f.replaceAll("\\", "\\\\")}"`).join(",");
-      iniLines.push(`folders=${escaped}`);
-    }
-    writeFileSync(instanceIni, `${iniLines.join("\n")}\n`, "utf8");
-    writeFileSync(metaPath, JSON.stringify(meta, null, 2), "utf8");
-
-    if (!existsSync(dbPath)) {
-      const seedDb = findSeedEverythingDb();
-      if (seedDb) {
-        try {
-          copyFileSync(seedDb, dbPath);
-        } catch {}
+    const existingPids = await findEmbeddedEverythingPids().catch(() => []);
+    if (existingPids.length === 0) {
+      if (!serviceRunning && folders.length === 0) {
+        return null;
       }
-    }
 
-    try {
-      // Launch via async Start-Process (bInheritHandles=FALSE) so Everything never blocks the event loop or holds stdio pipes.
-      const launchArgs = [
-        "-instance",
-        EVERYTHING_EMBEDDED_INSTANCE,
-        "-startup",
-        "-config",
-        instanceIni,
-        "-db",
-        dbPath,
-      ];
-      await execFileAsync(
-        "powershell.exe",
-        [
-          "-NoLogo",
-          "-NoProfile",
-          "-NonInteractive",
-          "-ExecutionPolicy",
-          "Bypass",
-          "-Command",
-          buildEverythingLaunchPsCommand(),
-        ],
-        {
-          timeout: 6000,
-          windowsHide: true,
-          env: {
-            ...process.env,
-            __MCP_EV_EXE: runExe,
-            __MCP_EV_DIR: serverDir,
-            __MCP_EV_ARGS: JSON.stringify(launchArgs),
-          },
-        }
+      writeFileSync(
+        path.join(serverDir, "Everything.ini"),
+        "[Everything]\napp_data=0\nrun_as_admin=0\nallow_http_server=1\n",
+        "utf8"
       );
-    } catch {
-      recordEmbeddedEverythingFailure();
-      return null;
+
+      const instanceIni = path.join(serverDir, `Everything-${EVERYTHING_EMBEDDED_INSTANCE}.ini`);
+      const dbPath = path.join(serverDir, `Everything-${EVERYTHING_EMBEDDED_INSTANCE}.db`);
+
+      const iniLines = buildEmbeddedEverythingIniLines({ port, serviceRunning, folders });
+      writeFileSync(instanceIni, `${iniLines.join("\n")}\n`, "utf8");
+      writeFileSync(metaPath, JSON.stringify(meta, null, 2), "utf8");
+
+      if (!existsSync(dbPath)) {
+        const seedDb = findSeedEverythingDb();
+        if (seedDb) {
+          try {
+            copyFileSync(seedDb, dbPath);
+          } catch {}
+        }
+      }
+
+      try {
+        // Launch via async Start-Process (bInheritHandles=FALSE) so Everything never blocks the event loop or holds stdio pipes.
+        const launchArgs = [
+          "-instance",
+          EVERYTHING_EMBEDDED_INSTANCE,
+          "-startup",
+          "-config",
+          instanceIni,
+          "-db",
+          dbPath,
+        ];
+        await execFileAsync(
+          "powershell.exe",
+          [
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            buildEverythingLaunchPsCommand(),
+          ],
+          {
+            timeout: 6000,
+            windowsHide: true,
+            env: {
+              ...process.env,
+              __MCP_EV_EXE: runExe,
+              __MCP_EV_DIR: serverDir,
+              __MCP_EV_ARGS: JSON.stringify(launchArgs),
+            },
+          }
+        );
+      } catch {
+        recordEmbeddedEverythingFailure();
+        return null;
+      }
     }
   }
 
@@ -2017,51 +2125,95 @@ export function buildEverythingLaunchPsCommand() {
   ].join(" ");
 }
 
-export async function retireRedundantEmbeddedEverything(serverDir = "", { execFn = execFileAsync } = {}) {
-  if (process.platform !== "win32" || !serverDir || !existsSync(serverDir)) {
-    return { quitAttempted: false, removedDb: false };
+export async function retireRedundantEmbeddedEverything(
+  serverDir = "",
+  {
+    execFn = execFileAsync,
+    findPidsFn = findEmbeddedEverythingPids,
+    probeFn = probeEverythingHttp,
+    gracePolls = 4,
+    graceIntervalMs = 350,
+  } = {}
+) {
+  if (process.platform !== "win32" || !serverDir) {
+    return { quitAttempted: false, terminatedPids: [], removedDb: false };
   }
+  const dirExists = existsSync(serverDir);
   const dbPath = path.join(serverDir, `Everything-${EVERYTHING_EMBEDDED_INSTANCE}.db`);
   const tmpDbPath = `${dbPath}.tmp`;
   const localExePath = path.join(serverDir, "Everything.exe");
   const port = Number(process.env.LOCAL_MCP_EVERYTHING_PORT) || EVERYTHING_DEFAULT_PORT;
-  const probe = await probeEverythingHttp(`http://127.0.0.1:${port}/`, 350).catch(() => ({ alive: false }));
-  const hasDb = existsSync(dbPath) || existsSync(tmpDbPath);
+  const probe = await probeFn(`http://127.0.0.1:${port}/`, 350).catch(() => ({ alive: false }));
+  const hasDb = dirExists && (existsSync(dbPath) || existsSync(tmpDbPath));
+  const runningPids = await findPidsFn({ execFn }).catch(() => []);
 
   let quitAttempted = false;
-  if ((probe.alive || hasDb) && existsSync(localExePath)) {
+  if ((probe.alive || hasDb || runningPids.length > 0) && dirExists && existsSync(localExePath)) {
     quitAttempted = true;
     try {
-      await execFn(localExePath, ["-instance", EVERYTHING_EMBEDDED_INSTANCE, "-quit"], {
+      await execFn(localExePath, ["-instance", EVERYTHING_EMBEDDED_INSTANCE, "-exit"], {
         timeout: 2500,
         windowsHide: true,
       });
-    } catch {}
+    } catch {
+      try {
+        await execFn(localExePath, ["-instance", EVERYTHING_EMBEDDED_INSTANCE, "-quit"], {
+          timeout: 2500,
+          windowsHide: true,
+        });
+      } catch {}
+    }
+  }
+
+  const terminatedPids = [];
+  if (runningPids.length > 0) {
+    let remainingPids = runningPids;
+    const polls = quitAttempted ? Math.max(1, gracePolls) : 1;
+    for (let i = 0; i < polls; i += 1) {
+      if (i > 0 || quitAttempted) {
+        await new Promise((r) => setTimeout(r, graceIntervalMs));
+      }
+      remainingPids = await findPidsFn({ execFn }).catch(() => []);
+      if (remainingPids.length === 0) break;
+    }
+    const allowedKillSet = new Set(runningPids);
+    for (const pid of remainingPids) {
+      if (!allowedKillSet.has(pid) || !Number.isInteger(pid) || pid <= 0) continue;
+      try {
+        await execFn("taskkill.exe", ["/PID", String(pid), "/F"], {
+          timeout: 2500,
+          windowsHide: true,
+        });
+        terminatedPids.push(pid);
+      } catch {}
+    }
   }
 
   let removedDb = false;
-  const maxAttempts = quitAttempted ? 12 : 1;
-  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-    if (attempt > 0) {
-      await new Promise((r) => setTimeout(r, 350));
-    }
-    let stillPresent = false;
-    for (const target of [dbPath, tmpDbPath]) {
-      if (!existsSync(target)) continue;
-      try {
-        rmSync(target, { force: true });
-        if (!existsSync(target)) {
-          removedDb = true;
-        } else {
+  if (dirExists) {
+    const maxAttempts = quitAttempted || terminatedPids.length > 0 ? 12 : 1;
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      if (attempt > 0) {
+        await new Promise((r) => setTimeout(r, 350));
+      }
+      let stillPresent = false;
+      for (const target of [dbPath, tmpDbPath]) {
+        if (!existsSync(target)) continue;
+        try {
+          rmSync(target, { force: true });
+          if (!existsSync(target)) {
+            removedDb = true;
+          } else {
+            stillPresent = true;
+          }
+        } catch {
           stillPresent = true;
         }
-      } catch {
-        stillPresent = true;
       }
+      if (!stillPresent) break;
     }
-    if (!stillPresent) break;
   }
-  return { quitAttempted, removedDb };
+  return { quitAttempted, terminatedPids, removedDb };
 }
 
 export function warmFastSearchIndex({ artifactDir = "", allowedRoots = [] } = {}) {
