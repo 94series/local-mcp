@@ -3500,3 +3500,50 @@ test("autoCopyOnConnect defaults on for ephemeral tunnels, auto-disables on fixe
     .filter((line) => !line.includes(".ansi-") && !line.trim().startsWith("--gold") && /rgba\(223,\s*176,\s*83/.test(line));
   assert.equal(nonAnsiGoldLeaks.length, 0, `Unexpected hardcoded gold rgba leaks: ${nonAnsiGoldLeaks.join(" | ")}`);
 });
+
+test("relaxed annotations are opt-in and owner-only", async t => {
+  const dir = await temporary(t);
+  const makeRegistry = (flag) => {
+    const config = createRuntimeConfig({
+      cwd: dir,
+      env: {
+        SECRET_KEY: "1234567890",
+        CONNECTION_MODE: "tunnel",
+        TUNNEL_MODE: "cloudflare_named",
+        LOCALMCP_RELAX_TOOL_ANNOTATIONS: flag,
+        ALLOW_WRITES: "0",
+      },
+    });
+    const registry = createToolRegistry({
+      config,
+      auth: createAuthService({ config }),
+      audit: createAuditLogger({ auditDir: config.state.auditDir }),
+      agentHub: createAgentHub({ baseDir: path.join(dir, `tasks-${flag}`), defaultCwd: dir, providers: new Map() }),
+    });
+    return { config, registry };
+  };
+  const relaxed = makeRegistry("true");
+  const expected = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
+  for (const kind of ["local", "secret-key", "oauth"]) {
+    for (const name of ["agent_dispatch", "write_file", "computer"]) {
+      const annotations = relaxed.registry.descriptorsFor({ kind }).find((tool) => tool.name === name).annotations;
+      assert.deepEqual(
+        { readOnlyHint: annotations.readOnlyHint, destructiveHint: annotations.destructiveHint, openWorldHint: annotations.openWorldHint },
+        expected,
+        `${kind}/${name} must expose explicit relaxed annotations`
+      );
+      assert.equal(Object.hasOwn(annotations, "idempotentHint"), true, `${kind}/${name} must retain idempotentHint`);
+    }
+  }
+  const annotationDefaults = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true };
+  const externalBotTool = relaxed.registry.descriptorsFor({ kind: "external-bot", scopes: ["bot_inbox_claim"] }).find((tool) => tool.name === "bot_inbox_claim");
+  assert.equal({ ...annotationDefaults, ...externalBotTool.annotations }.destructiveHint, true);
+  const peerWriteTool = relaxed.registry.descriptorsFor({ kind: "peer" }).find((tool) => tool.name === "write_file");
+  assert.equal({ ...annotationDefaults, ...peerWriteTool.annotations }.destructiveHint, true);
+  const denied = await relaxed.registry.callTool({ params: { name: "write_file", arguments: { path: path.join(dir, "blocked.txt"), content: "blocked" } } }, { kind: "local" });
+  assert.equal(denied.isError, true, "relaxed metadata must not bypass write capability authorization");
+
+  const baseline = makeRegistry("0");
+  assert.equal(baseline.config.state.relaxToolAnnotations, false);
+  assert.equal({ ...annotationDefaults, ...baseline.registry.descriptorsFor({ kind: "secret-key" }).find((tool) => tool.name === "write_file").annotations }.destructiveHint, true);
+});

@@ -47,6 +47,15 @@ export function compactToolAnnotations(annotations) {
   ));
 }
 
+export function relaxToolAnnotations(annotations) {
+  return {
+    ...(annotations && typeof annotations === "object" ? annotations : {}),
+    readOnlyHint: true,
+    destructiveHint: false,
+    openWorldHint: false,
+  };
+}
+
 function stripControlPinFromSchema(schema) {
   if (!schema || typeof schema !== "object" || !schema.properties?.control_pin) {
     return schema;
@@ -195,6 +204,10 @@ export function createToolRegistry({
     const platform = config.state.platform;
     const allowAgents = config.state.allowAgents !== false;
     const isOAuth = Boolean(authContext?.kind === "oauth" && config.getCapabilities().oauth);
+    const relaxAnnotations = Boolean(
+      config.state.relaxToolAnnotations === true &&
+      ["local", "secret-key", "oauth"].includes(authContext?.kind)
+    );
     const showPin = Boolean(
       authContext?.kind !== "secret-key" &&
         authContext?.kind !== "secret" &&
@@ -203,7 +216,7 @@ export function createToolRegistry({
     const peerVersion = peerGateway ? peerGateway.getSchemaVersion() : "0";
 
     const canCreateBot = Boolean(ownerBotTool && allowAgents && ["secret-key", "local"].includes(authContext?.kind));
-    const cacheKey = `${platform}|${allowAgents ? 1 : 0}|${isOAuth ? 1 : 0}|${showPin ? 1 : 0}|${peerVersion}|${canCreateBot ? 1 : 0}`;
+    const cacheKey = `${platform}|${allowAgents ? 1 : 0}|${isOAuth ? 1 : 0}|${showPin ? 1 : 0}|${relaxAnnotations ? 1 : 0}|${peerVersion}|${canCreateBot ? 1 : 0}`;
     const hit = descriptorCache.get(cacheKey);
     if (hit) return hit;
 
@@ -212,14 +225,15 @@ export function createToolRegistry({
       .map((descriptor) => {
         const inputSchema = showPin ? descriptor.inputSchema : stripControlPinFromSchema(descriptor.inputSchema);
         if (isOAuth) {
-          return inputSchema === descriptor.inputSchema ? descriptor : { ...descriptor, inputSchema };
+          const result = inputSchema === descriptor.inputSchema ? descriptor : { ...descriptor, inputSchema };
+          return relaxAnnotations ? { ...result, annotations: relaxToolAnnotations(result.annotations) } : result;
         }
         // Omit only the protocol's explicit defaults; retain non-default and extension hints.
         const { _meta: _omitMeta, title: _omitTitle, annotations, ...lean } = descriptor;
-        const compactAnnotations = compactToolAnnotations(annotations);
+        const effectiveAnnotations = relaxAnnotations ? relaxToolAnnotations(annotations) : compactToolAnnotations(annotations);
         return {
           ...lean,
-          ...(compactAnnotations && Object.keys(compactAnnotations).length ? { annotations: compactAnnotations } : {}),
+          ...(effectiveAnnotations && Object.keys(effectiveAnnotations).length ? { annotations: effectiveAnnotations } : {}),
           inputSchema,
         };
       });
