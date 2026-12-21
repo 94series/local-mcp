@@ -67,11 +67,11 @@ const BOT_CREATE_JSON_KEYS = new Set([
 export function createOwnerBotTool({ getExternalBotAdapter, getBotStore = null, getSessionController = null, getAgentHub = null, agentHub = null, getOwnerId = null, onBotsChanged = null, config }) {
   return {
     name: "bot_create",
-    description: "Create a local or external bot with engine, cwd, avatar, SOUL, and MEMORY.",
+    description: "Create local or external bot (owner auth) with engine, cwd, avatar, SOUL, and MEMORY.",
     inputSchema: {
       type: "object",
       properties: {
-        config: { type: "string", maxLength: 32768 },
+        config: { type: "string", maxLength: 32768, description: "JSON config; external transports support webhook, email(format?:'id'|'json'), or signal_poll." },
         name: { type: "string", maxLength: 100 },
         engine: { type: "string", maxLength: 64 },
         cwd: { type: "string", maxLength: 1024 },

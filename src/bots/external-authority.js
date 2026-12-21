@@ -530,7 +530,7 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
       if (!item || typeof item !== "object" || Array.isArray(item)) throw new Error("Invalid wake transport");
       const type = String(item?.type || "");
       if (!["webhook", "email", "signal_poll"].includes(type) || seen.has(type)) throw new Error("Invalid wake transport");
-      const allowed = type === "webhook" ? ["type", "url", "bearer"] : type === "email" ? ["type", "address"] : ["type"];
+      const allowed = type === "webhook" ? ["type", "url", "bearer"] : type === "email" ? ["type", "address", "format"] : ["type"];
       if (Object.keys(item).some((key) => !allowed.includes(key))) throw new Error("Invalid wake transport");
       seen.add(type);
       if (type === "webhook") {
@@ -543,7 +543,8 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
       if (type === "email") {
         const address = String(item.address || "").trim();
         if (address.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)) throw new Error("Invalid wake email");
-        return { type, address };
+        if (item.format !== undefined && item.format !== "id" && item.format !== "json") throw new Error("Invalid wake email format");
+        return item.format === "json" ? { type, address, format: "json" } : { type, address };
       }
       return { type };
     });

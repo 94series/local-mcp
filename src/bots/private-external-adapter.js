@@ -47,9 +47,15 @@ export function createPrivateExternalBotAdapter({ authority, config, getOwnerId,
   function referenceEnrollmentResult(bot, enrollment, signal) {
     const base = origin();
     const registrationUrl = `${base}/api/external-bots/enroll`;
-    const guide = ["This one-time enrollment token expires in 15 minutes. Keep it private.", `POST ${registrationUrl}`, JSON.stringify({ botId: bot.botId, enrollToken: enrollment.token }),
-      `Use the returned bot token as Bearer authorization for ${mcpUrl()}.`, "On a wake, call bot_inbox_claim with deliveryId or without it for the next task; use a unique claimId and reuse it to retry. Call bot_heartbeat with deliveryId when starting, then call bot_reply. Send periodic heartbeats while online.",
-      ...(signal ? [`Poll ${base}/api/external-bots/signal/${signal} for the pending count.`] : [])].join("\n");
+    const guide = [
+      "This one-time enrollment token expires in 15 minutes and can be used once. Keep it private.",
+      "No host master secret-key is included. Complete these steps to register as this external bot:",
+      `1. POST ${registrationUrl} with Content-Type: application/json and body:`,
+      JSON.stringify({ botId: bot.botId, enrollToken: enrollment.token }),
+      `2. Read callbackToken (your exclusive bot Bearer token) and mcpUrl (${mcpUrl()}) from the response. Do not auto-recreate this bot if the response is lost; ask the owner to reset pairing.`,
+      "3. Connect to mcpUrl with Authorization: Bearer <callbackToken>. On a wake, call bot_inbox_claim with deliveryId or without it for the next task; use a unique claimId and reuse it to retry. Call bot_heartbeat with deliveryId when starting, then call bot_reply. Send periodic heartbeats while online.",
+      ...(signal ? [`4. Poll ${base}/api/external-bots/signal/${signal} for the pending count.`] : []),
+    ].join("\n");
     return { ok: true, bot, guide, expiresAt: enrollment.expiresAt };
   }
   function cancel(botId) {
@@ -218,7 +224,10 @@ export function createPrivateExternalBotAdapter({ authority, config, getOwnerId,
             const result = await deliverOutboundWebhook(trigger, { deliveryId }, { fetchFn: async (url, request) => post({ url, bearer: transport.bearer, payload: JSON.parse(request.body), signal: AbortSignal.any([request.signal, controller.signal]) }) });
             ok = result.ok;
           } else if (transport.type === "email" && typeof sendMail === "function") {
-            ok = Boolean((await sendMail({ to: transport.address, subject: "LocalMCP delivery", text: deliveryId, signal: controller.signal }))?.ok);
+            const isJson = transport.format === "json";
+            const subject = isJson ? `[LocalMCP:wake] ${botId} ${deliveryId}` : "LocalMCP delivery";
+            const text = isJson ? JSON.stringify({ botId, deliveryId, mcpUrl: mcpUrl() }) : deliveryId;
+            ok = Boolean((await sendMail({ to: transport.address, subject, text, signal: controller.signal }))?.ok);
           } else if (transport.type === "signal_poll") {
             ok = true;
           }

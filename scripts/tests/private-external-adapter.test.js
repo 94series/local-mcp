@@ -178,3 +178,121 @@ test("revoking a source bot aborts its in-flight relay without claiming delivery
     assert.equal(result.routes[0].state, "uncertain");
   } finally { adapter.close(); db.close(); }
 });
+
+test("email wake format validates, preserves default id compatibility, and sends minimal json pointer without secrets", async () => {
+  const db = new DatabaseSync(":memory:");
+  const store = { db, verify() {}, seal: (value) => `sealed:${Buffer.from(value).toString("base64")}`, unseal: (value) => Buffer.from(value.slice(7), "base64").toString() };
+  const authority = createExternalBotAuthority(store);
+  const mails = [];
+  const adapter = createPrivateExternalBotAdapter({
+    authority,
+    config: { state: { publicMcpUrl: "https://localmcp.example/mcp" } },
+    getOwnerId: () => "owner",
+    getDeviceId: () => "device",
+    projectMessage: async (input) => input,
+    sendMail: async (mail) => { mails.push(mail); return { ok: true }; },
+  });
+  try {
+    const botId = "mail-bot";
+    authority.createIdentity({ botId, name: "Mail Bot", ownerId: "owner", homeDeviceId: "device", type: "external_bot" });
+    const issued = authority.issueEnrollment(botId, { actor: "owner" });
+    await adapter.enroll({ botId, enrollToken: issued.token });
+    authority.setMember({ botId, roomId: "secret-room", memberId: "member", enabled: true });
+
+    // Omitted format and explicit "id" both normalize to legacy { type, address }
+    assert.deepEqual(authority.validateWakeSettings([{ type: "email", address: "bot@example.com" }]), [{ type: "email", address: "bot@example.com" }]);
+    assert.deepEqual(authority.validateWakeSettings([{ type: "email", address: "bot@example.com", format: "id" }]), [{ type: "email", address: "bot@example.com" }]);
+    assert.deepEqual(authority.validateWakeSettings([{ type: "email", address: "bot@example.com", format: "json" }]), [{ type: "email", address: "bot@example.com", format: "json" }]);
+    assert.throws(() => authority.validateWakeSettings([{ type: "email", address: "bot@example.com", format: "html" }]), /Invalid wake email format/);
+    assert.throws(() => authority.validateWakeSettings([{ type: "email", address: "bot@example.com", format: "template" }]), /Invalid wake email format/);
+
+    // Default / explicit "id" sends legacy subject and bare deliveryId
+    authority.setWakeSettings(botId, [{ type: "email", address: "bot@example.com", format: "id" }]);
+    const idWake = await adapter.wakeInbox({ botId, roomId: "secret-room", memberId: "member", deliveryId: "deliv-id-1", content: "top-secret-body" });
+    assert.equal(idWake.transport, "email");
+    assert.equal(mails[0].subject, "LocalMCP delivery");
+    assert.equal(mails[0].text, "deliv-id-1");
+    assert.equal(JSON.stringify(mails[0]).includes("top-secret-body"), false);
+
+    // "json" sends fixed subject and minimal pointer JSON without body, roomId, expiresAt, or tokens
+    authority.setWakeSettings(botId, [{ type: "email", address: "bot@example.com", format: "json" }]);
+    const jsonWake = await adapter.wakeInbox({ botId, roomId: "secret-room", memberId: "member", deliveryId: "deliv-json-1", content: "top-secret-body-2" });
+    assert.equal(jsonWake.transport, "email");
+    assert.equal(mails[1].subject, `[LocalMCP:wake] ${botId} deliv-json-1`);
+    const parsed = JSON.parse(mails[1].text);
+    assert.deepEqual(parsed, { botId, deliveryId: "deliv-json-1", mcpUrl: "https://localmcp.example/mcp" });
+    assert.equal(Object.hasOwn(parsed, "roomId"), false);
+    assert.equal(Object.hasOwn(parsed, "expiresAt"), false);
+    assert.equal(mails[1].text.includes("top-secret-body-2"), false);
+    assert.equal(mails[1].text.includes(issued.token), false);
+  } finally { adapter.close(); db.close(); }
+});
+
+test("copied enrollment guide enables single-use self-registration without master secret", async () => {
+  const db = new DatabaseSync(":memory:");
+  const store = { db, verify() {}, seal: (value) => `sealed:${Buffer.from(value).toString("base64")}`, unseal: (value) => Buffer.from(value.slice(7), "base64").toString() };
+  let time = 1_000_000;
+  const authority = createExternalBotAuthority(store, { now: () => time });
+  const bots = new Map();
+  const botStore = {
+    get: (id) => bots.get(id) || null,
+    create: (data) => { bots.set(data.botId, data); return data; },
+  };
+  const masterSecret = "MASTER_SECRET_KEY_MUST_NEVER_LEAK";
+  const adapter = createPrivateExternalBotAdapter({
+    authority,
+    config: { state: { publicMcpUrl: "https://localmcp.example/mcp", secretKey: masterSecret } },
+    getOwnerId: () => "owner",
+    getDeviceId: () => "device",
+    getBotStore: async () => botStore,
+    projectMessage: async (input) => input,
+  });
+  try {
+    const created = await adapter.createReferenceEnrollment({
+      requestId: "self-enroll-1",
+      name: "Self Bot",
+      transports: [{ type: "signal_poll" }],
+    });
+    assert.equal(created.ok, true);
+    assert.equal(created.guide.includes(masterSecret), false);
+    assert.equal(created.guide.includes("callbackToken"), true);
+    assert.equal(created.guide.includes("claimId"), true);
+    assert.equal(created.guide.includes("reset pairing"), true);
+    const jsonLine = created.guide.split("\n").find((line) => line.startsWith("{"));
+    assert.ok(jsonLine, "guide should include JSON enrollment body");
+    const enrollPayload = JSON.parse(jsonLine);
+    assert.equal(enrollPayload.botId, created.bot.botId);
+    assert.equal(typeof enrollPayload.enrollToken, "string");
+
+    // First redemption succeeds and returns exclusive bot credential + mcpUrl
+    assert.equal(await adapter.authenticatesEnrollment(enrollPayload), true);
+    const enrolled = await adapter.enroll(enrollPayload);
+    assert.equal(enrolled.ok, true);
+    assert.equal(typeof enrolled.callbackToken, "string");
+    assert.equal(enrolled.mcpUrl, "https://localmcp.example/mcp");
+    assert.equal(enrolled.callbackToken === masterSecret, false);
+
+    // Duplicate redemption is rejected
+    assert.equal(await adapter.authenticatesEnrollment(enrollPayload), false);
+
+    // Repeating createReferenceEnrollment with same requestId recovers without leaking credentials
+    const repeated = await adapter.createReferenceEnrollment({
+      requestId: "self-enroll-1",
+      name: "Self Bot",
+      transports: [{ type: "signal_poll" }],
+    });
+    assert.equal(repeated.ok, true);
+    assert.equal(repeated.recovered, true);
+    assert.equal(repeated.guide, undefined);
+
+    // Expired token is rejected
+    const expiring = await adapter.createReferenceEnrollment({
+      requestId: "self-enroll-expire",
+      name: "Expiring Bot",
+      transports: [{ type: "signal_poll" }],
+    });
+    const expiringPayload = JSON.parse(expiring.guide.split("\n").find((line) => line.startsWith("{")));
+    time += 15 * 60 * 1000 + 1;
+    assert.equal(await adapter.authenticatesEnrollment(expiringPayload), false);
+  } finally { adapter.close(); db.close(); }
+});

@@ -24,6 +24,6 @@ Bot 收到唤醒后调用 `bot_inbox_claim`，传入引用或留空以领取下�
 {"requestId":"example-1","name":"Helper","transports":[{"type":"signal_poll"}]}
 ```
 
-Webhook 项格式为 `{"type":"webhook","url":"https://example.com/wake","bearer":"..."}`；邮件项格式为 `{"type":"email","address":"bot@example.com"}`。`permissions.tools` 可选，默认允许 `bot_inbox_claim`、`bot_reply`、`bot_heartbeat`；传空数组会禁用全部 Bot 工具。所有者可额外授予 `list_directory`、`read_file`、`search_files`，这些工具仍受 LocalMCP 路径范围约束，Bot 私有资料目录始终不可通过文件工具访问。重复请求不会重复创建，也不会再次显示配对凭据。
+Webhook 项格式为 `{"type":"webhook","url":"https://example.com/wake","bearer":"..."}`；邮件项格式为 `{"type":"email","address":"bot@example.com"}`（可选 `"format":"id"|"json"`，默认 `"id"` 仅发裸 `deliveryId` 与旧主题 `"LocalMCP delivery"`；`"json"` 发最小指针 `{botId,deliveryId,mcpUrl}` 与固定主题 `[LocalMCP:wake] <botId> <deliveryId>`，不含聊天正文、token 或主密钥；邮件中的链接仅作提示，请使用配对响应中的可信地址）。`permissions.tools` 可选，默认允许 `bot_inbox_claim`、`bot_reply`、`bot_heartbeat`；传空数组会禁用全部 Bot 工具。所有者可额外授予 `list_directory`、`read_file`、`search_files`，这些工具仍受 LocalMCP 路径范围约束，Bot 私有资料目录始终不可通过文件工具访问。重复请求不会重复创建，也不会再次显示配对凭据。
 
 邮件网关使用服务端环境变量 `LOCALMCP_BOT_MAIL_URL`、`LOCALMCP_BOT_MAIL_TOKEN`、`LOCALMCP_BOT_MAIL_FROM` 配置。URL 必须是公开 HTTPS 地址；服务端以 Bearer 认证发送 JSON：`from`、`to`、`subject`、`text`。网关需要负责实际发信；`text` 只包含投递引用。配置不完整时，界面会显示邮件方式不可用。
