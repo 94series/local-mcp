@@ -4201,6 +4201,7 @@ export function createUiRouter({
             ...(err?.issue ? { issue: err.issue } : {}),
             ...(err?.engine ? { engine: err.engine } : {}),
             ...(err?.nextStep ? { nextStep: err.nextStep } : {}),
+            ...(err?.quota ? { quota: err.quota } : {}),
           },
           SECURITY_HEADERS
         );
@@ -4509,9 +4510,27 @@ export function createUiRouter({
             ...(err?.issue ? { issue: err.issue } : {}),
             ...(err?.engine ? { engine: err.engine } : {}),
             ...(err?.nextStep ? { nextStep: err.nextStep } : {}),
+            ...(err?.quota ? { quota: err.quota } : {}),
           },
           SECURITY_HEADERS
         );
+      }
+      return true;
+    }
+
+    if (req.method === "POST" && pathname === "/api/ui/sessions/verify-result") {
+      try {
+        const body = await readJsonBody(req);
+        const result = await sessionCtl.reportVerifiedTaskResult({ id: String(body.id || ""), taskId: String(body.taskId || ""), requestId: String(body.requestId || ""), resultText: String(body.resultText || "") });
+        let auditFailed = false;
+        try {
+          await audit.record({ tool: "ui_session_verify_result", ok: true, authKind: "ui-session" });
+        } catch {
+          auditFailed = true;
+        }
+        sendJson(res, 200, { ...result, ...(auditFailed ? { auditWarning: true } : {}) }, SECURITY_HEADERS);
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err.message || "结果回报失败" }, SECURITY_HEADERS);
       }
       return true;
     }

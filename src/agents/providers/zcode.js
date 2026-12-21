@@ -8,6 +8,7 @@ import {
   inspectZCodeCliAuth,
 } from "../availability.js";
 import { pushViaCua, stopViaCua } from "../cua-push.js";
+import { detectQuotaSignal, formatQuotaSystemMessage, isStderrErrorDiagnostic } from "../quota-signal.js";
 import {
   normalizeEffortToken,
   resolveEngineDefaultEffortOverride,
@@ -61,10 +62,12 @@ export function parseZCodeLine(line, state, stream = "stdout") {
   const raw = String(line || "").trim();
   if (!raw) return;
   let textForCheck = raw;
+  let allowQuota = stream === "stderr" && isStderrErrorDiagnostic(raw);
   try {
     const obj = JSON.parse(raw);
     const sid = obj.sessionId || obj.session_id || obj.session?.id || obj.payload?.sessionId;
     if (typeof sid === "string" && sid.trim()) state.sessionId = sid.trim();
+    if (/^(?:tool|tool_result|tool_call|tool_output)$/i.test(String(obj.type || ""))) return;
     if (typeof obj.result === "string" && obj.result) state.finalMessage = obj.result;
     else if (typeof obj.response === "string" && obj.response) state.finalMessage = obj.response;
     else if (typeof obj.payload?.response === "string" && obj.payload.response) state.finalMessage = obj.payload.response;
@@ -90,7 +93,10 @@ export function parseZCodeLine(line, state, stream = "stdout") {
         : obj.type === "error" && typeof obj.message === "string"
         ? obj.message
         : "";
-    if (errText) textForCheck = `${textForCheck} ${errText}`;
+    if (errText && !/^(?:tool|tool_result|tool_call|tool_output)$/i.test(String(obj.type || ""))) {
+      textForCheck = errText;
+      allowQuota = true;
+    }
   } catch {
     if (stream === "stdout") {
       state.finalMessage = state.finalMessage ? `${state.finalMessage}\n${raw}` : raw;
@@ -106,16 +112,10 @@ export function parseZCodeLine(line, state, stream = "stdout") {
       "ZCode CLI is not logged in or has no default model configured. Run 'zcode login bigmodel' first, or message an armed zcode_inbox session.";
     return;
   }
-  if (/usage limit reached/i.test(textForCheck)) {
-    state.abortError = `ZCode model provider quota reached: ${textForCheck.slice(0, 240)}`;
-    return;
-  }
-  if (/\b429\b|rate.?limit|too many requests|quota exceeded/i.test(textForCheck)) {
-    state.rateLimitCount = (state.rateLimitCount || 0) + 1;
-    if (state.rateLimitCount >= 3) {
-      state.abortError =
-        "ZCode CLI hit repeated 429 rate-limit retries (likely using an unauthenticated/fallback model). Run 'zcode login bigmodel' first, or message an armed zcode_inbox session.";
-    }
+  const quota = allowQuota ? detectQuotaSignal(textForCheck, { engine: "zcode", errorContext: true }) : null;
+  if (quota) {
+    state.quotaSignal = quota;
+    state.abortError = formatQuotaSystemMessage(quota);
   }
 }
 

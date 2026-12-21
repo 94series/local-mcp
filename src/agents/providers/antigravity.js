@@ -26,6 +26,8 @@ import {
   toStandardFileUri,
 } from "../projects.js";
 import { sanitizeSensitiveText } from "../store.js";
+import { detectQuotaSignal } from "../quota-signal.js";
+import { randomUUID } from "node:crypto";
 import {
   ANTIGRAVITY_PERMISSION_PRESETS,
   buildAntigravityInteractionPayload,
@@ -902,6 +904,14 @@ export function createAntigravityAdapter({
     },
 
     async inspect(task) {
+      const unverifiedReply = (message = "Antigravity 已有回复，但无法确认是否属于此任务，请检查会话并回报核查结果。") => {
+        return {
+          status: "input_required",
+          pid: null,
+          statusMessage: message,
+          inputRequests: { result_verification: { kind: "result_verification", requestId: randomUUID(), taskId: task.taskId, summary: message } },
+        };
+      };
       if (task.pid) {
         if (isPidAlive(task.pid)) {
           return { status: "working", statusMessage: "Antigravity agy CLI is running" };
@@ -914,12 +924,7 @@ export function createAntigravityAdapter({
           inferred.status === "completed" &&
           !isTranscriptStillAtBaseline(tail, inferred, task, nowMs, staleReplyWaitWindowMs)
         ) {
-          return {
-            status: "completed",
-            pid: null,
-            statusMessage: "Antigravity CLI turn completed",
-            result: { summary: inferred.summary, sessionId: task.sessionId },
-          };
+          return unverifiedReply();
         }
         return {
           status: "failed",
@@ -931,6 +936,20 @@ export function createAntigravityAdapter({
       if (!task.sessionId) {
         return { status: task.status, statusMessage: task.statusMessage };
       }
+      let unattributedQuota = null;
+      const quotaTail = readTranscriptTail(task.sessionId, 16, resolveTranscriptBrainDir(task.sessionId));
+      if (!quotaTail.skippedLines && quotaTail.lineCount > Number(task.baselineLineCount || 0)) {
+        const newEntries = quotaTail.entries.slice(-Math.min(quotaTail.entries.length, quotaTail.lineCount - Number(task.baselineLineCount || 0)));
+        const boundary = newEntries.findLastIndex((entry) => entry.type === "USER_INPUT");
+        for (const entry of newEntries.slice(boundary + 1)) {
+          if (!/error|failed/i.test(`${entry.type || ""} ${entry.status || ""}`)) continue;
+          const signal = detectQuotaSignal(entry.content || "", { engine: "antigravity", errorContext: true });
+          if (!signal) continue;
+          unattributedQuota = signal;
+          break;
+        }
+      }
+      const inspected = await (async () => {
       const findRunningPendingSubagent = async (pendingIds, parentMtimeMs, activeHub, nowMs) => {
         const cleanIds = Array.from(new Set((pendingIds || []).map((id) => String(id || "").trim()).filter(isUuid))).slice(0, 6);
         if (cleanIds.length === 0) return null;
@@ -1000,6 +1019,7 @@ export function createAntigravityAdapter({
 
       const activeHubForInspect = findActiveHub();
       let rpcConfirmedNoBackgroundTasks = false;
+      let rpcConfirmedIdle = false;
       let rpcPendingSubagentIds = [];
       if (activeHubForInspect && hasLiveRpcTransport && isUuid(task.sessionId)) {
         try {
@@ -1033,6 +1053,7 @@ export function createAntigravityAdapter({
             };
           }
           if (live.idle) {
+            rpcConfirmedIdle = true;
             rpcConfirmedNoBackgroundTasks = !Array.isArray(live.activeBackgroundTasks) || live.activeBackgroundTasks.length === 0;
             rpcPendingSubagentIds = Array.isArray(live.pendingSubagentIds) ? live.pendingSubagentIds : [];
           }
@@ -1082,6 +1103,14 @@ export function createAntigravityAdapter({
         }
       }
 
+      const lastEntry = tail.entries[tail.entries.length - 1];
+      const dispatchedAt = Number(task.dispatchedAtMs) || Date.parse(task.createdAt || "") || nowMs;
+      const newTurnObserved = tail.lineCount > Number(task.baselineLineCount || 0) ||
+        (!task.baselineLineCount && tail.mtimeMs > Number(task.baselineMtimeMs || 0));
+      if (newTurnObserved && ((!unattributedQuota && inferred.status === "failed") || (rpcConfirmedIdle && lastEntry?.type === "USER_INPUT" && nowMs - dispatchedAt >= 15_000))) {
+        return unverifiedReply("Antigravity 暂无可确认属于此任务的结果。请先检查会话，再回报核查结果或决定是否重试。");
+      }
+
       if (isTranscriptStillAtBaseline(tail, inferred, task, nowMs, staleReplyWaitWindowMs)) {
         return {
           status: "working",
@@ -1112,14 +1141,7 @@ export function createAntigravityAdapter({
             };
           }
         }
-        return {
-          status: "completed",
-          statusMessage: "Antigravity turn completed",
-          result: {
-            summary: inferred.summary,
-            sessionId: task.sessionId,
-          },
-        };
+        return unverifiedReply();
       }
       if (status === "input_required") {
         return {
@@ -1136,6 +1158,13 @@ export function createAntigravityAdapter({
       return {
         status: "working",
         statusMessage: inferred.summary.slice(0, 200) || "Antigravity conversation is running",
+      };
+      })();
+      if (!unattributedQuota) return inspected;
+      return {
+        ...inspected,
+        unattributedQuota,
+        unattributedQuotaMessage: `会话中出现额度或限流提示，尚不能确认是否属于此任务，请检查会话。原始提示：${unattributedQuota.rawExcerpt}`,
       };
     },
 

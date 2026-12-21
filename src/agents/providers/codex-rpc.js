@@ -7,6 +7,7 @@ import { normalizeEffortToken, resolveEngineDispatchDefaults } from "../model-ca
 import { stripExtendedPathPrefix } from "../project-grouping.js";
 import { ensureCodexProjectRegistered } from "../projects.js";
 import { sanitizeSensitiveText } from "../store.js";
+import { detectQuotaSignal, formatQuotaSystemMessage, formatUnverifiedResultMessage } from "../quota-signal.js";
 import { createTaskDiskLogger } from "../task-log.js";
 import { createJsonlRpcProcess } from "./jsonl-rpc.js";
 
@@ -342,17 +343,21 @@ export function createCodexAppServerPool({
       activeRunsByThreadId.delete(run.threadId);
     }
     const cleanSummary = resolveFinalCodexSummary(run);
-    const status = patch.status || "completed";
+    const quota = patch.quota || (patch.error ? detectQuotaSignal(patch.error, { engine: "codex", model: run.store?.getTask?.(run.taskId)?.model, errorContext: true }) : null);
+    const empty = (patch.status || "completed") === "completed" && !cleanSummary;
+    const status = empty ? "failed" : patch.status || "completed";
+    const systemMessage = quota ? formatQuotaSystemMessage(quota) : empty ? formatUnverifiedResultMessage("Codex") : "";
+    if (systemMessage) run.store?.appendTaskOutput?.(run.taskId, `\n[system] ${systemMessage}\n`);
     if (run.store && run.taskId) {
       run.store.updateTask(run.taskId, {
         status,
-        statusMessage: patch.statusMessage || (status === "completed" ? "Codex turn completed" : "Codex turn stopped"),
+        statusMessage: systemMessage || patch.statusMessage || (status === "completed" ? "Codex turn completed" : "Codex turn stopped"),
         inputRequests: {},
         ...(run.threadId ? { sessionId: run.threadId } : {}),
         ...(status === "completed"
           ? { result: { summary: cleanSummary || "Codex turn completed.", ...(run.threadId ? { sessionId: run.threadId } : {}) } }
           : {}),
-        ...(patch.error ? { error: patch.error } : {}),
+        ...(systemMessage ? { error: { code: -32000, message: systemMessage, ...(quota ? { quota } : {}) } } : patch.error ? { error: patch.error } : {}),
       });
     }
     run.diskLogger?.logExit?.({ code: status === "failed" ? 1 : 0, status });
@@ -500,10 +505,15 @@ export function createCodexAppServerPool({
     if (method === "error") {
       const msg = sanitizeSensitiveText(String(params?.message || params?.error?.message || "Codex app-server error"));
       run.diskLogger?.logEvent?.("error", msg);
-      if (params?.willRetry === false) {
+      const quota = detectQuotaSignal(params?.error || params, { engine: "codex", model: run.store?.getTask?.(run.taskId)?.model, errorContext: true });
+      if (quota && run.turnId && run.threadId) {
+        void run.entry.rpc.request("turn/interrupt", { threadId: run.threadId, turnId: run.turnId }).catch(() => {});
+      }
+      if (quota || params?.willRetry === false) {
         finishRun(run, {
           status: "failed",
           statusMessage: msg,
+          ...(quota ? { quota } : {}),
           error: { code: -32000, message: msg },
         });
       }

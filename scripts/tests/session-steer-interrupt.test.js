@@ -559,7 +559,7 @@ test("OpenCode SSE steers mid-turn without orphaning primary run and aborts exte
   assert.match(abortCalls[0], /ses_oc_ext\/abort/);
 });
 
-test("Antigravity supports live mid-turn steer, interrupt+settle, and Connect-RPC approval reply; DSH falls back cleanly from steer to queue", async (t) => {
+test("Antigravity supports live mid-turn steer, interrupt+settle, and Connect-RPC approval reply; DSH avoids uncertain fallback", async (t) => {
   const dir = await temporary(t);
   const homeDir = path.join(dir, "home");
   const agSid = "aaaaaaaa-1111-4222-8333-444444444444";
@@ -648,7 +648,7 @@ test("Antigravity supports live mid-turn steer, interrupt+settle, and Connect-RP
     },
   });
 
-  // Mock DSH RPC server where mode="steer" is rejected first so fallback to mode="queue" is verified, then enabled!
+  // Mock DSH RPC server where mode="steer" is rejected first and must not be resent, then enabled.
   const dshModes = [];
   const dshCancels = [];
   let acceptDshSteer = false;
@@ -663,7 +663,7 @@ test("Antigravity supports live mid-turn steer, interrupt+settle, and Connect-RP
     };
     const fail = (message) => {
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ type: "server-response", rpcId: env.rpcId, result: { ok: false, error: { code: "invalid_mode", message } } }));
+      res.end(JSON.stringify({ type: "server-response", rpcId: env.rpcId, result: { ok: false, error: { code: "session/writer-held", message } } }));
     };
     if (method === "session/list") return reply({ items: [{ sessionId: "session-dddddddd-1111-2222-3333-444444444444" }] });
     if (method === "session/state") return reply({ active: true, running: true, queue: [], pendingInput: [] });
@@ -742,16 +742,17 @@ test("Antigravity supports live mid-turn steer, interrupt+settle, and Connect-RP
   assert.ok(agRpcCalls.some((c) => c.method === "CancelCascadeInvocation"));
   assert.match(agSent[agSent.length - 1], /switch to plan B/);
 
-  // 4. DSH steer fallback -> native steer -> sessionId cancel without transport hint
+  // 4. DSH rejected steer fails closed -> native steer -> sessionId cancel without transport hint
   const dshSid = "session-dddddddd-1111-2222-3333-444444444444";
-  const dshFallback = await hub.notifyOrInbox({
+  await assert.rejects(() => hub.notifyOrInbox({
     action: "steer",
     to_agent: `dsh:${dshSid}`,
     message: "fallback steer",
-  });
-  assert.equal(dshFallback.delivery, "push");
-  assert.equal(dshFallback.steerStrategy, "dsh_queue_fallback");
-  assert.deepEqual(dshModes, ["steer", "queue"]);
+  }), (error) => error.issue === "delivery_outcome_unknown");
+  assert.deepEqual(dshModes, ["steer"]);
+  for (const task of hub.store.listTasks({ limit: 50 })) {
+    if (task.engine === "dsh" && task.status === "input_required") hub.store.updateTask(task.taskId, { status: "completed" });
+  }
 
   acceptDshSteer = true;
   const dshNative = await hub.notifyOrInbox({

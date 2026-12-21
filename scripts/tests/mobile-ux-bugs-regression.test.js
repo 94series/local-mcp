@@ -61,7 +61,16 @@ test("Video cards show processing, transfer progress and confirmed completion in
 });
 const { renderRoomItemMarkup } = await import("../../src/ui/public/room-list-module.js");
 const { renderMobileMeTabMarkup } = await import("../../src/ui/public/mobile-tabs-module.js");
-const { renderCollabNodeMarkup } = await import("../../src/ui/public/turn-timeline.js");
+const { renderCollabNodeMarkup, renderPendingAskCardMarkup } = await import("../../src/ui/public/turn-timeline.js");
+
+test("unverified task result shows an actionable report card", () => {
+  const detail = { id: "antigravity:example", status: "waiting", pendingQuestion: { resultVerification: true, taskId: "tsk_example", questions: [{ question: "pending", options: [] }] } };
+  const html = renderPendingAskCardMarkup(detail, { UI_COPY: UI_LOCALES.zh, ICONS: {}, canReply: true });
+  assert.match(html, /无法确认此任务的结果/);
+  assert.match(html, /回报核查结果/);
+  assert.match(html, /data-action="send-ask-reply"/);
+  assert.match(html, /id="ask-custom-input"/);
+});
 
 import { createAgentHub } from "../../src/agents/hub.js";
 import { findBundledAppExecutable, findBundledZCodeCandidates } from "../../src/agents/providers/bin-resolve.js";

@@ -17,6 +17,7 @@ import path from "node:path";
 import { childEnvironment } from "../../core/config.js";
 import { killProcessTree, resolveCliInvocation } from "../process-utils.js";
 import { sanitizeSensitiveText } from "../store.js";
+import { detectQuotaSignal, formatQuotaSystemMessage, formatUnverifiedResultMessage } from "../quota-signal.js";
 import { createTaskDiskLogger } from "../task-log.js";
 import { PLATFORM } from "./bin-resolve.js";
 
@@ -1645,6 +1646,7 @@ export function runZCodeAppServerTurn({
     settled = true;
     const cleanResponse = sanitizeSensitiveText(response).trim();
     const cleanError = sanitizeSensitiveText(error).trim();
+    if (ok && !cleanResponse) ok = false;
 
     if (activeSessionId) {
       syncZCodeTasksIndex({
@@ -1682,14 +1684,16 @@ export function runZCodeAppServerTurn({
         },
       });
     } else {
-      const msg = formatZCodeUserFacingError(cleanError || "ZCode app-server turn failed");
+      const quota = detectQuotaSignal(cleanError, { engine: "zcode", model: desktopModel, errorContext: true });
+      const msg = quota ? formatQuotaSystemMessage(quota) : cleanError ? formatZCodeUserFacingError(cleanError) : formatUnverifiedResultMessage("ZCode");
+      if (quota || !cleanError) store.appendTaskOutput(taskId, `\n[system] ${msg}\n`);
       diskLogger?.logEvent("failed", msg);
       store.updateTask(taskId, {
         status: "failed",
         statusMessage: msg,
         sessionId: activeSessionId || latest.sessionId,
         pid: null,
-        error: { code: -32000, message: msg },
+        error: { code: -32000, message: msg, ...(quota ? { quota } : {}) },
       });
     }
   };

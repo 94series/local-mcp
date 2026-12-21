@@ -859,11 +859,19 @@ test("Official agy CLI is preferred for model catalog & quota probing, with hub_
     assert.equal(hubFetchCalls, 0, "Pure Official ACP Mode must never call hub ConnectRPC");
     assert.equal(acpOnlyCatalog.antigravity.models.length, 0);
 
-    // --- D. Quota probing: agy usage --json preferred over hub_*.json ---
+    // --- D. Quota probing uses the running Hub without launching the CLI ---
     let quotaHubCalls = 0;
     let quotaCliCalls = 0;
-    const mockFetchHubQuota = async () => {
+    const mockFetchHubQuota = async (url) => {
       quotaHubCalls += 1;
+      if (String(url).endsWith("/RetrieveUserQuotaSummary")) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ response: { groups: [{
+          displayName: "Gemini Models", buckets: [
+            { bucketId: "gemini-weekly", window: "weekly", remainingFraction: 0.5 },
+            { bucketId: "gemini-5h", window: "5h", remainingFraction: 0.85 },
+          ],
+        }] } }) };
+      }
       return {
         ok: true,
         status: 200,
@@ -881,20 +889,23 @@ test("Official agy CLI is preferred for model catalog & quota probing, with hub_
       };
     };
 
-    // --- D. Light-first: when local Hub is live (normal mode), uses lightweight Hub HTTP without spawning heavy agy.exe ---
+    // --- D. Hub returns both windows even when the CLI is installed ---
     const hubFirstQuota = await collectAntigravityQuota({
       homeDir: tmpHome,
       agProbe: { hasAgyCli: true, executable: "mock-agy-quota" },
       fetchFn: mockFetchHubQuota,
       execFileFn: async () => {
         quotaCliCalls += 1;
-        throw new Error("should not spawn agy CLI while local Hub is healthy");
+        throw new Error("the live Hub must not spawn the CLI");
       },
     });
-    assert.equal(quotaHubCalls, 1, "lightweight local Hub HTTP should be preferred when live in normal mode");
-    assert.equal(quotaCliCalls, 0, "heavy agy usage --json must not spawn when Hub succeeds");
+    assert.equal(quotaHubCalls, 2);
+    assert.equal(quotaCliCalls, 0);
     assert.equal(hubFirstQuota.quotaStatus, "ok");
     assert.equal(hubFirstQuota.groups[0].buckets[0].remainingPercent, 50);
+    assert.equal(hubFirstQuota.groups[0].buckets[0].window, "weekly");
+    assert.equal(hubFirstQuota.groups[0].buckets[1].remainingPercent, 85);
+    assert.equal(hubFirstQuota.groups[0].buckets[1].window, "5h");
 
     // --- E. Fallback to agy usage --json when local Hub fails (using isolated temp cwd) ---
     let cliCwdSeen = "";
@@ -1425,7 +1436,7 @@ test("antigravity adapter inspect waits for background command and active subage
     assert.equal(res2.status, "working");
     assert.match(res2.statusMessage, /Dispatched researcher subagent/);
 
-    // Phase 3: background task and subagent done -> parent writes final answer -> inspect completes with final answer
+    // A completed planner response alone does not establish which task produced it.
     phase = "done";
     writeParent([
       { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", content: "Fix subscription" },
@@ -1459,8 +1470,24 @@ test("antigravity adapter inspect waits for background command and active subage
       },
     ]);
     const res3 = await adapter.inspect(baseTask);
-    assert.equal(res3.status, "completed");
-    assert.equal(res3.result.summary, "Fixed! Updated Google Play CDN rules to US-AI group.");
+    assert.equal(res3.status, "input_required");
+    assert.match(res3.statusMessage, /无法确认/);
+
+    for (const entries of [
+      [
+        { source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", content: "Unrelated manual turn" },
+        { source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: "Other turn finished" },
+      ],
+      [
+        { source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", content: "Quoted [Task tsk_test_bg_1]" },
+        { source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: "Quoted task finished" },
+      ],
+    ]) {
+      writeParent(entries);
+      const ambiguous = await adapter.inspect(baseTask);
+      assert.equal(ambiguous.status, "input_required");
+      assert.match(ambiguous.statusMessage, /无法确认/);
+    }
   } finally {
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }

@@ -16,6 +16,8 @@ import { pushViaCua, stopViaCua } from "../cua-push.js";
 import { resolveEngineDispatchDefaults } from "../model-catalog.js";
 import { resolveDshPermissionArgs } from "../permission-modes.js";
 import { isPidAlive, killProcessTree } from "../process-utils.js";
+import { detectQuotaSignal, formatQuotaSystemMessage } from "../quota-signal.js";
+import { TERMINAL_TASK_STATUSES } from "../store.js";
 import {
   ensureDshProjectRegistered,
   findMatchingDshWorkspaceId,
@@ -50,6 +52,212 @@ export function decodeBase64Url(value) {
   const pad = "=".repeat((4 - (str.length % 4)) % 4);
   const decoded = Buffer.from(str.replaceAll("-", "+").replaceAll("_", "/") + pad, "base64");
   return encodeBase64Url(decoded) === str ? decoded : null;
+}
+
+function dshEventFingerprint(record) {
+  try {
+    return createHash("sha256").update(JSON.stringify(record)).digest("hex");
+  } catch {
+    return "";
+  }
+}
+
+function dshTextFingerprint(value) {
+  const text = String(value || "").trim();
+  return text ? createHash("sha256").update(text).digest("hex") : "";
+}
+
+async function captureDshEventBaseline(server, sessionId, prompt, runFetch) {
+  const dshExpectedUserHash = dshTextFingerprint(prompt);
+  try {
+    const page = await callDshRpc(server, "session/events", {
+      request: { address: { kind: "session", sessionId }, maxMessages: 64 },
+    }, runFetch);
+    if (!Array.isArray(page?.records)) return { dshBaselineKnown: false, dshBaselineHashes: [], dshExpectedUserHash };
+    const hashes = page.records.map(dshEventFingerprint);
+    if (hashes.some((hash) => !hash)) return { dshBaselineKnown: false, dshBaselineHashes: [], dshExpectedUserHash };
+    return { dshBaselineKnown: true, dshBaselineHashes: hashes, dshExpectedUserHash };
+  } catch {
+    return { dshBaselineKnown: false, dshBaselineHashes: [], dshExpectedUserHash };
+  }
+}
+
+/**
+ * Direct HTTP adapter compatibility note (R06 fail-closed contract):
+ * DSH HTTP dispatch/pushMessage/steer require a valid persistent `taskId` and
+ * `store` (`getTask`/`updateTask`) so the pre-send baseline and `dshRequestId`
+ * are saved and read back before `session/prompt` is called. Direct callers
+ * without `taskId`/`store` fail closed with `issue: "delivery_persistence_failed"`
+ * before any prompt is transmitted.
+ */
+function persistDshBaseline(store, taskId, baseline, sessionId) {
+  try {
+    if (!taskId) throw new Error("Task identifier unavailable");
+    if (typeof store?.updateTask !== "function" || typeof store?.getTask !== "function") throw new Error("Task store unavailable");
+    const current = store.getTask(taskId);
+    if (!current || current.taskId !== taskId || TERMINAL_TASK_STATUSES.has(current.status)) throw new Error("Task missing or finished");
+    const written = store.updateTask(taskId, { ...baseline, sessionId, transport: "dsh_http" });
+    const saved = store.getTask(taskId);
+    const matches = (record) => record && record.taskId === taskId && !TERMINAL_TASK_STATUSES.has(record.status) &&
+      record.sessionId === sessionId && record.transport === "dsh_http" && record.dshRequestId === baseline.dshRequestId &&
+      record.dshBaselineKnown === baseline.dshBaselineKnown && record.dshExpectedUserHash === baseline.dshExpectedUserHash &&
+      Array.isArray(record.dshBaselineHashes) && JSON.stringify(record.dshBaselineHashes) === JSON.stringify(baseline.dshBaselineHashes);
+    if (!matches(written) || !matches(saved)) {
+      throw new Error("Task delivery state could not be verified");
+    }
+  } catch (cause) {
+    const error = new Error("Unable to persist DSH delivery state; message was not sent.");
+    error.issue = "delivery_persistence_failed";
+    error.cause = cause;
+    throw error;
+  }
+}
+
+export function extractDshNewReply(records, task) {
+  if (!task?.dshBaselineKnown || !task?.dshExpectedUserHash || !task?.dshRequestId || !Array.isArray(task.dshBaselineHashes) || !Array.isArray(records)) return "";
+  const baseline = new Set(task.dshBaselineHashes);
+  const eventType = (rec) => rec?.event?.type || rec?.type;
+  const eventMessage = (rec) => {
+    const type = eventType(rec);
+    const data = rec?.event?.data || rec?.data;
+    return rec?.message || data?.message || (type === "user/message" && data ? data : rec);
+  };
+  const isContextMessage = (msg) => ["agent-instructions", "runtime-context", "skill-catalog", "time-context"].includes(String(msg?.source?.kind || ""));
+  const messageText = (msg) => typeof msg?.content === "string" ? msg.content : (Array.isArray(msg?.content) ? msg.content : []).filter((part) => part?.type === "text" && part?.text).map((part) => part.text).join("\n");
+  if (records.some((rec) => eventType(rec) === "turn/start")) {
+    let matchingReply = null;
+    for (let start = 0; start < records.length; start += 1) {
+      if (eventType(records[start]) !== "turn/start") continue;
+      let end = start + 1;
+      while (end < records.length && eventType(records[end]) !== "turn/start") end += 1;
+      const users = [];
+      for (let i = start + 1; i < end; i += 1) {
+        const msg = eventMessage(records[i]);
+        if ((msg?.role === "user" || eventType(records[i]) === "user/message") && !isContextMessage(msg)) users.push({ index: i, msg });
+      }
+      const matching = users.filter(({ msg }) => msg?.source?.rpcId === task.dshRequestId);
+      if (matching.length > 0) {
+        if (matchingReply !== null || matching.length !== 1 || users.length !== 1) return "";
+        const { index, msg } = matching[0];
+        if (dshTextFingerprint(messageText(msg)) !== task.dshExpectedUserHash) return "";
+        if (baseline.size > 0 && !records.slice(0, index).some((rec) => baseline.has(dshEventFingerprint(rec)))) return "";
+        let reply = "";
+        for (let i = index + 1; i < end; i += 1) {
+          const msg = eventMessage(records[i]);
+          if (msg?.role === "assistant" || eventType(records[i]) === "assistant/message") {
+            const text = messageText(msg).trim();
+            if (text) reply = text.slice(0, 1200);
+          }
+        }
+        matchingReply = reply;
+      }
+      start = end - 1;
+    }
+    return matchingReply || "";
+  }
+  let candidate = "";
+  let matchedUser = false;
+  for (let i = records.length - 1; i >= 0; i -= 1) {
+    const rec = records[i];
+    const fingerprint = dshEventFingerprint(rec);
+    if (!fingerprint) return "";
+    if (baseline.has(fingerprint)) {
+      return matchedUser ? candidate : "";
+    }
+    const evtType = rec?.event?.type || rec?.type;
+    const evtData = rec?.event?.data || rec?.data;
+    const msg = rec?.message || evtData?.message || (evtType === "user/message" && evtData ? evtData : rec);
+    if (msg?.role === "user" || evtType === "user/message") {
+      if (isContextMessage(msg)) continue;
+      const parts = Array.isArray(msg?.content) ? msg.content : [];
+      const userText = typeof msg?.content === "string" ? msg.content : parts.filter((p) => p?.type === "text" && p?.text).map((p) => p.text).join("\n");
+      if (matchedUser || msg?.source?.rpcId !== task.dshRequestId || dshTextFingerprint(userText) !== task.dshExpectedUserHash) return "";
+      matchedUser = true;
+      continue;
+    }
+    if (!matchedUser && !candidate && (msg?.role === "assistant" || evtType === "assistant/message")) {
+      const parts = Array.isArray(msg?.content) ? msg.content : [];
+      const textPart = typeof msg?.content === "string"
+        ? msg.content.trim()
+        : parts.filter((p) => p?.type === "text" && p?.text).map((p) => p.text).join("\n").trim();
+      if (textPart) candidate = textPart.slice(0, 1200);
+    }
+  }
+  // A successfully captured empty history has no anchor to encounter.
+  return task.dshBaselineHashes.length === 0 && matchedUser ? candidate : "";
+}
+
+function inspectVerifiedDshTurnFailure(records, task) {
+  if (!task?.dshBaselineKnown || !task?.dshRequestId || !task?.dshExpectedUserHash || !Array.isArray(task.dshBaselineHashes) || !Array.isArray(records)) {
+    return { failed: false, errorPayload: null };
+  }
+  const baseline = new Set(task.dshBaselineHashes);
+  const typeOf = (record) => record?.event?.type || record?.type;
+  const dataOf = (record) => record?.event?.data || record?.data || {};
+  let matchedFailure = null;
+  let errorPayload = null;
+  for (let start = 0; start < records.length; start += 1) {
+    if (typeOf(records[start]) !== "turn/start") continue;
+    let end = start + 1;
+    while (end < records.length && typeOf(records[end]) !== "turn/start") end += 1;
+    const users = [];
+    for (let i = start + 1; i < end; i += 1) {
+      const data = dataOf(records[i]);
+      const message = records[i]?.message || data.message || data;
+      const sourceKind = String(message?.source?.kind || "");
+      if ((typeOf(records[i]) === "user/message" || message?.role === "user") && !["agent-instructions", "runtime-context", "skill-catalog", "time-context"].includes(sourceKind)) users.push({ index: i, message });
+    }
+    if (users.length === 1 && users[0].message?.source?.rpcId === task.dshRequestId) {
+      if (matchedFailure !== null) return { failed: false, errorPayload: null };
+      const { index, message } = users[0];
+      const content = typeof message.content === "string" ? message.content : (Array.isArray(message.content) ? message.content : []).filter((part) => part?.type === "text" && part?.text).map((part) => part.text).join("\n");
+      if (dshTextFingerprint(content) !== task.dshExpectedUserHash || baseline.has(dshEventFingerprint(records[index]))) return { failed: false, errorPayload: null };
+      if (baseline.size > 0 && !records.slice(0, index).some((record) => baseline.has(dshEventFingerprint(record)))) return { failed: false, errorPayload: null };
+      const turnSlice = records.slice(index + 1, end);
+      const endErrRecord = turnSlice.find((record) => typeOf(record) === "turn/end" && dataOf(record)?.reason?.kind === "error");
+      matchedFailure = Boolean(endErrRecord);
+      if (matchedFailure) {
+        const endData = dataOf(endErrRecord);
+        const turnErrRecord = turnSlice.find((record) => /^(?:error|turn\/error)$/i.test(String(typeOf(record) || "")));
+        errorPayload = endData?.error || endData?.reason || (turnErrRecord ? dataOf(turnErrRecord) : null) || endData;
+      }
+    }
+    start = end - 1;
+  }
+  return { failed: matchedFailure === true, errorPayload };
+}
+
+function hasVerifiedDshTurnFailure(records, task) {
+  return inspectVerifiedDshTurnFailure(records, task).failed;
+}
+
+function wrapDshHttpRpcFailure(err, { actionLabel = "dispatch", promptAttempted = false, model = "", taskId = null, store = null, explicitCuaFallbackOnHttpError = false } = {}) {
+  const dshHttpError = err instanceof Error ? err : new Error(String(err || "DSH HTTP RPC failed."));
+  if (taskId && store?.appendTaskOutput) {
+    try { store.appendTaskOutput(taskId, `[dsh_http] ${actionLabel} RPC failed: ${dshHttpError.message}\n`); } catch {}
+  }
+  const quota = detectQuotaSignal(dshHttpError.message, { engine: "dsh", model, errorContext: true, nowMs: Date.now() });
+  const quotaMsg = quota ? formatQuotaSystemMessage(quota) : "";
+  if (quotaMsg && taskId && store?.appendTaskOutput) {
+    try { store.appendTaskOutput(taskId, `\n[system] ${quotaMsg}\n`); } catch {}
+  }
+  if (!explicitCuaFallbackOnHttpError || dshHttpError.issue === "delivery_persistence_failed" || promptAttempted || quota) {
+    const wrapped = new Error(quotaMsg && !promptAttempted ? quotaMsg : `DSH HTTP RPC failed: ${dshHttpError.message}`);
+    wrapped.code = "DSH_HTTP_RPC_FAILED";
+    wrapped.cause = dshHttpError;
+    if (quota) wrapped.quota = quota;
+    if (dshHttpError.issue === "delivery_persistence_failed") {
+      wrapped.issue = dshHttpError.issue;
+    } else if (promptAttempted) {
+      wrapped.issue = "delivery_outcome_unknown";
+      wrapped.nextStep = "Check the target session before retrying; the message may already be delivered.";
+    } else if (quota) {
+      wrapped.issue = "quota_exhausted";
+      wrapped.nextStep = "请更换模型或等待恢复后重试。";
+    }
+    throw wrapped;
+  }
+  return dshHttpError;
 }
 
 export function resolveDshHome(dshHomeOverride, { env = process.env, home = os.homedir() } = {}) {
@@ -279,7 +487,7 @@ export async function callDshRpc(server, method, args, runFetch, { timeoutMs = 8
   let res = await sendOnce(initialCookie);
   if ((res.status === 401 || res.status === 403) && cacheKey) {
     DSH_COOKIE_CACHE.delete(cacheKey);
-    if (usedCachedCookie) {
+    if (usedCachedCookie && method !== "session/prompt") {
       const retryNow = Math.max(Date.now(), (existingCached?.issuedAt || 0) + 1001);
       const freshCookie = mintDshAuthCookie(server.authority, server.secret, retryNow);
       res = await sendOnce(freshCookie);
@@ -298,7 +506,9 @@ export async function callDshRpc(server, method, args, runFetch, { timeoutMs = 8
   if (!json.result.ok) {
     const code = json.result.error?.code || "dsh/rpc-error";
     const msg = json.result.error?.message || "DSH RPC failed";
-    throw new Error(`${code}: ${msg}`);
+    const error = new Error(`${code}: ${msg}`);
+    error.dshRpcCode = code;
+    throw error;
   }
   return json.result.value;
 }
@@ -610,6 +820,7 @@ export function createDshAdapter({
       const server = await probeDshServer();
       let dshHttpError = null;
       if (server) {
+        let promptAttempted = false;
         try {
           let workspaceId = "";
           if (targetCwd) {
@@ -625,12 +836,15 @@ export function createDshAdapter({
           if (!sessionId) {
             throw new Error("DSH HTTP RPC session/create returned an empty sessionId.");
           }
+          const baseline = { ...(await captureDshEventBaseline(server, sessionId, prompt, runFetch)), dshRequestId: randomUUID() };
+          persistDshBaseline(store, taskId, baseline, sessionId);
+          promptAttempted = true;
           await callDshRpc(
             server,
             "session/prompt",
             {
               request: {
-                requestId: randomUUID(),
+                requestId: baseline.dshRequestId,
                 sessionId,
                 mode: "queue",
                 ...(cleanModel ? { model: cleanModel } : {}),
@@ -647,18 +861,17 @@ export function createDshAdapter({
             remoteStopSupported: true,
             transport: "dsh_http",
             foregroundVisible: true,
+            baseline,
           };
         } catch (err) {
-          dshHttpError = err instanceof Error ? err : new Error(String(err || "DSH HTTP RPC failed."));
-          if (taskId && store?.appendTaskOutput) {
-            store.appendTaskOutput(taskId, `[dsh_http] dispatch RPC failed: ${dshHttpError.message}\n`);
-          }
-          if (!explicitCuaFallbackOnHttpError) {
-            const wrapped = new Error(`DSH HTTP RPC failed: ${dshHttpError.message}`);
-            wrapped.code = "DSH_HTTP_RPC_FAILED";
-            wrapped.cause = dshHttpError;
-            throw wrapped;
-          }
+          dshHttpError = wrapDshHttpRpcFailure(err, {
+            actionLabel: "dispatch",
+            promptAttempted,
+            model: cleanModel,
+            taskId,
+            store,
+            explicitCuaFallbackOnHttpError,
+          });
         }
       }
 
@@ -743,6 +956,7 @@ export function createDshAdapter({
       const server = await probeDshServer();
       let dshHttpError = null;
       if (server) {
+        let promptAttempted = false;
         try {
           const listRes = await callDshRpc(server, "session/list", { _request: {} }, runFetch).catch(() => null);
           const liveItems = Array.isArray(listRes?.items) ? listRes.items : [];
@@ -781,53 +995,37 @@ export function createDshAdapter({
           if (!sessionId) {
             throw new Error("DSH HTTP RPC session/create returned an empty sessionId.");
           }
+          const baseline = { ...(await captureDshEventBaseline(server, sessionId, message, runFetch)), dshRequestId: randomUUID() };
+          persistDshBaseline(store, taskId, baseline, sessionId);
           const wantSteer = deliveryMode === "steer";
           let usedSteer = false;
           let steerStrategy = "";
+          promptAttempted = true;
           if (wantSteer) {
-            try {
-              await callDshRpc(
-                server,
-                "session/prompt",
-                {
-                  request: {
-                    requestId: randomUUID(),
-                    sessionId,
-                    mode: "steer",
-                    ...(cleanModel ? { model: cleanModel } : {}),
-                    content: [{ type: "text", text: message }],
-                    clientTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
-                  },
+            await callDshRpc(
+              server,
+              "session/prompt",
+              {
+                request: {
+                  requestId: baseline.dshRequestId,
+                  sessionId,
+                  mode: "steer",
+                  ...(cleanModel ? { model: cleanModel } : {}),
+                  content: [{ type: "text", text: message }],
+                  clientTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
                 },
-                runFetch
-              );
-              usedSteer = true;
-              steerStrategy = "dsh_steer";
-            } catch {
-              await callDshRpc(
-                server,
-                "session/prompt",
-                {
-                  request: {
-                    requestId: randomUUID(),
-                    sessionId,
-                    mode: "queue",
-                    ...(cleanModel ? { model: cleanModel } : {}),
-                    content: [{ type: "text", text: message }],
-                    clientTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
-                  },
-                },
-                runFetch
-              );
-              steerStrategy = "dsh_queue_fallback";
-            }
+              },
+              runFetch
+            );
+            usedSteer = true;
+            steerStrategy = "dsh_steer";
           } else {
             await callDshRpc(
               server,
               "session/prompt",
               {
                 request: {
-                  requestId: randomUUID(),
+                  requestId: baseline.dshRequestId,
                   sessionId,
                   mode: "queue",
                   ...(cleanModel ? { model: cleanModel } : {}),
@@ -856,21 +1054,20 @@ export function createDshAdapter({
             transport: "dsh_http",
             foregroundVisible: true,
             remoteStopSupported: true,
+            baseline,
             output: usedSteer
               ? `Steered DSH foreground session ${sessionId}`
               : `Queued message for DSH foreground session ${sessionId}`,
           };
         } catch (err) {
-          dshHttpError = err instanceof Error ? err : new Error(String(err || "DSH HTTP RPC failed."));
-          if (taskId && store?.appendTaskOutput) {
-            store.appendTaskOutput(taskId, `[dsh_http] pushMessage RPC failed: ${dshHttpError.message}\n`);
-          }
-          if (!explicitCuaFallbackOnHttpError) {
-            const wrapped = new Error(`DSH HTTP RPC failed: ${dshHttpError.message}`);
-            wrapped.code = "DSH_HTTP_RPC_FAILED";
-            wrapped.cause = dshHttpError;
-            throw wrapped;
-          }
+          dshHttpError = wrapDshHttpRpcFailure(err, {
+            actionLabel: "pushMessage",
+            promptAttempted,
+            model: cleanModel,
+            taskId,
+            store,
+            explicitCuaFallbackOnHttpError,
+          });
         }
       }
 
@@ -938,7 +1135,7 @@ export function createDshAdapter({
       };
     },
     async inspect(task) {
-      if (task.status === "working" && task.transport === "dsh_http" && task.sessionId) {
+      if ((task.status === "working" || (task.status === "input_required" && task.dshReplyUnverified)) && task.transport === "dsh_http" && task.sessionId) {
         const server = await probeDshServer();
         if (server) {
           try {
@@ -966,11 +1163,12 @@ export function createDshAdapter({
               return {
                 status: "input_required",
                 statusMessage: dshApproval.summary || "DSH waiting for approval or user answer",
+                dshReplyUnverified: false,
                 inputRequests: { dsh_approval: dshApproval },
               };
             }
             if (st && !st.running && (!Array.isArray(st.queue) || st.queue.length === 0)) {
-              let summary = "";
+              let records;
               try {
                 const page = await callDshRpc(
                   server,
@@ -978,31 +1176,33 @@ export function createDshAdapter({
                   { request: { address: { kind: "session", sessionId: task.sessionId }, maxMessages: 64 } },
                   runFetch
                 );
-                const records = Array.isArray(page?.records) ? page.records : [];
-                for (let i = records.length - 1; i >= 0; i -= 1) {
-                  const rec = records[i];
-                  const evtType = rec?.event?.type || rec?.type;
-                  const evtData = rec?.event?.data || rec?.data;
-                  const msg = rec?.message || evtData?.message || rec;
-                  if (msg?.role === "assistant" || evtType === "assistant/message") {
-                    const parts = Array.isArray(msg?.content) ? msg.content : [];
-                    const textPart =
-                      typeof msg?.content === "string"
-                        ? msg.content.trim()
-                        : parts.filter((p) => p?.type === "text" && p?.text).map((p) => p.text).join("\n");
-                    if (textPart) {
-                      summary = textPart.slice(0, 1200);
-                      break;
-                    }
-                  }
-                }
+                if (!Array.isArray(page?.records)) return null;
+                records = page.records;
               } catch {
-                // Events read is optional.
+                return null;
+              }
+              const failureInfo = inspectVerifiedDshTurnFailure(records, task);
+              if (failureInfo.failed) {
+                const quota = failureInfo.errorPayload
+                  ? detectQuotaSignal(failureInfo.errorPayload, { engine: "dsh", model: task.model, errorContext: true, nowMs: Date.now() })
+                  : null;
+                const message = quota ? formatQuotaSystemMessage(quota) : "DSH turn failed; inspect the target session for details.";
+                return { status: "failed", statusMessage: message, dshReplyUnverified: false, error: { code: -32000, message, ...(quota ? { quota } : {}) } };
+              }
+              const summary = extractDshNewReply(records, task);
+              if (!summary) {
+                return {
+                  status: "input_required",
+                  statusMessage: "DSH reply could not be verified; check the target session before retrying.",
+                  dshReplyUnverified: true,
+                };
               }
               return {
                 status: "completed",
-                statusMessage: summary || "DSH foreground turn completed",
-                result: { summary: summary || "DSH foreground turn completed", sessionId: task.sessionId },
+                statusMessage: summary,
+                dshReplyUnverified: false,
+                error: null,
+                result: { summary, sessionId: task.sessionId },
               };
             }
           } catch {

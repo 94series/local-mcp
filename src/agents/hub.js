@@ -1,7 +1,23 @@
 import { EventEmitter } from "node:events";
+import { randomUUID } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { AgentStore, DEFAULT_TASK_TTL_MS, TERMINAL_TASK_STATUSES } from "./store.js";
+import { detectQuotaSignal, exhaustedQuotaForModel, formatQuotaSystemMessage } from "./quota-signal.js";
+
+export function markTaskResultUnverified(store, task, reason = "") {
+  if (!task?.taskId) return task;
+  const current = store.getTask(task.taskId);
+  if (!current || current.status !== "working") return current;
+  const message = reason || "同一会话中的其他任务已结束，但无法确认此任务的结果。请检查会话后报告此任务的结果。";
+  store.appendTaskOutput(task.taskId, `\n[system] ${message}\n`);
+  return store.updateTask(task.taskId, {
+    status: "input_required",
+    statusMessage: message,
+    pid: null,
+    inputRequests: { result_verification: { kind: "result_verification", requestId: randomUUID(), taskId: task.taskId, summary: message } },
+  });
+}
 import {
   createOrRegisterAgentProject,
   discoverAgentProjects,
@@ -893,12 +909,7 @@ export class AgentHub {
       const liveAcp = Boolean(this.acpManager?.hasTask?.(task.taskId));
 
       if (hasPid && !alivePid && task.engine !== "custom") {
-        this.store.updateTask(task.taskId, {
-          status: "failed",
-          statusMessage: "Task process no longer running after server restart",
-          pid: null,
-          error: { code: -32000, message: "Background CLI process terminated while server was offline." },
-        });
+        markTaskResultUnverified(this.store, task, "任务进程已退出，最终结果无法确认。请先检查执行记录，再决定是否回报结果或重试。");
         continue;
       }
 
@@ -921,12 +932,7 @@ export class AgentHub {
         continue;
       }
       if (atStartup && task.status === "working" && newerCompleted && !alivePid && !liveAcp) {
-        this.store.updateTask(task.taskId, {
-          status: "completed",
-          statusMessage: "Superseded by newer completed task on the same session",
-          pid: null,
-          result: { summary: newerCompleted.result?.summary || "Superseded by newer completed task", sessionId: task.sessionId || "" },
-        });
+        markTaskResultUnverified(this.store, task);
       }
     }
 
@@ -1710,9 +1716,16 @@ export class AgentHub {
           }
         }
 
-        // Session is now idle: pop FIFO item and dispatch immediately!
+        // Session is now idle: pop FIFO item and check quota before dispatching!
         queue.shift();
         if (queue.length === 0) this._sessionQueues.delete(queueKey);
+
+        try {
+          await this._checkQuotaBeforeDispatch(spec.engine, spec.model || "");
+        } catch (quotaErr) {
+          this._recordQuotaFailureOnTask(nextTaskId, quotaErr, { engine: spec.engine, model: spec.model || "" });
+          continue;
+        }
 
         const freshBaseline =
           !spec.useAcp && typeof provider?.captureBaseline === "function" && spec.sessionId
@@ -1792,12 +1805,17 @@ export class AgentHub {
           });
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err || "");
-          this.store.updateTask(nextTaskId, {
-            status: "failed",
-            statusMessage: msg || "Queued delivery failed",
-            pid: null,
-            error: { code: -32000, message: msg || "Queued delivery failed" },
-          });
+          if (["delivery_outcome_unknown", "delivery_persistence_failed"].includes(err?.issue)) {
+            try {
+              this.store.updateTask(nextTaskId, {
+                status: err.issue === "delivery_outcome_unknown" ? "input_required" : "failed",
+                statusMessage: msg || "Queued delivery requires review",
+                pid: null,
+              });
+            } catch {}
+            return false;
+          }
+          this._recordQuotaFailureOnTask(nextTaskId, err, { engine: spec.engine, model: spec.model || "", defaultMessage: "Queued delivery failed" });
           // Continue loop so next queued task is not stranded by an isolated error if session is idle.
           continue;
         }
@@ -2439,17 +2457,84 @@ export class AgentHub {
       return pushRes;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err || "");
-      this.store.updateTask(task.taskId, {
-        pushing: false,
-        status: "failed",
-        statusMessage: msg || "Provider delivery failed",
-        pid: null,
-      });
+      const quota =
+        err?.quota ||
+        detectQuotaSignal(msg, { engine: task?.engine, model: params?.model || task?.model, errorContext: true, nowMs: Date.now() });
+      const quotaMsg = quota ? (/额度不足或请求受限/.test(msg) ? msg : formatQuotaSystemMessage(quota)) : "";
+      if (quotaMsg && task?.taskId) {
+        try { this.store.appendTaskOutput(task.taskId, `\n[system] ${quotaMsg}\n`); } catch {}
+      }
+      try {
+        this.store.updateTask(task.taskId, {
+          pushing: false,
+          status: err?.issue === "delivery_outcome_unknown" ? "input_required" : "failed",
+          statusMessage: quotaMsg || msg || "Provider delivery failed",
+          pid: null,
+          ...(err?.issue !== "delivery_outcome_unknown"
+            ? { error: { code: -32000, message: quotaMsg || msg || "Provider delivery failed", ...(quota ? { quota } : {}) } }
+            : {}),
+        });
+      } catch (storeError) {
+        if (!["delivery_outcome_unknown", "delivery_persistence_failed"].includes(err?.issue)) throw storeError;
+      }
       if (err && typeof err === "object" && (err.issue || err.nextStep)) {
+        if (quota && !err.quota) err.quota = quota;
         throw err;
+      }
+      if (quota) {
+        const quotaErr = createStructuredError(quotaMsg, {
+          engine: task?.engine || "",
+          issue: "quota_exhausted",
+          nextStep: "请更换模型或等待恢复后重试。",
+        });
+        quotaErr.quota = quota;
+        throw quotaErr;
       }
       throw new Error(`Provider delivery failed for task ${task.taskId}.`);
     }
+  }
+
+  async _checkQuotaBeforeDispatch(targetEngine, model = "") {
+    if (!targetEngine || targetEngine === "auto") return;
+    const effectiveModel = String(model || "").trim() || resolveEngineDefaultModelOverride(targetEngine, this._getEffectiveEnv());
+    if (!effectiveModel || !this.quotaService?.getCompactQuotaMap) return;
+    const quotas = await this.quotaService.getCompactQuotaMap({ maxWaitMs: this.quotaWaitMs }).catch(() => new Map());
+    const signal = exhaustedQuotaForModel(quotas.get(targetEngine), targetEngine, effectiveModel);
+    if (!signal) return;
+    const message = formatQuotaSystemMessage(signal);
+    const err = createStructuredError(message, { engine: targetEngine, issue: "quota_exhausted", nextStep: "请更换模型或等待恢复后重试。" });
+    err.quota = signal;
+    throw err;
+  }
+
+  _recordQuotaFailureOnTask(taskId, err, { engine = "", model = "", defaultMessage = "Task failed" } = {}) {
+    const rawMsg = err instanceof Error ? err.message : String(err || "");
+    const quota = err?.quota || detectQuotaSignal(rawMsg, { engine, model, errorContext: true, nowMs: Date.now() });
+    const message = quota
+      ? (/额度不足或请求受限/.test(rawMsg) ? rawMsg : formatQuotaSystemMessage(quota))
+      : rawMsg || defaultMessage;
+    if (quota && taskId) {
+      try { this.store.appendTaskOutput(taskId, `\n[system] ${message}\n`); } catch {}
+    }
+    try {
+      const updated = this.store.updateTask(taskId, {
+        status: "failed",
+        statusMessage: message,
+        pid: null,
+        error: { code: -32000, message, ...(quota ? { quota } : {}) },
+      });
+      if (updated?.targetAgent) this._syncRegisteredAgentStatus(updated.targetAgent);
+      this.emitChange({
+        type: "task_updated",
+        taskId,
+        engine: updated?.engine || engine || "",
+        sessionId: updated?.sessionId || "",
+        status: "failed",
+        uiStatus: "error",
+        ...(quota ? { quota } : {}),
+      });
+    } catch {}
+    return { quota, message };
   }
 
   async manageProject(
@@ -2667,6 +2752,11 @@ export class AgentHub {
     const forceNewSession = Boolean(new_session);
     const resolvedSpec = this._resolveTargetSpec({ cleanTarget, cleanEngine, forceNewSession });
     const registeredTarget = resolvedSpec.kind === "registered" ? resolvedSpec.registeredTarget : null;
+    const checkQuotaBeforeDispatch = async (targetEngine) => this._checkQuotaBeforeDispatch(targetEngine, model);
+    if (resolvedSpec.kind === "session" || resolvedSpec.kind === "engine" || registeredTarget?.engine) {
+      const targetEngine = registeredTarget ? normalizeEngineName(registeredTarget.engine) : resolvedSpec.engine;
+      if (targetEngine && targetEngine !== "auto") await checkQuotaBeforeDispatch(targetEngine);
+    }
     if (registeredTarget?.workspace) await this.resolveAllowedCwd(registeredTarget.workspace);
     const strictProjectWindow = Boolean(String(project || "").trim() || String(cwd || "").trim() || registeredTarget?.workspace);
 
@@ -2870,7 +2960,18 @@ export class AgentHub {
               taskId: steerTask.taskId,
               store: this.store,
             })
-            .catch(() => ({ supported: false, reason: "steer_call_failed" }));
+            .catch((err) => {
+              if (["delivery_outcome_unknown", "delivery_persistence_failed"].includes(err?.issue)) {
+                try {
+                  this.store.updateTask(steerTask.taskId, {
+                    status: err.issue === "delivery_outcome_unknown" ? "input_required" : "failed",
+                    statusMessage: err.issue === "delivery_outcome_unknown" ? "Delivery outcome unknown; check the target session before retrying" : "Delivery state could not be saved; message was not sent",
+                  });
+                } catch {}
+                throw err;
+              }
+              return { supported: false, reason: "steer_call_failed" };
+            });
 
           if (steerRes && steerRes.supported !== false && steerRes.delivered) {
             const latestSteerTask = this.store.getTask(steerTask.taskId) || steerTask;
@@ -2980,6 +3081,7 @@ export class AgentHub {
             fromSession: resolvedFromSession,
             replyTo: resolvedReplyTo,
             sessionId: effectiveTargetId,
+            model,
             title: regTitle,
             prompt,
             cwd: regCwd,
@@ -3129,6 +3231,7 @@ export class AgentHub {
           fromSession: resolvedFromSession,
           replyTo: resolvedReplyTo,
           sessionId: sessionSpec.sessionId,
+          model,
           title: title || "Follow-up task",
           prompt,
           cwd: effectiveSessionCwd,
@@ -3256,6 +3359,7 @@ export class AgentHub {
           { engine: requestedEngine, issue: availability.issue, nextStep: availability.nextStep }
         );
       }
+      if (requestedEngine === "auto") await checkQuotaBeforeDispatch(resolvedEngine);
       const provider = this.providers.get(resolvedEngine);
       if (typeof provider.refreshProbe === "function") {
         const preProbe = provider.probe?.();
@@ -3297,6 +3401,7 @@ export class AgentHub {
 
       task = this.store.createTask({
         engine: resolvedEngine,
+        model: String(model || "").trim() || resolveEngineDefaultModelOverride(resolvedEngine, this._getEffectiveEnv()),
         targetAgent: registeredTarget?.agentId || resolvedEngine,
         fromAgent: resolvedFromAgent,
         fromSession: resolvedFromSession,
@@ -3378,6 +3483,12 @@ export class AgentHub {
             remoteStopSupported:
               launched.remoteStopSupported !== undefined ? launched.remoteStopSupported : task.remoteStopSupported,
           });
+          if (launched.needsResultVerification) {
+            const action = task.sessionId
+              ? "请先检查目标会话，再决定是否重试或回报结果。"
+              : `请先检查目标界面。确认结果后可调用 agent_result(task_id="${task.taskId}", action="complete", result_text="核查结果") 回报；不要盲目重复派发。`;
+            task = markTaskResultUnverified(this.store, task, `已尝试向目标界面发送消息，送达和任务结果尚未确认。${action}`) || task;
+          }
         }
         if (task.sessionId) {
           this._recordSessionIndex({
@@ -3397,12 +3508,34 @@ export class AgentHub {
           });
         }
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        task = this.store.updateTask(task.taskId, {
-          status: "failed",
-          statusMessage: message,
-          error: { code: -32000, message },
-        });
+        const rawMessage = err instanceof Error ? err.message : String(err);
+        const quota =
+          err?.quota ||
+          detectQuotaSignal(rawMessage, { engine: resolvedEngine, model: effectiveDispatchModel, errorContext: true, nowMs: Date.now() });
+        const message = quota
+          ? (/额度不足或请求受限/.test(rawMessage) ? rawMessage : formatQuotaSystemMessage(quota))
+          : rawMessage;
+        if (quota) {
+          try { this.store.appendTaskOutput(task.taskId, `\n[system] ${message}\n`); } catch {}
+        }
+        try {
+          task = this.store.updateTask(task.taskId, {
+            status: err?.issue === "delivery_outcome_unknown" ? "input_required" : "failed",
+            statusMessage: message,
+            ...(err?.issue !== "delivery_outcome_unknown" ? { error: { code: -32000, message, ...(quota ? { quota } : {}) } } : {}),
+          });
+        } catch (storeError) {
+          if (!["delivery_outcome_unknown", "delivery_persistence_failed"].includes(err?.issue)) throw storeError;
+        }
+        if (quota && !err?.issue) {
+          const quotaErr = createStructuredError(message, {
+            engine: resolvedEngine,
+            issue: "quota_exhausted",
+            nextStep: "请更换模型或等待恢复后重试。",
+          });
+          quotaErr.quota = quota;
+          throw quotaErr;
+        }
         throw err;
       }
     }
@@ -3545,6 +3678,7 @@ export class AgentHub {
     let task = this.store.getTask(taskId);
     if (!task) return null;
     if (TERMINAL_TASK_STATUSES.has(task.status)) return task;
+    if (task.status === "input_required" && task.inputRequests?.result_verification) return task;
     if (task.status === "queued" || task.pushing) return task;
     if (task.transport === "acp" || this.acpManager.hasTask(task.taskId)) {
       return task;
@@ -3569,7 +3703,22 @@ export class AgentHub {
         } finally {
           this._inspectingTasks.delete(taskId);
         }
+        const latest = this.store.getTask(taskId);
+        const newInputRequest = latest?.status === "input_required" &&
+          (current.status !== "input_required" || JSON.stringify(latest.inputRequests || null) !== JSON.stringify(current.inputRequests || null));
+        if (latest && (TERMINAL_TASK_STATUSES.has(latest.status) || latest.inputRequests?.result_verification || newInputRequest)) {
+          return latest;
+        }
         if (inspected) {
+          if (inspected.unattributedQuota && inspected.unattributedQuota.rawExcerpt !== current.unattributedQuota?.rawExcerpt) {
+            this.store.appendTaskOutput(taskId, `\n[system] ${inspected.unattributedQuotaMessage}\n`);
+          }
+          if (inspected.inputRequests?.result_verification && !current.inputRequests?.result_verification) {
+            this.store.appendTaskOutput(taskId, `\n[system] ${inspected.statusMessage}\n`);
+          }
+          if (inspected.status === "failed" && inspected.error?.message && (current.engine === "antigravity" || inspected.error?.quota)) {
+            this.store.appendTaskOutput(taskId, `\n[system] ${inspected.error.message}\n`);
+          }
           if (current.transport === "codex_desktop_wake" && inspected.status === "completed" && inspected.result?.summary) {
             this.store.appendTaskOutput(taskId, inspected.result.summary);
           }
@@ -3609,6 +3758,7 @@ export class AgentHub {
       status: task.status,
       uiStatus: formatTaskUiStatus(task),
       statusMessage: task.statusMessage,
+      ...(task.dshReplyUnverified ? { issue: "DSH_REPLY_UNVERIFIED" } : {}),
       createdAt: task.createdAt,
       lastUpdatedAt: task.lastUpdatedAt,
       ttlMs: task.ttlMs,
@@ -3663,12 +3813,17 @@ export class AgentHub {
       from_agent = "",
       from_session = "",
     },
-    { caller = null } = {}
+    { caller = null, requireResultVerification = null } = {}
   ) {
     const { resolvedFromAgent } = resolveCallerOrigin({ from_agent, from_session }, caller);
     let task = this.store.getTask(task_id);
     if (!task) {
       throw new Error(`Task not found or expired: ${task_id}`);
+    }
+    if (requireResultVerification && (task.status !== "input_required" || !task.inputRequests?.result_verification?.requestId ||
+        task.inputRequests.result_verification.requestId !== requireResultVerification.requestId ||
+        task.engine !== requireResultVerification.engine || task.sessionId !== requireResultVerification.sessionId)) {
+      throw new Error("待核查任务状态已改变或不属于此会话");
     }
 
     if (action === "cancel") {
@@ -3718,15 +3873,17 @@ export class AgentHub {
       if (TERMINAL_TASK_STATUSES.has(task.status)) {
         throw new Error(`Task ${task.taskId} is already in terminal state '${task.status}'.`);
       }
-      if (result_text) {
-        this.store.appendTaskOutput(task.taskId, `${result_text}\n`);
+      if (action === "complete" && !String(result_text || "").trim() && !String(message || "").trim()) {
+        throw new Error("完成任务需要提供结果或说明。");
       }
+      const reportedOutput = String(result_text || "").trim() ? result_text : action === "complete" ? message : "";
+      if (reportedOutput) this.store.appendTaskOutput(task.taskId, `${reportedOutput}\n`);
       const patch =
         action === "complete"
           ? {
               status: "completed",
               statusMessage: message || "Completed by target agent",
-              result: { summary: result_text || message || "Completed" },
+              result: { summary: reportedOutput },
             }
           : action === "fail"
           ? {
@@ -3757,9 +3914,15 @@ export class AgentHub {
           delivery: "inbox",
         });
       }
-      await this.audit({ tool: "agent_result", action, taskId: task.taskId, status: task.status });
+      let auditWarning = false;
+      try {
+        await this.audit({ tool: "agent_result", action, taskId: task.taskId, status: task.status });
+      } catch (err) {
+        if (!requireResultVerification) throw err;
+        auditWarning = true;
+      }
       return this._withPiggyback(
-        this._withLogSummary({ ok: true, action, task: this._formatTaskView(task) }, task),
+        this._withLogSummary({ ok: true, action, task: this._formatTaskView(task), ...(auditWarning ? { auditWarning: true } : {}) }, task),
         resolvedFromAgent
       );
     }
@@ -4136,6 +4299,63 @@ export class AgentHub {
 
     let pushBaseline = null;
     let pushPid = null;
+    let dshDeliveryTask = null;
+    const dshDeliveryContext = () => {
+      if (pushEngine !== "dsh") return {};
+      if (shouldResumeTask) return { taskId: task_id, store: this.store };
+      try {
+        if (!dshDeliveryTask) {
+          const created = this.store.createTask({
+            engine: "dsh",
+            targetAgent: reg ? reg.agentId : formatShortAgentId(pushEngine, pushTargetId || cleanTo),
+            fromAgent: resolvedFromAgent,
+            fromSession: resolvedFromSession,
+            replyTo: resolvedReplyTo,
+            sessionId: pushTargetId,
+            title: title || "DSH notification",
+            prompt: message,
+            cwd: effectivePushCwd,
+          });
+          const saved = created?.taskId ? this.store.getTask(created.taskId) : null;
+          if (!saved || saved.taskId !== created.taskId || TERMINAL_TASK_STATUSES.has(saved.status)) throw new Error("Task creation could not be verified");
+          dshDeliveryTask = saved;
+        }
+        return { taskId: dshDeliveryTask.taskId, store: this.store };
+      } catch (cause) {
+        const error = new Error("Unable to save DSH delivery task; message was not sent.");
+        error.issue = "delivery_persistence_failed";
+        error.cause = cause;
+        throw error;
+      }
+    };
+    const markDshDeliveryError = (err) => {
+      if (!dshDeliveryTask) return;
+      err.taskId = dshDeliveryTask.taskId;
+      try {
+        this.store.updateTask(dshDeliveryTask.taskId, {
+          status: err.issue === "delivery_outcome_unknown" ? "input_required" : "failed",
+          statusMessage: err.issue === "delivery_outcome_unknown" ? "Delivery outcome unknown; check the target session before retrying" : "Delivery state could not be saved; message was not sent",
+        });
+      } catch {}
+    };
+    const completeDshDeliveryTask = (sessionId) => {
+      if (!dshDeliveryTask) return;
+      try {
+        const saved = this.store.updateTask(dshDeliveryTask.taskId, {
+          status: "completed",
+          statusMessage: "DSH notification accepted",
+          result: { summary: "DSH notification accepted", ...(sessionId ? { sessionId } : {}) },
+        });
+        if (!saved || saved.status !== "completed") throw new Error("Task acknowledgement could not be saved");
+        dshDeliveryTask = saved;
+      } catch (cause) {
+        const error = new Error("DSH accepted the notification but its task state could not be saved; check the session before retrying.");
+        error.issue = "delivery_outcome_unknown";
+        error.taskId = dshDeliveryTask.taskId;
+        error.cause = cause;
+        throw error;
+      }
+    };
     if (provider) {
       const shouldCheckLiveState =
         effectiveDeliveryMode === "steer" ||
@@ -4174,11 +4394,19 @@ export class AgentHub {
               strictProjectWindow: Boolean(resolvedCwd || reg?.workspace),
               asUser: as_user !== false,
               fromAgent: resolvedFromAgent || "",
+              ...dshDeliveryContext(),
               ...(pushSessCtx?.bin ? { bin: pushSessCtx.bin } : {}),
               ...(pushSessCtx?.env ? { env: pushSessCtx.env } : {}),
             })
-            .catch(() => ({ supported: false, reason: "steer_call_failed" }));
+            .catch((err) => {
+              if (["delivery_outcome_unknown", "delivery_persistence_failed"].includes(err?.issue)) {
+                markDshDeliveryError(err);
+                throw err;
+              }
+              return { supported: false, reason: "steer_call_failed" };
+            });
           if (steerRes && steerRes.supported !== false && steerRes.delivered) {
+            completeDshDeliveryTask(steerRes.sessionId || pushTargetId);
             delivery = "push";
             pushOutput = steerRes.output || "";
             pushPid = steerRes.pid || null;
@@ -4192,6 +4420,10 @@ export class AgentHub {
           }
         }
         if (!handledBySteerOrQueue) {
+          if (dshDeliveryTask) {
+            this.store.updateTask(dshDeliveryTask.taskId, { status: "cancelled", statusMessage: "Steer not sent; using queue fallback" });
+            dshDeliveryTask = null;
+          }
           handledBySteerOrQueue = enqueueNotifyFallback({
             priority: "high",
             fallbackReason: "priority_queue",
@@ -4287,9 +4519,9 @@ export class AgentHub {
             fromAgent: resolvedFromAgent || "",
             ...(pushSessCtx?.bin ? { bin: pushSessCtx.bin } : {}),
             ...(pushSessCtx?.env ? { env: pushSessCtx.env } : {}),
-            taskId: shouldResumeTask ? task_id : undefined,
-            store: shouldResumeTask ? this.store : undefined,
+            ...(pushEngine === "dsh" ? dshDeliveryContext() : { taskId: shouldResumeTask ? task_id : undefined, store: shouldResumeTask ? this.store : undefined }),
           });
+          completeDshDeliveryTask(pushRes?.sessionId || pushTargetId);
           delivery = "push";
           pushOutput = pushRes?.output || "";
           pushPid = pushRes?.pid || null;
@@ -4313,14 +4545,33 @@ export class AgentHub {
               ? pushRes.baseline
               : preBaseline;
         } catch (err) {
+          const rawMsg = err instanceof Error ? err.message : String(err || "");
+          const quota =
+            err?.quota ||
+            detectQuotaSignal(rawMsg, { engine: pushEngine, errorContext: true, nowMs: Date.now() });
           if (
             err?.issue === "invalid_session_id" ||
             err?.issue === "session_not_found" ||
-            err?.issue === "ambiguous_session_id"
+            err?.issue === "ambiguous_session_id" ||
+            err?.issue === "delivery_outcome_unknown" ||
+            err?.issue === "delivery_persistence_failed" ||
+            err?.issue === "quota_exhausted" ||
+            quota
           ) {
+            markDshDeliveryError(err);
+            if (quota && !err?.issue) {
+              const quotaMsg = /额度不足或请求受限/.test(rawMsg) ? rawMsg : formatQuotaSystemMessage(quota);
+              const quotaErr = createStructuredError(quotaMsg, {
+                engine: pushEngine,
+                issue: "quota_exhausted",
+                nextStep: "请更换模型或等待恢复后重试。",
+              });
+              quotaErr.quota = quota;
+              throw quotaErr;
+            }
             throw err;
           }
-          pushError = err instanceof Error ? err.message : String(err);
+          pushError = rawMsg;
           delivery = "inbox_fallback";
         }
       } else if (!handledBySteerOrQueue) {
@@ -4343,7 +4594,7 @@ export class AgentHub {
       });
     }
 
-    let updatedTask = queuedTask;
+    let updatedTask = queuedTask || (dshDeliveryTask && delivery === "push" ? this.store.getTask(dshDeliveryTask.taskId) : null);
     if (shouldResumeTask && delivery !== "queue") {
       updatedTask = this.store.updateTask(task_id, {
         status: "working",

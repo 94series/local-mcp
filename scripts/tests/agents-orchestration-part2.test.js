@@ -152,7 +152,8 @@ test("DSH L1 native HTTP RPC foreground push authenticates via HMAC cookie, queu
     }
     if (method === "session/events") {
       return reply({
-        records: [
+        records: sessionRunning ? [] : [
+          { type: "user/message", message: { role: "user", source: { rpcId: rpcCalls.find((call) => call.method === "session/prompt").args.request.requestId }, content: "run foreground task" } },
           { type: "assistant/message", message: { role: "assistant", content: [{ type: "text", text: "DSH live done" }] } },
         ],
       });
@@ -198,7 +199,9 @@ test("DSH L1 native HTTP RPC foreground push authenticates via HMAC cookie, queu
   assert.equal(onlineProbe.transport, "dsh_http");
   assert.match(onlineProbe.foregroundHint, /DSH HTTP RPC/);
 
-  const dispatched = await dsh.dispatch({ prompt: "run foreground task", cwd: wsDir });
+  const dshTaskStore = createAgentHub({ baseDir: path.join(dir, "dsh-task-store"), homeDir: dir, defaultCwd: dir, providers: new Map() }).store;
+  const dispatchTask = dshTaskStore.createTask({ engine: "dsh" });
+  const dispatched = await dsh.dispatch({ prompt: "run foreground task", cwd: wsDir, taskId: dispatchTask.taskId, store: dshTaskStore });
   assert.equal(dispatched.transport, "dsh_http");
   assert.equal(dispatched.foregroundVisible, true);
   assert.equal(dispatched.remoteStopSupported, true);
@@ -209,6 +212,8 @@ test("DSH L1 native HTTP RPC foreground push authenticates via HMAC cookie, queu
     targetId: "aaaaaaaa-1111-2222-3333-444444444444",
     message: "follow up live",
     cwd: wsDir,
+    taskId: dshTaskStore.createTask({ engine: "dsh" }).taskId,
+    store: dshTaskStore,
   });
   assert.equal(pushed.delivered, true);
   assert.equal(pushed.queued, true);
@@ -224,7 +229,7 @@ test("DSH L1 native HTTP RPC foreground push authenticates via HMAC cookie, queu
 
   sessionPendingInput = [];
   sessionRunning = false;
-  const inspectedDone = await dsh.inspect({ status: "working", transport: "dsh_http", sessionId: dispatched.sessionId });
+  const inspectedDone = await dsh.inspect({ status: "working", transport: "dsh_http", sessionId: dispatched.sessionId, ...dispatched.baseline });
   assert.equal(inspectedDone.status, "completed");
   assert.equal(inspectedDone.result.summary, "DSH live done");
 
@@ -709,7 +714,8 @@ test("Option C: mesh.mjs skips dead desktop port, auto-starts headless CLI, fall
   const r2 = await hub429.dispatchTask({ engine: "zcode", prompt: "hi", wait_seconds: 5 });
   assert.equal(r2.task.status, "failed");
   assert.match(r2.task.statusMessage, /429/);
-  assert.match(r2.task.statusMessage, /zcode login bigmodel/i);
+  assert.match(r2.task.statusMessage, /额度不足.*更换模型/);
+  assert.match(r2.task.error.quota.rawExcerpt, /429/);
   await delay(250);
 });
 

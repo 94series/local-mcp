@@ -778,6 +778,11 @@ function readZCodeLocalDbStats(baseDir) {
     latestModel: "",
     latestContextTokens: 0,
     totalTokensObserved: 0,
+    usageAvailable: false,
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    cacheCreationTokens: 0,
     latestUpdatedAt: "",
     byProvider: new Map(),
   };
@@ -796,17 +801,27 @@ function readZCodeLocalDbStats(baseDir) {
     } catch {}
 
     try {
+      const usageColumns = new Set(db.prepare("PRAGMA table_info(model_usage)").all().map((column) => column.name));
+      const cacheRead = usageColumns.has("cache_read_input_tokens") ? "MAX(0, COALESCE(cache_read_input_tokens, 0))" : "0";
+      const cacheCreation = usageColumns.has("cache_creation_input_tokens") ? "MAX(0, COALESCE(cache_creation_input_tokens, 0))" : "0";
+      const completedFilter = usageColumns.has("status") ? "WHERE COALESCE(status, '') != 'running'" : "";
       const rows = db
         .prepare(
           `SELECT provider_id, model_id,
                   COUNT(*) AS calls,
-                  SUM(CASE WHEN computed_total_tokens > 0 THEN computed_total_tokens ELSE input_tokens + output_tokens END) AS tot_tok,
+                  SUM(MAX(0, COALESCE(input_tokens, 0) - ${cacheRead} - ${cacheCreation}) + MAX(0, COALESCE(output_tokens, 0)) + ${cacheRead} + ${cacheCreation}) AS tot_tok,
+                  SUM(MAX(0, COALESCE(input_tokens, 0) - ${cacheRead} - ${cacheCreation})) AS fresh_tok,
+                  SUM(MAX(0, COALESCE(output_tokens, 0))) AS output_tok,
+                  SUM(${cacheRead}) AS cache_read_tok,
+                  SUM(${cacheCreation}) AS cache_creation_tok,
                   MAX(started_at) AS max_at
            FROM model_usage
+           ${completedFilter}
            GROUP BY provider_id, model_id
            ORDER BY max_at DESC`
         )
         .all();
+      out.usageAvailable = true;
       for (const r of rows) {
         const pid = String(r.provider_id || "").trim();
         const mid = String(r.model_id || "").trim();
@@ -814,6 +829,10 @@ function readZCodeLocalDbStats(baseDir) {
         const tot = Number(r.tot_tok || 0);
         const maxAt = Number(r.max_at || 0);
         out.totalTokensObserved += tot;
+        out.inputTokens += Number(r.fresh_tok || 0);
+        out.outputTokens += Number(r.output_tok || 0);
+        out.cacheReadTokens += Number(r.cache_read_tok || 0);
+        out.cacheCreationTokens += Number(r.cache_creation_tok || 0);
         if (!out.latestModel && mid) out.latestModel = mid;
         if (maxAt > 0 && (!out.latestUpdatedAt || maxAt > Date.parse(out.latestUpdatedAt))) {
           out.latestUpdatedAt = new Date(maxAt).toISOString();
@@ -833,7 +852,7 @@ function readZCodeLocalDbStats(baseDir) {
       }
       const latestCompleted = db
         .prepare(
-          "SELECT model_id, input_tokens FROM model_usage WHERE input_tokens > 0 ORDER BY started_at DESC LIMIT 1"
+          `SELECT model_id, input_tokens FROM model_usage ${completedFilter ? `${completedFilter} AND` : "WHERE"} input_tokens > 0 ORDER BY started_at DESC LIMIT 1`
         )
         .get();
       if (latestCompleted) {
@@ -1484,6 +1503,12 @@ export async function collectZCodeQuota({
       latestModel: dbStats.latestModel || defaultModelId,
       latestContextTokens: dbStats.latestContextTokens,
       totalTokensObserved: dbStats.totalTokensObserved,
+      usageAvailable: dbStats.usageAvailable,
+      inputTokens: dbStats.inputTokens,
+      outputTokens: dbStats.outputTokens,
+      cacheReadTokens: dbStats.cacheReadTokens,
+      cacheCreationTokens: dbStats.cacheCreationTokens,
+      inputTokenSemantics: 2,
       latestUpdatedAt: dbStats.latestUpdatedAt,
     },
   };
@@ -2262,18 +2287,23 @@ function parseAntigravityModelConfigs(rawConfigs) {
   const thirdPartyModels = [];
   for (const c of list) {
     if (!c || typeof c !== "object") continue;
-    const remFrac = Number(c?.quotaInfo?.remainingFraction);
-    if (!Number.isFinite(remFrac)) continue;
-    const remainingPercent = Math.max(0, Math.min(100, Math.round(remFrac * 1000) / 10));
+    if (!c.quotaInfo || typeof c.quotaInfo !== "object") continue;
+    const rawFraction = c.quotaInfo.remainingFraction;
+    const remFrac = rawFraction == null || typeof rawFraction === "boolean" ||
+      (typeof rawFraction === "string" && !rawFraction.trim()) ? NaN : Number(rawFraction);
+    const remainingPercent = Number.isFinite(remFrac)
+      ? Math.max(0, Math.min(100, Math.round(remFrac * 1000) / 10))
+      : null;
     const resetAt = String(c?.quotaInfo?.resetTime || "").trim();
     const rawLabel = String(c?.label || c?.modelId || c?.modelOrAlias?.model || "").trim();
     const modelId = String(c?.modelId || c?.modelOrAlias?.model || "").trim();
     const isClaudeOrGpt = /claude|gpt|sonnet|opus|haiku|openai|anthropic|\bo[134]\b/i.test(`${rawLabel} ${modelId}`);
     const entry = {
       id: modelId || rawLabel || `m-${geminiModels.length + thirdPartyModels.length}`,
+      modelIds: modelId ? [modelId] : [],
       baseLabel: rawLabel.replace(/\s*\((?:High|Medium|Low|XHigh|Minimal|Thinking)\)\s*$/i, "").trim() || rawLabel,
       remainingPercent,
-      usedPercent: Math.round((100 - remainingPercent) * 10) / 10,
+      usedPercent: remainingPercent === null ? null : Math.round((100 - remainingPercent) * 10) / 10,
       resetAt,
     };
     if (isClaudeOrGpt) {
@@ -2287,30 +2317,36 @@ function parseAntigravityModelConfigs(rawConfigs) {
     if (entries.length === 0) return [];
     const dedup = new Map();
     for (const e of entries) {
-      const key = `${Math.round(e.remainingPercent * 10)}|${e.resetAt}`;
-      if (!dedup.has(key)) dedup.set(key, e);
+      const key = `${e.id}|${e.remainingPercent === null ? "unknown" : Math.round(e.remainingPercent * 10)}|${e.resetAt}`;
+      if (!dedup.has(key)) dedup.set(key, { ...e, modelIds: [...e.modelIds] });
+      else {
+        const ids = dedup.get(key).modelIds;
+        for (const modelId of e.modelIds) if (!ids.includes(modelId)) ids.push(modelId);
+      }
     }
     const unique = Array.from(dedup.values());
     if (unique.length === 1) {
       const only = unique[0];
       return [
         {
-          id: `${prefix}-quota`,
-          name: "Quota",
+          id: only.remainingPercent === null ? `${prefix}-${sanitizeQuotaText(only.id, 32)}` : `${prefix}-quota`,
+          name: only.remainingPercent === null ? sanitizeQuotaText(only.baseLabel || "Quota", 64) : "Quota",
           window: "Quota",
           remainingPercent: only.remainingPercent,
           usedPercent: only.usedPercent,
           resetAt: only.resetAt,
+          ...(only.modelIds.length ? { modelIds: only.modelIds } : {}),
         },
       ];
     }
-    return unique.slice(0, 4).map((e, idx) => ({
+    return unique.map((e, idx) => ({
       id: `${prefix}-${idx}-${sanitizeQuotaText(e.id, 32)}`,
       name: sanitizeQuotaText(e.baseLabel || "Quota", 64),
       window: "Quota",
       remainingPercent: e.remainingPercent,
       usedPercent: e.usedPercent,
       resetAt: e.resetAt,
+      ...(e.modelIds.length ? { modelIds: e.modelIds } : {}),
     }));
   };
 
@@ -2329,6 +2365,31 @@ function parseAntigravityModelConfigs(rawConfigs) {
 const AGY_USAGE_CACHE_TTL_MS = 10 * 60_000;
 const AGY_USAGE_FAILURE_COOLDOWN_MS = 5 * 60_000;
 const agyUsageCache = new Map();
+
+function parseAntigravityQuotaGroups(rawGroups) {
+  return (Array.isArray(rawGroups) ? rawGroups : []).map((g) => ({
+    name: sanitizeQuotaText(g.displayName || g.name || "", 80),
+    description: sanitizeQuotaText(g.description || "", 120),
+    buckets: (Array.isArray(g.buckets) ? g.buckets : []).filter((b) => !b.disabled).map((b) => {
+      const fraction = b.remainingFraction ?? b.remaining_fraction;
+      const rem = fraction != null && typeof fraction !== "boolean" &&
+        !(typeof fraction === "string" && !fraction.trim()) && Number.isFinite(Number(fraction))
+        ? Math.max(0, Math.min(100, Math.round(Number(fraction) * 1000) / 10))
+        : null;
+      const modelIds = Array.isArray(b.modelIds) ? b.modelIds : typeof b.modelId === "string" ? [b.modelId] : [];
+      return {
+        id: String(b.bucketId || b.id || ""),
+        name: sanitizeQuotaText(b.displayName || b.name || "", 80),
+        window: sanitizeQuotaText(b.window || "", 40),
+        remainingPercent: rem,
+        usedPercent: rem !== null ? Math.round((100 - rem) * 10) / 10 : null,
+        resetAt: String(b.resetTime || b.reset_time || ""),
+        description: sanitizeQuotaText(b.description || "", 120),
+        ...(modelIds.length ? { modelIds: modelIds.filter((id) => typeof id === "string" && id.trim()).map((id) => id.trim()) } : {}),
+      };
+    }),
+  })).filter((g) => g.buckets.length > 0);
+}
 
 export function resolveAgyProbeCwd() {
   const dir = path.join(os.tmpdir(), "localmcp-agy-probe");
@@ -2370,6 +2431,11 @@ export async function collectAntigravityHubQuota({
   let userStatus = res.ok ? res.data?.userStatus : null;
   let modelConfigs = userStatus?.cascadeModelConfigData?.clientModelConfigs;
 
+  const summaryRes = await fetchJsonWithTimeout(`${baseUrl}/RetrieveUserQuotaSummary`, {
+    method: "POST", headers, body, timeoutMs, fetchFn,
+  });
+  const summaryGroups = parseAntigravityQuotaGroups(summaryRes.ok ? summaryRes.data?.response?.groups : []);
+
   if (!res.ok || !Array.isArray(modelConfigs) || modelConfigs.length === 0) {
     const fallbackRes = await fetchJsonWithTimeout(`${baseUrl}/GetCommandModelConfigs`, {
       method: "POST",
@@ -2388,7 +2454,7 @@ export async function collectAntigravityHubQuota({
     }
   }
 
-  if (!res.ok) {
+  if (!res.ok && summaryGroups.length === 0) {
     return {
       quotaStatus: "unavailable",
       groups: [],
@@ -2398,10 +2464,23 @@ export async function collectAntigravityHubQuota({
   }
 
   const planType = sanitizeQuotaText(
-    userStatus?.planStatus?.planInfo?.planName || userStatus?.userTier?.name || "",
+    userStatus?.userTier?.name || userStatus?.planStatus?.planInfo?.planName || "",
     48
   );
-  const groups = parseAntigravityModelConfigs(modelConfigs);
+  const modelGroups = parseAntigravityModelConfigs(modelConfigs);
+  const groups = summaryGroups.length > 0 ? summaryGroups : modelGroups;
+  if (summaryGroups.length > 0) {
+    for (const modelGroup of modelGroups) {
+      const modelBuckets = modelGroup.buckets;
+      if (!modelBuckets.length) continue;
+      const target = groups.find((group) => group.name.toLowerCase() === modelGroup.name.toLowerCase());
+      if (!target) {
+        groups.push({ name: modelGroup.name, buckets: modelBuckets });
+      } else {
+        target.buckets.push(...modelBuckets);
+      }
+    }
+  }
   if (groups.length === 0) {
     return { quotaStatus: "unavailable", groups: [], planType, error: "" };
   }
@@ -2421,10 +2500,7 @@ export async function collectAntigravityQuota({
   const agyBin = resolveAgyBinary(agProbe, homeDir, env);
   const useCliCache = execFileFn === execFileAsync;
 
-  // Light-first when not locked to Pure Official ACP Mode:
-  // If local Antigravity Hub is already online, query its ~5ms loopback ConnectRPC
-  // before falling back to heavy `agy.exe usage --json` (which cold-boots Language Server
-  // and all configured MCP servers and rewrites schema/summary files on disk).
+  // The running Hub exposes full quota windows without starting another CLI process.
   let hubRes = null;
   if (!officialAcpOnly) {
     const hasHub = Boolean(findActiveAntigravityHub(resolveAntigravityDaemonDir(homeDir)));
@@ -2435,14 +2511,7 @@ export async function collectAntigravityQuota({
         env,
         timeoutMs: Math.min(2500, Math.max(200, Number(timeoutMs) || DEFAULT_ENGINE_QUOTA_TIMEOUT_MS)),
       }).catch(() => null);
-      if (hubRes?.quotaStatus === "ok" && hubRes.groups.length > 0) {
-        return {
-          quotaStatus: "ok",
-          ...(hubRes.planType ? { planType: hubRes.planType } : {}),
-          groups: hubRes.groups,
-          error: "",
-        };
-      }
+      if (hubRes?.quotaStatus === "ok" && hubRes.groups.length > 0) return hubRes;
     }
   }
 
@@ -2478,24 +2547,7 @@ export async function collectAntigravityQuota({
         try {
           const parsed = JSON.parse(String(res.value?.stdout || "{}").trim());
           const rawGroups = Array.isArray(parsed?.command?.data?.groups) ? parsed.command.data.groups : [];
-          const groups = rawGroups.map((g) => ({
-            name: sanitizeQuotaText(g.name || "", 80),
-            description: sanitizeQuotaText(g.description || "", 120),
-            buckets: (Array.isArray(g.buckets) ? g.buckets : []).map((b) => {
-              const rem = Number.isFinite(Number(b.remaining_fraction))
-                ? Math.max(0, Math.min(100, Math.round(Number(b.remaining_fraction) * 1000) / 10))
-                : null;
-              return {
-                id: String(b.id || ""),
-                name: sanitizeQuotaText(b.name || "", 80),
-                window: sanitizeQuotaText(b.window || "", 40),
-                remainingPercent: rem,
-                usedPercent: rem !== null ? Math.round((100 - rem) * 10) / 10 : null,
-                resetAt: String(b.reset_time || ""),
-                description: sanitizeQuotaText(b.description || "", 120),
-              };
-            }),
-          }));
+          const groups = parseAntigravityQuotaGroups(rawGroups);
           if (groups.length > 0) return { quotaStatus: "ok", groups, error: "" };
           return {
             quotaStatus: agProbe?.issue === "not_logged_in" ? "unauthenticated" : "unavailable",
@@ -2518,12 +2570,14 @@ export async function collectAntigravityQuota({
     if (cliRes?.quotaStatus === "ok" && cliRes.groups.length > 0) {
       return {
         quotaStatus: "ok",
+        ...(hubRes?.planType ? { planType: hubRes.planType } : {}),
         groups: cliRes.groups,
         error: "",
       };
     }
   }
 
+  if (hubRes?.quotaStatus === "ok") return hubRes;
   if (cliRes) return cliRes;
   if (hubRes) return hubRes;
   return {
@@ -3673,7 +3727,7 @@ function emptyUsageSummary(engine) {
   };
 }
 
-function mergeUsageSummary(base, localUsage) {
+function mergeUsageSummary(base, localUsage, { preferLocalUsage = false } = {}) {
   const cleanBaseModel = isPlaceholderModelName(base?.latestModel) ? "" : base?.latestModel || "";
   const cleanLocalModel = isPlaceholderModelName(localUsage?.latestModel) ? "" : localUsage?.latestModel || "";
   if (!localUsage) {
@@ -3685,14 +3739,24 @@ function mergeUsageSummary(base, localUsage) {
     latestModel: cleanBaseModel || cleanLocalModel || "",
     latestContextTokens: Number(base.latestContextTokens || 0) || Number(localUsage.latestContextTokens || 0),
     totalTokensObserved:
-      Number(base.totalTokensObserved || 0) > 0
+      preferLocalUsage
+        ? (localUsage.usageAvailable ? Number(localUsage.totalTokensObserved || 0) : 0)
+        : Number(base.totalTokensObserved || 0) > 0
         ? Number(base.totalTokensObserved)
         : Number(localUsage.totalTokensObserved || 0),
+    ...(preferLocalUsage && localUsage.usageAvailable ? {
+      inputTokens: localUsage.inputTokens,
+      outputTokens: localUsage.outputTokens,
+      cacheReadTokens: localUsage.cacheReadTokens,
+      cacheCreationTokens: localUsage.cacheCreationTokens,
+      inputTokenSemantics: localUsage.inputTokenSemantics,
+    } : {}),
     latestUpdatedAt: base.latestUpdatedAt || localUsage.latestUpdatedAt || "",
   };
 }
 
 function normalizePercentValue(raw) {
+  if (raw == null || typeof raw === "boolean" || (typeof raw === "string" && !raw.trim())) return null;
   const n = Number(raw);
   if (!Number.isFinite(n)) return null;
   return Math.max(0, Math.min(100, Math.round(n * 10) / 10));
@@ -3707,6 +3771,7 @@ function formatTierEntry(label, bucket) {
     label: sanitizeQuotaText(label || "quota", 64),
     remainingPct,
     usedPct,
+    ...(Array.isArray(bucket?.modelIds) && bucket.modelIds.length ? { modelIds: bucket.modelIds.filter((id) => typeof id === "string" && id.trim()).map((id) => id.trim()) } : {}),
     ...(bucket?.resetAt || bucket?.resetTime ? { resetAt: String(bucket.resetAt || bucket.resetTime) } : {}),
   };
 }
@@ -3905,6 +3970,9 @@ export function createQuotaService({
 
   function invalidateCache() {
     cache = null;
+    seq += 1;
+    inflight = null;
+    inflightForced = false;
   }
 
   async function collectSnapshot({ force = false } = {}) {
@@ -4333,7 +4401,7 @@ export function createQuotaService({
             officialAuth: zcodeQuota.officialAuth,
             buckets: zcodeQuota.buckets || [],
             providers: zcodeQuota.providers || [],
-            usageSummary: mergeUsageSummary(u, zcodeQuota.localUsage),
+            usageSummary: mergeUsageSummary(u, zcodeQuota.localUsage, { preferLocalUsage: true }),
           };
         }
 

@@ -70,7 +70,7 @@ test("all five agent tools share persistent task handles and enforce terminal st
     const job = await dispatch();
     const task_id = job.task?.taskId ?? job.taskId;
     service = registry();
-    const result = action => call("agent_result", { task_id, action });
+    const result = action => call("agent_result", action === "complete" ? { task_id, action, result_text: "fixture completed" } : { task_id, action });
     assert.equal((await result("get")).task.status, "working");
     assert.equal((await result("input_required")).task.status, "input_required");
     assert.equal((await call("agent_notify", { task_id, to_agent: "worker", message: "continue" })).task.status, "working");
@@ -307,10 +307,13 @@ test("Antigravity existing-session baseline prevents stale old-reply completion 
 
   metadataStdout = JSON.stringify({ running: false });
   poll1 = await hub.getOrUpdateResult({ task_id: job1.task.taskId });
-  assert.equal(poll1.task.status, "completed");
-  assert.equal(poll1.task.result.summary, "fresh turn 2 reply");
+  assert.equal(poll1.task.status, "input_required");
+  assert.ok(poll1.task.inputRequests?.result_verification);
+  const completed1 = await hub.getOrUpdateResult({ task_id: job1.task.taskId, action: "complete", result_text: "fresh turn 2 reply" });
+  assert.equal(completed1.task.status, "completed");
+  assert.equal(completed1.task.result.summary, "fresh turn 2 reply");
 
-  // 4. Same-text reply on a brand-new turn (new plannerLineIndex >= baselineLineCount) must complete.
+  // 4. Same-text reply on a brand-new turn (new plannerLineIndex >= baselineLineCount) enters result_verification (unverified shared transcript) and completes on explicit report.
   fakeNow = t0 + 300_000;
   const job2 = await hub.dispatchTask({ target: sessionId, prompt: "repeat previous answer" });
   entries.push({ type: "USER_INPUT", content: "repeat previous answer", timestamp: new Date(t0 + 301_000).toISOString() });
@@ -318,8 +321,11 @@ test("Antigravity existing-session baseline prevents stale old-reply completion 
   await writeTranscript(entries, t0 + 302_000);
   fakeNow = t0 + 303_000;
   const poll2 = await hub.getOrUpdateResult({ task_id: job2.task.taskId });
-  assert.equal(poll2.task.status, "completed");
-  assert.equal(poll2.task.result.summary, "fresh turn 2 reply");
+  assert.equal(poll2.task.status, "input_required");
+  assert.ok(poll2.task.inputRequests?.result_verification);
+  const completed2 = await hub.getOrUpdateResult({ task_id: job2.task.taskId, action: "complete", result_text: "fresh turn 2 reply" });
+  assert.equal(completed2.task.status, "completed");
+  assert.equal(completed2.task.result.summary, "fresh turn 2 reply");
 
   // 5. input_required (ask_question) -> agent_notify via raw UUID refreshes baseline and waits for next turn.
   fakeNow = t0 + 400_000;
@@ -358,8 +364,11 @@ test("Antigravity existing-session baseline prevents stale old-reply completion 
   await writeTranscript(entries, t0 + 418_000);
   fakeNow = t0 + 419_000;
   poll3 = await hub.getOrUpdateResult({ task_id: job3.task.taskId });
-  assert.equal(poll3.task.status, "completed");
-  assert.equal(poll3.task.result.summary, "Deployed cleanly.");
+  assert.equal(poll3.task.status, "input_required");
+  assert.ok(poll3.task.inputRequests?.result_verification);
+  const completed3 = await hub.getOrUpdateResult({ task_id: job3.task.taskId, action: "complete", result_text: "Deployed cleanly." });
+  assert.equal(completed3.task.status, "completed");
+  assert.equal(completed3.task.result.summary, "Deployed cleanly.");
 });
 
 test("Antigravity dispatch prefers foreground agentapi without futile --as-user and supports explicit headless agy CLI", async t => {
@@ -1052,7 +1061,8 @@ test("L3 CUA foreground injection locates chat input, escalates background_unava
   const wbDispatched = await hub.dispatchTask({ engine: "workbuddy", prompt: "hello workbuddy" });
   assert.equal(wbDispatched.transport, "cua_ui");
   assert.equal(wbDispatched.foregroundVisible, true);
-  assert.equal(wbDispatched.task.status, "completed");
+  assert.equal(wbDispatched.task.status, "input_required");
+  assert.ok(wbDispatched.task.inputRequests?.result_verification);
   assert.ok(calls.some((c) => c.name === "type_text" && c.args.text === "hello workbuddy" && c.args.delivery_mode === "foreground"));
 
   await assert.rejects(() => pushViaCua({ engine: "windsurf", message: "ping", cuaClient: mockCuaClient }), /No running desktop window/);

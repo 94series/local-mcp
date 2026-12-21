@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, realpath, rm, utimes, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+
+import { openUiDb } from "../src/ui/ui-db.js";
 
 import {
   clearCanonicalProjectCache,
@@ -580,7 +582,7 @@ test("ui-cache.sqlite WAL persistence, FTS5 trigram/CJK queries, multi-select fi
 
   // 1. Seed a 130-turn Antigravity session (65 user + 65 DONE planner responses) with token usage
   const longAgSid = "1d24a0ab-71a7-4138-933e-250f2a3e9001";
-  const agLog = path.join(home, ".gemini", "antigravity", "brain", longAgSid, ".system_generated", "logs", "transcript.jsonl");
+  const agLog = path.join(home, ".gemini", "antigravity", "brain", longAgSid, ".system_generated", "logs", "transcript_full.jsonl");
   await mkdir(path.dirname(agLog), { recursive: true });
   await writeFile(
     path.join(home, ".gemini", "antigravity", "brain", longAgSid, "metadata.json"),
@@ -596,6 +598,7 @@ test("ui-cache.sqlite WAL persistence, FTS5 trigram/CJK queries, multi-select fi
       JSON.stringify({
         type: "PLANNER_RESPONSE",
         status: "DONE",
+        step_index: i * 2,
         model: "gemini-3.5-pro",
         input_tokens: 30000 + i * 100,
         cache_read_tokens: 5000,
@@ -647,6 +650,7 @@ test("ui-cache.sqlite WAL persistence, FTS5 trigram/CJK queries, multi-select fi
   const cfg = createRuntimeConfig({ cwd: repoAlpha, env: { ALLOW_AGENTS: "1", ALLOWED_ROOTS: home } });
 
   const ctl1 = createSessionController({ config: cfg, agentHub: fakeHub, homeDir: home, dbPath });
+  t.after(() => ctl1.close());
   const tCold0 = performance.now();
   const list1 = ctl1.listSessions({ view: "recent", limit: 30 });
   const coldListMs = performance.now() - tCold0;
@@ -677,8 +681,11 @@ test("ui-cache.sqlite WAL persistence, FTS5 trigram/CJK queries, multi-select fi
   assert.equal(page1.session.hasOlder, true);
   assert.equal(page1.session.olderCount, 100);
   assert.equal(page1.session.usage?.model, "gemini-3.5-pro");
-  assert.ok(page1.session.usage?.contextTokens > 0);
-  assert.equal(page1.session.usage?.outputTokens, 420);
+  assert.equal(page1.session.usage?.contextTokens, 41500);
+  assert.equal(page1.session.usage?.inputTokens, 2164500);
+  assert.equal(page1.session.usage?.cacheReadTokens, 325000);
+  assert.equal(page1.session.usage?.outputTokens, 27300);
+  assert.equal(page1.session.usage?.totalTokens, 2516800);
 
   // Version unchanged short-circuit + warm SQLite hit timing
   const unchangedRes = ctl1.getSessionDetail(fullKey, { limit: 30, version: page1.session.version });
@@ -824,9 +831,12 @@ test("authoritative cross-engine status calibration prevents old working tasks a
   // Simulate restart: new AgentHub reconciles orphaned ACP + dead agy_cli PID + superseded older tasks
   const hub2 = createAgentHub({ baseDir: hubDir, homeDir: home, defaultCwd: workDir });
   assert.equal(hub2.store.getTask(acpOrphan.taskId).status, "failed");
-  assert.equal(hub2.store.getTask(deadPidTask.taskId).status, "failed");
-  assert.equal(hub2.store.getTask(tOld1.taskId).status, "completed");
-  assert.equal(hub2.store.getTask(tOld2.taskId).status, "completed");
+  assert.equal(hub2.store.getTask(deadPidTask.taskId).status, "input_required");
+  assert.equal(hub2.store.getTask(tOld1.taskId).status, "input_required");
+  assert.equal(hub2.store.getTask(tOld2.taskId).status, "input_required");
+  assert.equal(hub2.store.getTask(tOld1.taskId).result, undefined);
+  assert.equal(hub2.store.getTask(tOld2.taskId).result, undefined);
+  assert.match(hub2.store.readTaskOutput(tOld1.taskId).text, /\[system\].*无法确认此任务/);
 
   const cfg = createRuntimeConfig({ cwd: workDir, env: { ALLOW_AGENTS: "1", ALLOWED_ROOTS: home } });
   const ctl = createSessionController({
@@ -837,18 +847,45 @@ test("authoritative cross-engine status calibration prevents old working tasks a
   });
   t.after(() => ctl.close());
 
+  const oldRequest1 = hub2.store.getTask(tOld1.taskId).inputRequests.result_verification.requestId;
+  const oldRequest2 = hub2.store.getTask(tOld2.taskId).inputRequests.result_verification.requestId;
+  await appendFile(agReproLog, [
+    JSON.stringify({ source: "USER", type: "USER_INPUT", content: "Manual follow-up" }),
+    JSON.stringify({ source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: "Late visible reply" }),
+  ].join("\n") + "\n", "utf8");
+  const pendingDetail = ctl.getSessionDetail(`antigravity:${sidRepro}`);
+  assert.equal(pendingDetail.session?.status, "waiting");
+  assert.match(JSON.stringify(pendingDetail.session?.timeline || []), /Late visible reply/);
+  assert.equal(pendingDetail.session?.pendingQuestion?.resultVerification, true);
+  await hub2._refreshTask(tOld1.taskId);
+  assert.equal(hub2.store.getTask(tOld1.taskId).status, "input_required");
+  await assert.rejects(ctl.reportVerifiedTaskResult({ id: `antigravity:${sidPostBaseline}`, taskId: tOld1.taskId, requestId: oldRequest1, resultText: "wrong session" }), /不属于此会话/);
+  await assert.rejects(ctl.reportVerifiedTaskResult({ id: `antigravity:${sidRepro}`, taskId: tOld1.taskId, requestId: oldRequest1, resultText: " " }), /请输入/);
+  const late = await ctl.reportVerifiedTaskResult({ id: `antigravity:${sidRepro}`, taskId: tOld1.taskId, requestId: oldRequest1, resultText: "Reported for turn 1" });
+  assert.equal(late.task.result.summary, "Reported for turn 1");
+  await assert.rejects(ctl.reportVerifiedTaskResult({ id: `antigravity:${sidRepro}`, taskId: tOld1.taskId, requestId: oldRequest1, resultText: "repeat" }), /待核查任务/);
+  await ctl.reportVerifiedTaskResult({ id: `antigravity:${sidRepro}`, taskId: tOld2.taskId, requestId: oldRequest2, resultText: "Reported for turn 2" });
+  assert.equal(hub2.store.getTask(tNewDone.taskId).status, "completed");
+
   const listing = ctl.listSessions({ view: "recent", limit: 20 });
   const reproList = listing.sessions.find((s) => s.id === `antigravity:${sidRepro}`);
   const postBaseList = listing.sessions.find((s) => s.id === `antigravity:${sidPostBaseline}`);
   assert.equal(reproList?.status, "ready", "list status must not stay poisoned as running");
   assert.equal(reproList?.canStop, false);
-  assert.equal(postBaseList?.status, "ready", "post-baseline DONE log must calibrate stuck working task to ready");
+  assert.ok(["running", "waiting"].includes(postBaseList?.status), "unattributed post-baseline DONE must not complete the task");
+  await hub2._refreshTask(postBaseTask.taskId);
+  assert.equal(hub2.store.getTask(postBaseTask.taskId)?.status, "input_required", "unattributed reply must require verification instead of completing");
+  assert.equal(hub2.store.getTask(postBaseTask.taskId)?.result, undefined);
 
   const reproDetail = ctl.getSessionDetail(`antigravity:${sidRepro}`);
   const postBaseDetail = ctl.getSessionDetail(`antigravity:${sidPostBaseline}`);
   assert.equal(reproDetail.session?.status, "ready", "detail status must match list ready");
   assert.equal(reproDetail.session?.canStop, false);
-  assert.equal(postBaseDetail.session?.status, "ready", "detail status must match list ready");
+  assert.equal(postBaseDetail.session?.status, "waiting", "detail must preserve the unverified state");
+  assert.equal(postBaseDetail.session?.pendingQuestion?.resultVerification, true);
+  const reported = await hub2.getOrUpdateResult({ task_id: postBaseTask.taskId, action: "complete", result_text: "Explicitly reported result" });
+  assert.equal(reported.task.status, "completed");
+  assert.equal(reported.task.result.summary, "Explicitly reported result");
 });
 
 test("quota overview returns real Codex/other-engine telemetry and model/effort pass-through respects defaults & engine caps", async (t) => {
@@ -1060,12 +1097,14 @@ test("quota overview supports ZCode and OpenCode official quota, mixed/third-par
       CREATE TABLE session (id TEXT PRIMARY KEY, project_id TEXT, parent_id TEXT, slug TEXT, directory TEXT, title TEXT, version TEXT, time_created INTEGER, time_updated INTEGER, time_archived INTEGER, time_deleted INTEGER, last_outcome TEXT);
       CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT, sequence INTEGER);
       CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT, sequence INTEGER);
-      CREATE TABLE model_usage (id TEXT PRIMARY KEY, provider_id TEXT, model_id TEXT, status TEXT, started_at INTEGER, input_tokens INTEGER, output_tokens INTEGER, computed_total_tokens INTEGER);
+      CREATE TABLE model_usage (id TEXT PRIMARY KEY, provider_id TEXT, model_id TEXT, status TEXT, started_at INTEGER, input_tokens INTEGER, output_tokens INTEGER, cache_read_input_tokens INTEGER DEFAULT 0, cache_creation_input_tokens INTEGER DEFAULT 0, computed_total_tokens INTEGER);
     `);
     const nowMs = Date.now();
     zdb.prepare("INSERT INTO session (id, project_id, slug, directory, title, version, time_created, time_updated, last_outcome) VALUES (?, 'p1', 's1', ?, 'ZCode Task', '1', ?, ?, 'done')").run("z1", repo, nowMs, nowMs);
     zdb.prepare("INSERT INTO model_usage (id, provider_id, model_id, status, started_at, input_tokens, output_tokens, computed_total_tokens) VALUES (?, ?, ?, 'completed', ?, ?, ?, ?)").run("u1", "account:bigmodel-individual-coding-plan", "GLM-5.3", nowMs, 12000, 800, 12800);
     zdb.prepare("INSERT INTO model_usage (id, provider_id, model_id, status, started_at, input_tokens, output_tokens, computed_total_tokens) VALUES (?, ?, ?, 'completed', ?, ?, ?, ?)").run("u2", "opencode-go-chat", "glm-5.3-flash", nowMs - 1000, 5000, 500, 5500);
+    zdb.prepare("UPDATE model_usage SET cache_read_input_tokens = 9000, cache_creation_input_tokens = 1000, computed_total_tokens = 999999 WHERE id = 'u1'").run();
+    zdb.prepare("INSERT INTO model_usage (id, provider_id, model_id, status, started_at, input_tokens, output_tokens, computed_total_tokens) VALUES (?, ?, ?, 'running', ?, ?, ?, ?)").run("u3", "opencode-go-chat", "running-model", nowMs + 1000, 100000, 1000, 101000);
     zdb.close();
 
     await writeFile(
@@ -1143,7 +1182,11 @@ test("quota overview supports ZCode and OpenCode official quota, mixed/third-par
       store: { listRegistered: () => [], listTasks: () => [], baseDir: path.join(home, "hub") },
     };
     const cfg = createRuntimeConfig({ cwd: repo, env: { ALLOW_AGENTS: "1", ALLOWED_ROOTS: home } });
-    const ctl = createSessionController({ config: cfg, agentHub: fakeHub, homeDir: home, dbPath: null, env: {}, fetchFn: mockFetch });
+    const uiDbPath = path.join(home, "ui-test.sqlite");
+    const uiDb = openUiDb(uiDbPath);
+    uiDb.upsertSessions([{ id: "zcode:stale", sessionId: "stale", engine: "zcode", mtimeMs: nowMs, usage: { contextTokens: 9999999 } }]);
+    uiDb.close();
+    const ctl = createSessionController({ config: cfg, agentHub: fakeHub, homeDir: home, dbPath: uiDbPath, env: {}, fetchFn: mockFetch, enableBackgroundSync: false, enableTurnIndexer: false });
     t.after(() => ctl.close());
 
     const quota = await ctl.getQuotaOverview({ refresh: true });
@@ -1160,6 +1203,11 @@ test("quota overview supports ZCode and OpenCode official quota, mixed/third-par
     assert.equal(zq?.buckets?.[0]?.remainingPercent, 88);
     assert.equal(zq?.buckets?.[1]?.remainingPercent, 32);
     assert.equal(zq?.usageSummary?.totalTokensObserved, 18300);
+    assert.equal(zq?.usageSummary?.inputTokens, 7000);
+    assert.equal(zq?.usageSummary?.outputTokens, 1300);
+    assert.equal(zq?.usageSummary?.cacheReadTokens, 9000);
+    assert.equal(zq?.usageSummary?.cacheCreationTokens, 1000);
+    assert.equal(zq?.usageSummary?.inputTokenSemantics, 2);
     assert.equal(zq?.providers?.find((p) => p.id === "opencode-go-chat")?.observedUsage?.totalTokens, 5500);
     assert.equal(zq?.providers?.find((p) => p.id === "openrouter-custom")?.quotaText, "$15.50 / $20");
 
@@ -2228,7 +2276,7 @@ test("mesh.mjs multi-target collab parsing, antigravity outboundCollabHints, tur
 });
 
 test("Antigravity GetUserStatus direct RPC, GetCommandModelConfigs fallback, and agy CLI synergy", async (t) => {
-  const { collectAntigravityQuota } = await import("../src/ui/engine-quota.js");
+  const { collectAntigravityQuota, formatCompactEngineQuota } = await import("../src/ui/engine-quota.js");
   const { createServer: createHttpServer } = await import("node:http");
 
   const home = await realpath(await temporary(t));
@@ -2236,10 +2284,24 @@ test("Antigravity GetUserStatus direct RPC, GetCommandModelConfigs fallback, and
   await mkdir(daemonDir, { recursive: true });
 
   let useFallbackOnly = false;
+  let userTier = null;
+  let summaryAvailable = false;
+  let unknownGemini = false;
+  let manyKnownGemini = false;
   const server = createHttpServer((req, res) => {
     if (req.headers["x-codeium-csrf-token"] !== "test-csrf-token-ag") {
       res.writeHead(403, { "content-type": "application/json" });
       res.end(JSON.stringify({ code: "permission_denied" }));
+      return;
+    }
+    if (req.url?.endsWith("/RetrieveUserQuotaSummary") && summaryAvailable) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ response: { groups: [{ displayName: "Gemini Models", buckets: [
+        { bucketId: "gw", displayName: "Weekly", window: "weekly", remainingFraction: 0.42, modelIds: ["gemini-weekly-model"] },
+        { bucketId: "g5", displayName: "Five Hour", window: "5h", remainingFraction: 0.96 },
+        { bucketId: "disabled", window: "5h", remainingFraction: 1, disabled: true },
+        { bucketId: "unknown", displayName: "Unknown", remainingFraction: null },
+      ] }] } }));
       return;
     }
     if (req.url?.endsWith("/GetUserStatus")) {
@@ -2253,10 +2315,19 @@ test("Antigravity GetUserStatus direct RPC, GetCommandModelConfigs fallback, and
         JSON.stringify({
           userStatus: {
             planStatus: { planInfo: { planName: "Pro" } },
+            ...(userTier ? { userTier } : {}),
             cascadeModelConfigData: {
               clientModelConfigs: [
-                { label: "Gemini 4 Neon (High)", modelId: "gemini-4-neon-high", quotaInfo: { remainingFraction: 0.42, resetTime: "2026-12-14T01:22:04Z" } },
-                { label: "Orchestrator (Neon)", modelId: "gemini-pro-orchestrator-neon", quotaInfo: { remainingFraction: 0.42, resetTime: "2026-12-14T01:22:04Z" } },
+                ...(manyKnownGemini ? [
+                  ...[0.9, 0.8, 0.7, 0.6, 0.5, 0].map((fraction, index) => ({ label: `Gemini Known ${index}`, modelId: `gemini-known-${index}`, quotaInfo: { remainingFraction: fraction, resetTime: "2026-12-14T01:22:04Z" } })),
+                  { label: "Gemini Unmapped", quotaInfo: { remainingFraction: 0.3, resetTime: "2026-12-14T01:22:04Z" } },
+                ] : unknownGemini ? [
+                  ...["neon", "carbon", "helium", "hydrogen", "argon"].map((name) => ({ label: `Gemini ${name}`, modelId: `gemini-${name}`, quotaInfo: { resetTime: "2026-12-14T01:22:04Z" } })),
+                  { label: "Gemini Empty", modelId: "gemini-empty", quotaInfo: { remainingFraction: 0, resetTime: "2026-12-14T01:22:04Z" } },
+                ] : [
+                  { label: "Gemini 4 Neon (High)", modelId: "gemini-4-neon-high", quotaInfo: { remainingFraction: 0.42, resetTime: "2026-12-14T01:22:04Z" } },
+                  { label: "Orchestrator (Neon)", modelId: "gemini-pro-orchestrator-neon", quotaInfo: { remainingFraction: 0.42, resetTime: "2026-12-14T01:22:04Z" } },
+                ]),
                 { label: "Claude Sonnet 5.5 (High)", modelId: "claude-sonnet-5-5-high", quotaInfo: { remainingFraction: 0.9, resetTime: "2026-12-12T08:17:59Z" } },
               ],
             },
@@ -2303,10 +2374,42 @@ test("Antigravity GetUserStatus direct RPC, GetCommandModelConfigs fallback, and
   assert.equal(hubOnly.groups.length, 2);
   assert.equal(hubOnly.groups[0].name, "Gemini Models");
   assert.equal(hubOnly.groups[0].buckets[0].remainingPercent, 42);
+  assert.deepEqual(hubOnly.groups[0].buckets[0].modelIds, ["gemini-4-neon-high"]);
+  assert.deepEqual(hubOnly.groups[0].buckets[1].modelIds, ["gemini-pro-orchestrator-neon"]);
   assert.equal(hubOnly.groups[1].name, "Claude and GPT models");
   assert.equal(hubOnly.groups[1].buckets[0].remainingPercent, 90);
 
-  // 2. With both local Hub online and agy CLI installed (normal mode), prefers lightweight local Hub HTTP without spawning heavy agy.exe
+  unknownGemini = true;
+  const unknownQuota = await collectAntigravityQuota({ homeDir: home, env: {}, timeoutMs: 2000 });
+  const geminiBuckets = unknownQuota.groups.find((group) => group.name === "Gemini Models").buckets;
+  assert.equal(geminiBuckets.length, 6);
+  for (const bucket of geminiBuckets.filter((item) => item.name !== "Gemini Empty")) {
+    assert.equal(bucket.remainingPercent, null);
+    assert.equal(bucket.usedPercent, null);
+    assert.deepEqual(bucket.modelIds, [`gemini-${bucket.name.split(" ")[1]}`]);
+  }
+  assert.equal(geminiBuckets.find((item) => item.name === "Gemini Empty").remainingPercent, 0);
+  const compact = formatCompactEngineQuota(unknownQuota);
+  assert.equal(compact.tiers.filter((tier) => tier.remainingPct === null && tier.usedPct === null).length, 5);
+  assert.deepEqual(compact.tiers.find((tier) => tier.label.includes("Gemini neon")).modelIds, ["gemini-neon"]);
+  assert.equal(compact.tiers.find((tier) => tier.label.includes("Gemini Empty")).remainingPct, 0);
+  unknownGemini = false;
+
+  manyKnownGemini = true;
+  const manyKnown = await collectAntigravityQuota({ homeDir: home, env: {}, timeoutMs: 2000 });
+  const manyKnownBuckets = manyKnown.groups.find((group) => group.name === "Gemini Models").buckets;
+  assert.equal(manyKnownBuckets.length, 7);
+  assert.equal(manyKnownBuckets.find((bucket) => bucket.modelIds?.includes("gemini-known-5")).remainingPercent, 0);
+  assert.equal(formatCompactEngineQuota(manyKnown).tiers.find((tier) => tier.modelIds?.includes("gemini-known-5")).remainingPct, 0);
+  manyKnownGemini = false;
+
+  userTier = { id: "g1-ultra-tier", name: "Google AI Ultra" };
+  const ultraQuota = await collectAntigravityQuota({ homeDir: home, env: {}, timeoutMs: 2000 });
+  assert.equal(ultraQuota.planType, "Google AI Ultra");
+  userTier = null;
+
+  // 2. The running Hub supplies separate windows without starting the CLI.
+  summaryAvailable = true;
   const fakeAgy = path.join(home, process.platform === "win32" ? "agy.exe" : "agy");
   await writeFile(fakeAgy, "", "utf8");
   let agyCliCallsWhenHubLive = 0;
@@ -2317,12 +2420,56 @@ test("Antigravity GetUserStatus direct RPC, GetCommandModelConfigs fallback, and
     timeoutMs: 2000,
     execFileFn: async () => {
       agyCliCallsWhenHubLive += 1;
-      throw new Error("should not spawn agy CLI when local Hub is healthy");
+      throw new Error("the live Hub must not spawn the CLI");
     },
   });
   assert.equal(agyCliCallsWhenHubLive, 0);
   assert.equal(hubPreferred.quotaStatus, "ok");
   assert.equal(hubPreferred.planType, "Pro");
+  assert.equal(hubPreferred.groups[0].buckets.length, 5);
+  assert.equal(hubPreferred.groups[0].buckets[0].window, "weekly");
+  assert.equal(hubPreferred.groups[0].buckets[0].remainingPercent, 42);
+  assert.equal(hubPreferred.groups[0].buckets[1].window, "5h");
+  assert.equal(hubPreferred.groups[0].buckets[1].remainingPercent, 96);
+  assert.equal(hubPreferred.groups[0].buckets[2].remainingPercent, null);
+  assert.equal(hubPreferred.groups[0].buckets[2].usedPercent, null);
+  assert.deepEqual(hubPreferred.groups[0].buckets[3].modelIds, ["gemini-4-neon-high"]);
+  assert.deepEqual(hubPreferred.groups[0].buckets[4].modelIds, ["gemini-pro-orchestrator-neon"]);
+
+  unknownGemini = true;
+  const mixedQuota = await collectAntigravityQuota({ homeDir: home, env: {}, timeoutMs: 2000 });
+  const mixedBuckets = mixedQuota.groups.find((group) => group.name === "Gemini Models").buckets;
+  assert.equal(mixedBuckets.find((bucket) => bucket.id === "gw").remainingPercent, 42);
+  assert.deepEqual(mixedBuckets.find((bucket) => bucket.id === "gw").modelIds, ["gemini-weekly-model"]);
+  for (const name of ["neon", "carbon", "helium", "hydrogen", "argon"]) {
+    const bucket = mixedBuckets.find((item) => item.name === `Gemini ${name}`);
+    assert.ok(bucket);
+    assert.equal(bucket.remainingPercent, null);
+    assert.equal(bucket.usedPercent, null);
+    assert.deepEqual(bucket.modelIds, [`gemini-${name}`]);
+  }
+  assert.equal(mixedBuckets.find((bucket) => bucket.modelIds?.includes("gemini-empty")).remainingPercent, 0);
+  assert.equal(mixedBuckets.find((bucket) => bucket.id === "g5").modelIds, undefined);
+  unknownGemini = false;
+
+  manyKnownGemini = true;
+  const summaryAndModels = await collectAntigravityQuota({ homeDir: home, env: {}, timeoutMs: 2000 });
+  const mixedKnown = summaryAndModels.groups.find((group) => group.name === "Gemini Models").buckets;
+  assert.equal(mixedKnown.filter((bucket) => bucket.modelIds?.some((id) => id.startsWith("gemini-known-"))).length, 6);
+  assert.equal(mixedKnown.find((bucket) => bucket.modelIds?.includes("gemini-known-5")).remainingPercent, 0);
+  assert.equal(mixedKnown.find((bucket) => bucket.name === "Gemini Unmapped").remainingPercent, 30);
+  assert.equal(mixedKnown.find((bucket) => bucket.name === "Gemini Unmapped").modelIds, undefined);
+  assert.equal(formatCompactEngineQuota(summaryAndModels).tiers.find((tier) => tier.modelIds?.includes("gemini-known-5")).remainingPct, 0);
+  manyKnownGemini = false;
+
+  summaryAvailable = false;
+  const cliFailureFallback = await collectAntigravityQuota({
+    agProbe: { executable: fakeAgy, hasAgyCli: true }, homeDir: home,
+    env: { AGY_BIN: fakeAgy }, timeoutMs: 2000,
+    execFileFn: async () => { throw new Error("CLI unavailable"); },
+  });
+  assert.equal(cliFailureFallback.quotaStatus, "ok");
+  assert.equal(cliFailureFallback.groups[0].buckets[0].remainingPercent, 42);
 
   // 3. In officialAcpOnly mode (or when Hub is offline/failing), falls back to agy usage --json using an isolated temp cwd
   let seenAgyCwd = "";

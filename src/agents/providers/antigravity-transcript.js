@@ -593,8 +593,10 @@ export function inferAntigravityState(entries, mtimeMs, nowMs = Date.now(), opti
   }
   const last = entries[entries.length - 1];
   const ageMs = nowMs - mtimeMs;
-  const lastPlanner = [...entries].reverse().find((e) => e.type === "PLANNER_RESPONSE");
-  const contentPreview = sanitizeSensitiveText(lastPlanner?.content || last?.content || "").trim();
+  const lastUserIndex = entries.findLastIndex((e) => isTurnBoundaryUserEntry(e));
+  const currentTurn = entries.slice(lastUserIndex + 1);
+  const lastPlanner = [...currentTurn].reverse().find((e) => e.type === "PLANNER_RESPONSE");
+  const contentPreview = sanitizeSensitiveText(lastPlanner?.content || "").trim();
   const activeBackgroundTasks = Array.isArray(options?.activeBackgroundTasks)
     ? options.activeBackgroundTasks
     : collectPendingAsyncWork(entries).activeBackgroundTasks;
@@ -606,7 +608,7 @@ export function inferAntigravityState(entries, mtimeMs, nowMs = Date.now(), opti
 
   if (last.type === "TASK_COMPLETE") {
     return {
-      status: "completed",
+      status: contentPreview ? "completed" : "failed",
       summary: contentPreview.slice(0, 2000),
       inputRequests: null,
     };
@@ -683,7 +685,7 @@ export function inferAntigravityState(entries, mtimeMs, nowMs = Date.now(), opti
         };
       }
       return {
-        status: "completed",
+        status: contentPreview ? "completed" : "failed",
         summary: contentPreview.slice(0, 2000),
         inputRequests: null,
       };
@@ -712,7 +714,7 @@ export function inferAntigravityState(entries, mtimeMs, nowMs = Date.now(), opti
     (!Array.isArray(lastPlanner.tool_calls) || lastPlanner.tool_calls.length === 0)
   ) {
     return {
-      status: "completed",
+      status: contentPreview ? "completed" : "failed",
       summary: contentPreview.slice(0, 2000),
       inputRequests: null,
     };

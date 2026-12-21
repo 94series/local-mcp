@@ -1246,6 +1246,7 @@ const state = {
   showPermsModal: false,
   showQuotaModal: false,
   quotaLoading: false,
+  quotaRefreshPending: false,
   quotaError: "",
   quotaData: null,
   dismissedSecretHashesBySession: new Map(),
@@ -6468,6 +6469,7 @@ async function resetWorkbenchForNativeOriginSwitch(nextDeviceId = "", { hasPendi
   state.skills = [];
   state.skillsLoaded = false;
   state.quotaData = null;
+  state.quotaRefreshPending = false;
   state.pagedSessions.clear();
   state.anchoredProjectOrder = [];
   const nextSnap = readBootSnapshotSync(getSafeLocalStorage(), collectBootSnapshotHints(getMobileApiBaseUrl()));
@@ -8909,6 +8911,7 @@ async function refreshModelsCatalog({ refresh = false } = {}) {
 
 async function loadQuotaOverview({ refresh = false } = {}) {
   if (state.quotaLoading) return;
+  state.quotaRefreshPending = false;
   state.quotaLoading = true;
   state.quotaError = "";
   if (state.showQuotaModal) render();
@@ -8928,6 +8931,7 @@ async function loadQuotaOverview({ refresh = false } = {}) {
     } else {
       patchRingWrapOnly();
     }
+    if (state.quotaRefreshPending && !document.hidden) void loadQuotaOverview({ refresh: false });
   }
 }
 
@@ -12657,6 +12661,7 @@ function bindVisibilitySyncEngine() {
     nativeAppInBackground = false;
     hydrateDeferredForegroundImages();
     if (!state.authenticated) return;
+    if (state.quotaRefreshPending && !state.quotaLoading) void loadQuotaOverview({ refresh: false });
     liveReconnectAttempts = 0;
     clearTimeout(liveReconnectTimer);
     liveReconnectTimer = null;
@@ -13928,6 +13933,12 @@ function syncLiveSubscription({ forceCatchup = false } = {}) {
 async function handleLiveServerMessage(msg) {
   if (!msg || typeof msg !== "object") return;
   liveLastMessageAt = Date.now();
+
+  if (msg.type === "quota_usage_updated") {
+    state.quotaRefreshPending = true;
+    if (!document.hidden && !state.quotaLoading) void loadQuotaOverview({ refresh: false });
+    return;
+  }
 
   if (
     msg.type === "webrtc_answer" ||
@@ -17190,7 +17201,7 @@ function buildAskCardMarkupForDetail(detail) {
     UI_COPY,
     ICONS,
     selectedAskOptions: state.selectedAskOptionsBySession.get(detail.id) || null,
-    canReply: Boolean(detail.canReply && agentsAllowed),
+    canReply: Boolean((detail.canReply || detail.pendingQuestion?.resultVerification) && agentsAllowed),
     canStop: Boolean(detail.canStop && agentsAllowed),
     sending: state.sending,
     stopping: state.stopping,
@@ -23295,6 +23306,7 @@ function renderQuotaModalMarkup() {
                   : ""
               }
             </div>
+            ${u.usageCoverage === "retained_local_logs" ? `<div class="field-hint">${esc(s.quotaLocalLogCoverage)}</div>` : ""}
           </section>
         `;
       })
@@ -30347,6 +30359,24 @@ document.addEventListener("click", async (e) => {
     const selMap = state.selectedAskOptionsBySession.get(sid);
     const customInputEl = document.getElementById("ask-custom-input");
     const customText = customInputEl ? String(customInputEl.value || "").trim() : "";
+    if (pq?.resultVerification) {
+      if (!customText) {
+        pushToast(UI_COPY.session.verifyResultRequired, true);
+        return;
+      }
+      const res = await apiFetch("/api/ui/sessions/verify-result", {
+        method: "POST",
+        timeoutMs: HTTP_WRITE_TIMEOUT_MS,
+        body: JSON.stringify({ id: sid, taskId: pq.taskId, requestId: pq.requestId, resultText: customText }),
+      }).catch((err) => ({ ok: false, data: { error: err?.message } }));
+      if (res.ok) {
+        if (res.data?.auditWarning) pushToast(UI_COPY.session.verifyResultAuditFailed, true);
+        await loadCockpitData();
+      }
+      else pushToast(res.data?.error || UI_COPY.session.verifyResultFailed, true);
+      render();
+      return;
+    }
     const isLiveStructuredAsk = Boolean(
       (state.activeDetail.engine === "antigravity" && pq?.trajectoryId) ||
         (state.activeDetail.engine === "codex" && pq?.requestId)

@@ -495,7 +495,9 @@ test("all 10 engines bind project directory for new sessions and CUA isolates ID
     dshHome: path.join(home, ".dsh"),
     probeServer: async () => ({ baseUrl: `http://127.0.0.1:${dshPort}`, authority: `127.0.0.1:${dshPort}`, secret: "sec" }),
   });
-  const dshRes = await dsh.dispatch({ prompt: "DSH projA", cwd: projA, taskId: "t5", store: noopStore });
+  const dshTaskStore = createAgentHub({ baseDir: path.join(home, "dsh-task-store"), homeDir: home, defaultCwd: projA, providers: new Map() }).store;
+  const dshTask = dshTaskStore.createTask({ engine: "dsh" });
+  const dshRes = await dsh.dispatch({ prompt: "DSH projA", cwd: projA, taskId: dshTask.taskId, store: dshTaskStore });
   assert.equal(dshRes.sessionId, "session-dsh-1");
   assert.ok(!dshCalls.some((c) => c.method === "workspace/create"), "should reuse existing normalized workspaceId");
   assert.equal(dshCalls.find((c) => c.method === "session/create")?.args?.request?.workspaceId, "ws-existing-1");
@@ -1922,12 +1924,20 @@ test("Dispatch reliability: Antigravity busy queueing vs interrupt=true, waiting
   assert.equal(hub.store.getTask(agTask1.task.taskId).status, "working");
   assert.equal(hub.store.getTask(agTask2.task.taskId).status, "queued");
 
-  // Complete Turn 1 on disk + mark metadata idle -> polling/monitor auto-drains Task 2!
+  // Complete Turn 1 on disk + mark metadata idle -> transitions to unverified input_required; explicit report drains Task 2!
   agMetaRunning = false;
   agEntries.push({ type: "USER_INPUT", content: "step 1" });
   agEntries.push({ type: "PLANNER_RESPONSE", status: "DONE", content: "step 1 reply", tool_calls: [] });
   await writeAgTranscript(agEntries, Date.now() + 100);
 
+  for (let i = 0; i < 40; i += 1) {
+    const r = await hub.getOrUpdateResult({ task_id: agTask1.task.taskId });
+    if (r.task.status === "input_required") break;
+    await new Promise((res) => setTimeout(res, 50));
+  }
+  assert.equal(hub.store.getTask(agTask1.task.taskId).status, "input_required");
+  assert.equal(agSentPrompts.length, 1, "unverified shared transcript must not auto-drain queued Task 2");
+  await hub.getOrUpdateResult({ task_id: agTask1.task.taskId, action: "complete", result_text: "step 1 reply" });
   for (let i = 0; i < 40; i += 1) {
     const r = await hub.getOrUpdateResult({ task_id: agTask2.task.taskId });
     if (r.task.status === "working" && agSentPrompts.length === 2) break;

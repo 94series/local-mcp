@@ -959,7 +959,9 @@ export function renderPendingAskCardMarkup(
   const recBadge = sessCopy.askRecommended || "Recommended";
   const sendLabel = sessCopy.askSendReply || "Send Selected";
   const fillLabel = sessCopy.askFillInput || "Edit in Input";
-  const hintText = sessCopy.askReplyHint || "Pick an option, type a custom reply below, or stop this session";
+  const hintText = detail.pendingQuestion?.resultVerification
+    ? sessCopy.verifyResultQuestion || "Check the conversation and enter the result"
+    : sessCopy.askReplyHint || "Pick an option, type a custom reply below, or stop this session";
   const stopLabel = stopping ? sessCopy.stopping || "Stopping..." : sessCopy.stopShort || sessCopy.stop || "Stop";
   const stopIcon = ICONS?.stop || "";
 
@@ -975,7 +977,7 @@ export function renderPendingAskCardMarkup(
 
       const modeTag = opts.length > 0 ? (q.multiSelect ? multiHint : singleHint) : "";
       const qHeader = String(q?.header || "").trim();
-      const qPrompt = String(q?.question || "").trim();
+      const qPrompt = String(detail.pendingQuestion?.resultVerification ? sessCopy.verifyResultQuestion || q?.question || "" : q?.question || "").trim();
 
       const optsHtml = opts.length
         ? `<div class="ask-options-list" role="${q.multiSelect ? "group" : "radiogroup"}" aria-label="${esc(qPrompt || title)}">
@@ -1033,7 +1035,8 @@ export function renderPendingAskCardMarkup(
     })
     .join("");
 
-  const showSendActions = canReply && hasOptions;
+  const verifyResult = Boolean(detail.pendingQuestion?.resultVerification);
+  const showSendActions = canReply && (hasOptions || verifyResult);
   const showStopBtn = Boolean(canStop);
   const actionsHtml =
     showSendActions || showStopBtn
@@ -1041,11 +1044,11 @@ export function renderPendingAskCardMarkup(
           ${
             showSendActions
               ? `<button type="button" class="btn btn-gold btn-compact" data-action="send-ask-reply" data-session-id="${esc(detail.id || "")}" ${
+                  (hasSelection || verifyResult) && !sending ? "" : "disabled"
+                }>${esc(verifyResult ? sessCopy.verifyResultSend || sendLabel : sendLabel)}</button>
+                ${verifyResult ? "" : `<button type="button" class="btn btn-ghost btn-compact" data-action="fill-ask-reply" data-session-id="${esc(detail.id || "")}" ${
                   hasSelection && !sending ? "" : "disabled"
-                }>${esc(sendLabel)}</button>
-                <button type="button" class="btn btn-ghost btn-compact" data-action="fill-ask-reply" data-session-id="${esc(detail.id || "")}" ${
-                  hasSelection && !sending ? "" : "disabled"
-                }>${esc(fillLabel)}</button>`
+                }>${esc(fillLabel)}</button>`}`
               : ""
           }
           ${
@@ -1059,7 +1062,7 @@ export function renderPendingAskCardMarkup(
       : "";
 
   const customInputHtml = canReply
-    ? `<input type="text" id="ask-custom-input" class="permission-deny-input" data-ask-custom-session="${esc(detail.id || "")}" placeholder="${esc(sessCopy.askCustomPlaceholder || "Optional: type a custom answer or note")}" autocomplete="off" />`
+    ? `<input type="text" id="ask-custom-input" class="permission-deny-input" data-ask-custom-session="${esc(detail.id || "")}" placeholder="${esc(verifyResult ? sessCopy.verifyResultRequired || "Enter the verified task result" : sessCopy.askCustomPlaceholder || "Optional: type a custom answer or note")}" autocomplete="off" />`
     : "";
 
   return `

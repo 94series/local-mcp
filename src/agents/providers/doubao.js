@@ -8,6 +8,7 @@ import {
   inspectDoubaoAuth,
 } from "../availability.js";
 import { normalizeEffortToken, resolveEngineDispatchDefaults } from "../model-catalog.js";
+import { detectQuotaSignal, formatQuotaSystemMessage, isStderrErrorDiagnostic } from "../quota-signal.js";
 import { resolveDoubaoPermissionArgs } from "../permission-modes.js";
 import {
   exportDoubaoSessionViaCli,
@@ -50,7 +51,7 @@ function sanitizePromptArg(rawPrompt) {
   return text.trim() === "-" ? " -" : text;
 }
 
-export function checkDoubaoErrorText(rawText, state) {
+export function checkDoubaoErrorText(rawText, state, { allowQuota = true } = {}) {
   const text = String(rawText || "").trim();
   if (!text) return;
   if (
@@ -67,11 +68,10 @@ export function checkDoubaoErrorText(rawText, state) {
     state.abortError = text;
     return;
   }
-  if (/\b429\b|rate[ _-]?limit|too many requests/i.test(text)) {
-    state.rateLimitCount = (state.rateLimitCount || 0) + 1;
-    if (state.rateLimitCount >= 3) {
-      state.abortError = "Doubao CLI hit upstream rate limit (429).";
-    }
+  const quota = allowQuota ? detectQuotaSignal(text, { engine: "doubao", errorContext: true }) : null;
+  if (quota) {
+    state.quotaSignal = quota;
+    state.abortError = formatQuotaSystemMessage(quota);
   }
 }
 
@@ -152,7 +152,7 @@ export function parseDoubaoLine(line, state, stream = "stdout") {
         return;
       }
 
-      if (obj.type === "error" || obj.error) {
+      if ((obj.type === "error" || obj.error) && !/^(?:tool|tool_result|tool_call|tool_output)$/i.test(String(obj.type || ""))) {
         const errMsg =
           typeof obj.error === "string"
             ? obj.error
@@ -167,7 +167,7 @@ export function parseDoubaoLine(line, state, stream = "stdout") {
   }
 
   if (stream === "stderr" || /^(?:login_required|auth_unavailable|invalid_arguments|not_found|Error:)/i.test(trimmed)) {
-    checkDoubaoErrorText(trimmed, state);
+    checkDoubaoErrorText(trimmed, state, { allowQuota: stream !== "stderr" || isStderrErrorDiagnostic(trimmed) });
   }
 }
 

@@ -5,6 +5,7 @@ import { childEnvironment } from "../../core/config.js";
 import { isBrowserAppWindow, listAllDesktopWindows, matchDesktopWindow } from "../cua-push.js";
 import { isPidAlive, killProcessTree, resolveCliInvocation } from "../process-utils.js";
 import { sanitizeSensitiveText } from "../store.js";
+import { detectQuotaSignal, formatQuotaSystemMessage, formatUnverifiedResultMessage, isStderrErrorDiagnostic } from "../quota-signal.js";
 import { appendTaskLogEvent, createTaskDiskLogger } from "../task-log.js";
 import { PLATFORM } from "./bin-resolve.js";
 
@@ -103,6 +104,7 @@ export function spawnAsyncCli({
 
   let stdoutBuf = "";
   let stderrBuf = "";
+  let stderrReceivedAtMs = null;
   const state = { sessionId: "", finalMessage: "", abortError: "" };
   let flushedFinalMessage = "";
   let aborted = false;
@@ -137,13 +139,14 @@ export function spawnAsyncCli({
     diskLogger.logEvent("abort", msg);
     const cur = store.getTask(taskId);
     if (cur && cur.status !== "cancelled") {
+      if (state.quotaSignal) store.appendTaskOutput(taskId, `\n[system] ${msg}\n`);
       store.updateTask(taskId, {
         status: "failed",
         statusMessage: msg,
         sessionId: state.sessionId || cur.sessionId,
         pid: null,
         ...(diskLogger.logPath ? { logPath: diskLogger.logPath } : {}),
-        error: { code: -32000, message: msg },
+        error: { code: -32000, message: msg, ...(state.quotaSignal ? { quota: state.quotaSignal } : {}) },
       });
     }
     try { child.kill(); } catch {}
@@ -162,6 +165,13 @@ export function spawnAsyncCli({
   }
 
   let sessionIdPersisted = false;
+  const checkQuota = (line, errorContext, receivedAtMs = null) => {
+    const task = store.getTask(taskId);
+    const signal = detectQuotaSignal(line, { engine: task?.engine, model: task?.model, errorContext, nowMs: receivedAtMs });
+    if (!signal) return;
+    state.quotaSignal = signal;
+    state.abortError = formatQuotaSystemMessage(signal);
+  };
   const handleStdout = (text) => {
     diskLogger.writeChunk("stdout", text);
     if (aborted) return;
@@ -170,6 +180,8 @@ export function spawnAsyncCli({
     const lines = stdoutBuf.split(/\r?\n/);
     stdoutBuf = lines.pop() ?? "";
     for (const line of lines) {
+      checkQuota(line, false, Date.now());
+      if (checkAbort()) return;
       if (parseLine) parseLine(line, state, "stdout");
       if (checkAbort()) return;
       flushLiveFinalMessage();
@@ -188,19 +200,22 @@ export function spawnAsyncCli({
 
   const handleStderr = (text) => {
     diskLogger.writeChunk("stderr", text);
-    if (aborted || !parseStderr || !parseLine) return;
+    if (aborted) return;
+    stderrReceivedAtMs = Date.now();
     stderrBuf += text;
     const lines = stderrBuf.split(/\r?\n/);
     stderrBuf = lines.pop() ?? "";
     for (const line of lines) {
-      parseLine(line, state, "stderr");
+      if (isStderrErrorDiagnostic(line)) checkQuota(line, true, stderrReceivedAtMs);
+      if (checkAbort()) return;
+      if (parseStderr && parseLine) parseLine(line, state, "stderr");
       if (checkAbort()) return;
     }
   };
 
   child.stdout?.setEncoding("utf8");
   child.stdout?.on("data", handleStdout);
-  if (diskLogger.logPath || (parseStderr && parseLine)) {
+  if (child.stderr) {
     child.stderr?.setEncoding("utf8");
     child.stderr?.on("data", handleStderr);
   } else {
@@ -225,11 +240,13 @@ export function spawnAsyncCli({
     clearTimer();
     diskLogger.logExit({ code, signal });
     activeSpawnedTaskIds.delete(taskId);
-    if (!aborted && stdoutBuf.trim() && parseLine) {
-      parseLine(stdoutBuf.trim(), state, "stdout");
+    if (!aborted && stdoutBuf.trim()) {
+      checkQuota(stdoutBuf.trim(), false);
+      if (parseLine && !state.abortError) parseLine(stdoutBuf.trim(), state, "stdout");
     }
-    if (!aborted && parseStderr && stderrBuf.trim() && parseLine) {
-      parseLine(stderrBuf.trim(), state, "stderr");
+    if (!aborted && stderrBuf.trim()) {
+      if (isStderrErrorDiagnostic(stderrBuf)) checkQuota(stderrBuf.trim(), true, stderrReceivedAtMs);
+      if (parseStderr && parseLine && !state.abortError) parseLine(stderrBuf.trim(), state, "stderr");
     }
     if (checkAbort()) {
       if (onDone) onDone(code);
@@ -243,6 +260,13 @@ export function spawnAsyncCli({
     if (code === 0) {
       flushLiveFinalMessage({ trimEnd: true });
       const message = sanitizeSensitiveText(state.finalMessage || "").trim();
+      if (!message) {
+        const msg = formatUnverifiedResultMessage(latest.engine);
+        store.appendTaskOutput(taskId, `\n[system] ${msg}\n`);
+        store.updateTask(taskId, { status: "failed", statusMessage: msg, pid: null, error: { code: -32000, message: msg } });
+        if (onDone) onDone(code);
+        return;
+      }
       const summaryTruncated = message.length > 2000;
       const summary = summaryTruncated ? `... (truncated) ${message.slice(-1980)}` : message;
       store.updateTask(taskId, {
@@ -304,11 +328,12 @@ export function createCliProcessCanceller({ remoteStopFromPid = false } = {}) {
 
 export function formatCuaDispatchResult(cuaRes) {
   return {
-    status: "completed",
+    status: "working",
     statusMessage: cuaRes.output,
     remoteStopSupported: false,
     transport: "cua_ui",
     foregroundVisible: cuaRes?.foregroundVisible !== undefined ? Boolean(cuaRes.foregroundVisible) : true,
     initialOutput: cuaRes.output,
+    needsResultVerification: true,
   };
 }

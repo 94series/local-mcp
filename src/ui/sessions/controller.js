@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { normalizeRunningSendMode } from "../../core/config.js";
-import { formatShortAgentId } from "../../agents/hub.js";
+import { formatShortAgentId, markTaskResultUnverified } from "../../agents/hub.js";
 import { detectAcpAgent, resolveAcpAgentDefinition } from "../../agents/acp-registry.js";
 import {
   detectAntigravityStorageFromPath,
@@ -46,6 +46,7 @@ import {
 import { summarizeTitle } from "./io-cache.js";
 import { createSnapshotStore } from "./snapshot-store.js";
 import { createTurnIndexer } from "./turn-indexer.js";
+import { createAntigravityUsageObserver } from "./antigravity-usage-observer.js";
 
 export function createSessionController({
   config,
@@ -755,8 +756,11 @@ export function createSessionController({
   const taskReconcileCooldown = new Map();
   const taskReconcileInflight = new Set();
 
-  function scheduleTaskInspectReconcile(task, { reason = "", markDone = false, markCancelled = false, markFailed = false, summary = "" } = {}) {
+  function scheduleTaskInspectReconcile(task, { reason = "", markDone = false, markCancelled = false, markFailed = false, markUnverified = false, summary = "" } = {}) {
     if (closed || !task?.taskId) return;
+    if (markUnverified) {
+      return markTaskResultUnverified(agentHub.store, task, reason);
+    }
     if (markDone || markCancelled || markFailed) {
       const patch = markDone
         ? {
@@ -1189,6 +1193,7 @@ export function createSessionController({
     if (!provider || !probe?.available || typeof provider.pushMessage !== "function") {
       throw new Error(probe?.nextStep || "当前工具不支持直接继续对话");
     }
+    await agentHub._checkQuotaBeforeDispatch?.(session.engine, cleanModel || session.model || "");
 
     const initialStopCap = resolveSessionStopCapability({
       engine: session.engine,
@@ -1292,8 +1297,38 @@ export function createSessionController({
               effort: nextItem.effort || "",
               mode: nextItem.mode || "",
             });
-          } catch {
-            // Leave remaining items untouched if dispatch fails
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err || "排队消息发送失败");
+            const quota = err?.quota || null;
+            if (agentHub?.store) {
+              try {
+                const failedTask = agentHub.store.createTask({
+                  engine: cur.engine,
+                  targetAgent: formatShortAgentId(cur.engine, cur.sessionId),
+                  fromAgent: "web-ui",
+                  sessionId: cur.sessionId,
+                  model: nextItem.model || cur.model || "",
+                  title: summarizeTitle(nextItem.prompt, cur.title),
+                  prompt: nextItem.prompt,
+                  cwd: cur.cwd || config.state.cwd,
+                  statusMessage: msg,
+                });
+                agentHub.store.updateTask(failedTask.taskId, {
+                  status: "failed",
+                  statusMessage: msg,
+                  pid: null,
+                  error: { code: -32000, message: msg, ...(quota ? { quota } : {}) },
+                });
+                agentHub.store.appendTaskOutput(failedTask.taskId, `\n[system] ${msg}\n`);
+              } catch {}
+            }
+            emitChange({
+              type: "session_dispatch_failed",
+              sessionId: id,
+              error: msg,
+              ...(err?.issue ? { issue: err.issue } : {}),
+              ...(quota ? { quota } : {}),
+            });
           }
         }
       }
@@ -1859,6 +1894,24 @@ export function createSessionController({
     return { ok: true };
   }
 
+  async function reportVerifiedTaskResult({ id, taskId, requestId, resultText }) {
+    if (!config.state.allowAgents) throw new Error("电脑端已关闭「智能体调度」权限");
+    const { session } = resolveSessionTarget(id);
+    const task = agentHub.store.getTask(String(taskId || ""));
+    const text = String(resultText || "").trim();
+    if (!session || !task || task.engine !== session.engine || task.sessionId !== session.sessionId ||
+        task.status !== "input_required" || !requestId || task.inputRequests?.result_verification?.requestId !== requestId) {
+      throw new Error("待核查任务不存在或不属于此会话");
+    }
+    if (!text) throw new Error("请输入已核查的任务结果");
+    const result = await agentHub.getOrUpdateResult(
+      { task_id: task.taskId, action: "complete", result_text: text },
+      { requireResultVerification: { engine: session.engine, sessionId: session.sessionId, requestId } }
+    );
+    emitChange({ type: "task_result_reported", sessionId: id, taskId: task.taskId });
+    return result;
+  }
+
   async function stopSession({ id }) {
     if (!config.state.allowAgents) {
       throw new Error("电脑端已关闭「智能体调度」权限");
@@ -2284,6 +2337,27 @@ export function createSessionController({
     return res;
   }
 
+  let quotaService = null;
+  let antigravityUsageSignature = "";
+  const antigravityUsageObserver = createAntigravityUsageObserver({
+    homeDir,
+    env,
+    onUpdate: (usage) => {
+      let changedRows = 0;
+      if (usage?.complete && uiDb) {
+        try { changedRows = uiDb.replaceAntigravityUsage(usage.bySession); } catch {}
+      }
+      const signature = usage?.complete
+        ? [usage.totalTokens, usage.inputTokens, usage.outputTokens, usage.cacheReadTokens, usage.cacheCreationTokens, usage.requestCount].join(":")
+        : "unavailable";
+      if (signature !== antigravityUsageSignature || changedRows) {
+        antigravityUsageSignature = signature;
+        quotaService?.invalidateCache?.();
+        events.emit("change", { type: "quota_usage_updated", engine: "antigravity", time: new Date().toISOString() });
+      }
+    },
+  });
+
   function buildQuotaUsageSummaryMap() {
     const hasPersisted = Boolean(uiDb && uiDb.countSessions() > 0);
     const snap = hasPersisted ? snapshotStore.getCachedSnapshot() : snapshotStore.getSnapshot();
@@ -2312,9 +2386,32 @@ export function createSessionController({
           }
           if (!acc.latestContextTokens && s.usage.contextTokens) acc.latestContextTokens = s.usage.contextTokens;
           if (!acc.contextWindow && s.usage.contextWindow) acc.contextWindow = s.usage.contextWindow;
-          acc.totalTokensObserved += Number(s.usage.totalTokens || s.usage.contextTokens || 0);
+          const versionedUsage = s.engine === "antigravity" || s.engine === "zcode";
+          acc.totalTokensObserved += versionedUsage
+            ? (s.usage.usageVersion === 2 ? Number(s.usage.totalTokens || 0) : 0)
+            : Number(s.usage.totalTokens || s.usage.contextTokens || 0);
         }
       }
+    }
+    const agBase = usageSummaryMap.get("antigravity");
+    const agDisabled = Array.isArray(config.state.disabledSessionEngines) && config.state.disabledSessionEngines.includes("antigravity");
+    const agHasRoot = existsSync(path.join(homeDir, ".gemini")) || existsSync(path.join(homeDir, ".cc-switch", "agy")) || existsSync(path.join(homeDir, ".t3")) || Boolean(env?.T3CODE_HOME);
+    const agUsage = !agDisabled && (agBase || agHasRoot) ? antigravityUsageObserver.getSnapshot() : null;
+    if (agBase || agUsage?.requestCount) {
+      usageSummaryMap.set("antigravity", {
+        ...(agBase || { engine: "antigravity", sessionCount: 0, sessionsWithUsage: 0 }),
+        totalTokensObserved: Number(agUsage?.totalTokens || 0),
+        usageCoverage: "retained_local_logs",
+        ...(agUsage ? {
+          inputTokens: agUsage.inputTokens,
+          outputTokens: agUsage.outputTokens,
+          cacheReadTokens: agUsage.cacheReadTokens,
+          cacheCreationTokens: agUsage.cacheCreationTokens,
+          cacheHitRate: agUsage.cacheHitRate,
+          inputTokenSemantics: agUsage.inputTokenSemantics,
+          requestCount: agUsage.requestCount,
+        } : {}),
+      });
     }
     return { snap, usageSummaryMap };
   }
@@ -2363,7 +2460,7 @@ export function createSessionController({
     });
   }
 
-  const quotaService = resolveSharedQuotaService();
+  quotaService = resolveSharedQuotaService();
 
   async function getQuotaOverview({ refresh = false, forceRefresh = false } = {}) {
     return await quotaService.getOverview({ refresh: Boolean(refresh || forceRefresh) });
@@ -2421,6 +2518,7 @@ export function createSessionController({
 
   function close() {
     closed = true;
+    antigravityUsageObserver.close();
     stopQueueTimer();
     if (statsTimer) clearInterval(statsTimer);
     if (ownsQuotaService) {
@@ -3014,6 +3112,7 @@ export function createSessionController({
     setSessionPinned,
     setSessionArchived,
     clearQueue,
+    reportVerifiedTaskResult,
     stopSession,
     respondToPermission,
     close,
