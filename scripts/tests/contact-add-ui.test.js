@@ -298,6 +298,7 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
     if (width === 375) {
       const roomsRefreshStarted = new Promise((resolve) => { notifyRoomsRefresh = resolve; });
       holdRoomsRefresh = true;
+      await page.locator('[data-action="toggle-mobile-quick-add"]').click();
       await page.locator('[data-action="room-open-templates-modal"]').click();
       await roomsRefreshStarted;
       const template = page.locator("#room-template-form");
@@ -345,7 +346,9 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
       if (!(await botForm.locator("#bot-engine").isVisible())) {
         await botForm.locator('[data-action="bot-toggle-run-picker"]').click();
       }
-      await botForm.locator("#bot-advanced > summary").click();
+      if (!(await botForm.locator("#bot-advanced").evaluate((el) => el.open))) {
+        await botForm.locator("#bot-advanced > summary").click();
+      }
       permissionFail = true;
       const failedPermission = page.waitForResponse((response) => response.url().includes("/permission-options?engine=claude") && response.status() === 503);
       await botForm.locator("#bot-engine").selectOption("claude");

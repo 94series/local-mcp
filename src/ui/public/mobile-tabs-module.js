@@ -1099,7 +1099,7 @@ export function renderMobileContactsTabMarkup({
     })}</span>`;
     return bot.runtimeKind === "external"
       ? `<div role="button" tabindex="0" class="mobile-contact-row is-split${isKeySelected(botKey)}" data-contact-key="${esc(botKey)}">${avatarHtml}<span class="mobile-contact-body"><span class="mobile-contact-title">${esc(bot.name || bot.botId)}</span><span class="mobile-contact-meta">${esc(c.externalBotExternal || "External Bot")} · ${esc(stateLabel)}${bot.description ? ` · ${esc(bot.description)}` : ""}</span></span></div>`
-      : `<div class="mobile-contact-row is-split${isKeySelected(botKey)}" data-contact-key="${esc(botKey)}"><button type="button" class="mobile-contact-main-btn" data-action="select-contact" data-bot-id="${esc(bot.botId)}">${avatarHtml}<span class="mobile-contact-body"><span class="mobile-contact-title">${esc(bot.name || bot.botId)}</span><span class="mobile-contact-meta">${esc(bot.enabled === false ? c.botUnavailable || "Bot is not ready" : bot.defaultEngine ? engineLabel(bot.defaultEngine) : "Bot")} · ${esc(stateLabel)}</span></span></button><span class="mobile-contact-actions"><button type="button" class="btn btn-compact" data-action="edit-bot" data-bot-id="${esc(bot.botId)}">${esc(c.botEdit || "Edit Bot")}</button><button type="button" class="btn btn-compact btn-gold" data-action="chat-bot" data-bot-id="${esc(bot.botId)}" ${bot.enabled === false ? "disabled" : ""}>${esc(c.botChat || "Chat")}</button></span></div>`;
+      : `<div class="mobile-contact-row is-split${isKeySelected(botKey)}" data-contact-key="${esc(botKey)}"><button type="button" class="mobile-contact-main-btn" data-action="select-contact" data-bot-id="${esc(bot.botId)}">${avatarHtml}<span class="mobile-contact-body"><span class="mobile-contact-title">${esc(bot.name || bot.botId)}</span><span class="mobile-contact-meta">${esc(bot.enabled === false ? c.botUnavailable || "Bot is not ready" : bot.defaultEngine ? engineLabel(bot.defaultEngine) : "Bot")} · ${esc(stateLabel)}</span></span></button><span class="mobile-contact-actions"><button type="button" class="btn btn-compact btn-icon mobile-contact-edit-btn" data-action="edit-bot" data-bot-id="${esc(bot.botId)}" title="${esc(c.botEdit || "Edit Bot")}" aria-label="${esc(c.botEdit || "Edit Bot")}">${icons.settings || icons.sliders || "..."}</button><button type="button" class="btn btn-compact btn-gold mobile-contact-primary-btn" data-action="chat-bot" data-bot-id="${esc(bot.botId)}" ${bot.enabled === false ? "disabled" : ""}>${esc(c.botChat || "Chat")}</button></span></div>`;
   }).join("");
 
   return `
@@ -1107,7 +1107,7 @@ export function renderMobileContactsTabMarkup({
       ${botList.length > 0 || canManageBots ? `<section class="mobile-tab-section" data-contacts-bots-top="1">
         <div class="mobile-tab-sec-head">
           <span class="room-section-tag">[ ${esc(c.contactsMyBotsTag || c.botsTitle || "My Bots")} · ${botList.length} ]</span>
-          ${canManageBots ? `<button type="button" class="btn btn-gold btn-compact" data-action="create-bot">${icons.plus || "+"}<span>${esc(c.botCreate || "Create Bot")}</span></button>` : ""}
+          ${canManageBots ? `<span class="mobile-sec-head-actions"><button type="button" class="btn btn-compact btn-icon" data-action="open-bot-manager" title="${esc(c.botsTitle || "My Bots")}" aria-label="${esc(c.botsTitle || "My Bots")}">${icons.settings || icons.sliders || "..."}</button><button type="button" class="btn btn-gold btn-compact" data-action="create-bot" title="${esc(c.botCreate || "Create Bot")}" aria-label="${esc(c.botCreate || "Create Bot")}">${icons.plus || "+"}<span>${esc(c.botCreate || "Create Bot")}</span></button></span>` : ""}
         </div>
         <div class="mobile-tab-cards">
           ${botList.length === 0 ? `<div class="mobile-tab-empty">${esc(c.botsTitle || "My Bots")}</div>` : botRowsHtml}
@@ -1116,7 +1116,7 @@ export function renderMobileContactsTabMarkup({
       <section class="mobile-tab-section">
         <div class="mobile-tab-sec-head">
           <span class="room-section-tag">[ ${esc(c.contactsExternalTag || "External Agents")} · ${externalContacts.length} ]</span>
-          <button type="button" class="btn btn-gold btn-compact" data-action="open-add-external-contact-modal">${icons.plus || "+"}<span>${esc(c.addExternalContactBtn || "Add")}</span></button>
+          <button type="button" class="btn btn-gold btn-compact" data-action="open-add-external-contact-modal" title="${esc(c.addExternalContactBtn || "Add")}" aria-label="${esc(c.addExternalContactBtn || "Add")}">${icons.plus || "+"}<span>${esc(c.addExternalContactBtn || "Add")}</span></button>
         </div>
         <div class="mobile-tab-cards">
           ${
@@ -1166,7 +1166,7 @@ export function renderMobileContactsTabMarkup({
       <section class="mobile-tab-section">
         <div class="mobile-tab-sec-head">
           <span class="room-section-tag">[ ${esc(c.contactsRoomsTag || "Collab Rooms")} · ${rooms.length} ]</span>
-          <button type="button" class="btn btn-gold btn-compact" data-action="room-open-create-modal">${icons.plus || "+"}<span>${esc(c.newRoomBtn || "Room")}</span></button>
+          <button type="button" class="btn btn-gold btn-compact" data-action="room-open-create-modal" title="${esc(c.newRoomBtn || "Room")}" aria-label="${esc(c.newRoomBtn || "Room")}">${icons.plus || "+"}<span>${esc(c.newRoomBtn || "Room")}</span></button>
         </div>
         <div class="mobile-tab-cards">
           ${
@@ -1207,38 +1207,12 @@ export function renderMobileContactsTabMarkup({
         </div>
       </section>
 
-      <section class="mobile-tab-section">
+      ${canManageBots ? `<section class="mobile-tab-section mobile-tab-footer-create" data-contacts-bottom-create="1">
         <div class="mobile-tab-sec-head">
-          <span class="room-section-tag">[ ${esc(c.contactsTemplatesTag || "Bot Templates")} · ${templates.length} ]</span>
-          ${canManageBots ? `<button type="button" class="btn btn-compact" data-action="open-bot-manager">${icons.plus || "+"}<span>${esc(c.botsTitle || "My Bots")}</span></button>` : ""}
-          <button type="button" class="btn btn-compact" data-action="room-open-templates-modal">${esc(c.templatesBtn || "Templates")}</button>
+          <span class="room-section-tag">[ ${esc(c.botCreate || "Create Bot")} ]</span>
+          <button type="button" class="btn btn-gold btn-compact" data-action="create-bot" title="${esc(c.botCreate || "Create Bot")}" aria-label="${esc(c.botCreate || "Create Bot")}">${icons.plus || "+"}<span>${esc(c.botCreate || "Create Bot")}</span></button>
         </div>
-        <div class="mobile-tab-cards">
-          ${
-            templates.length === 0
-              ? renderTemplatePresetCardsMarkup({ copy: c, escape: esc, icons })
-              : templates
-                  .map(
-                    (tpl) => {
-                      const tplKey = `tpl:${String(tpl.id || tpl.name || "").trim()}`;
-                      const tplAvatarHtml = tpl.meta?.avatar
-                        ? renderBotAvatarMarkup({ avatar: tpl.meta.avatar, seedName: tpl.name, state: "idle", size: 34, still: true })
-                        : esc(String(tpl.name || "T").slice(0, 2).toUpperCase());
-                      return `
-                      <div role="button" tabindex="0" class="mobile-contact-row is-static${isKeySelected(tplKey)}" data-contact-key="${esc(tplKey)}">
-                        <span class="mobile-contact-avatar${tpl.meta?.avatar ? " is-oba" : ""}">${tplAvatarHtml}</span>
-                        <span class="mobile-contact-body">
-                          <span class="mobile-contact-title">${esc(tpl.name)}</span>
-                          <span class="mobile-contact-meta">${esc(tpl.engine || "auto")} · ${esc(tpl.restrictedSandbox ? c.meRestrictedSandboxTag || "Read-only" : c.meFullCapabilityTag || "Full Access")}</span>
-                        </span>
-                      </div>
-                    `;
-                    }
-                  )
-                  .join("")
-          }
-        </div>
-      </section>
+      </section>` : ""}
     </div>
   `;
 }

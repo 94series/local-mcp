@@ -13,6 +13,10 @@ import {
   syncBotAvatarHosts,
 } from "/assets/bot-avatar.js";
 import {
+  BOT_TEMPLATES as BUILTIN_ORCA_BOT_TEMPLATES,
+  localizeBotTemplate,
+} from "/assets/bot-templates-catalog.js";
+import {
   buildPastedSnippet,
   CHUNKED_UPLOAD_THRESHOLD_BYTES,
   compressImageFileForUpload,
@@ -917,11 +921,11 @@ const state = {
   botManagerOpen: false,
   botEditor: null,
   botCreateView: "form",
-  orcaBotTemplates: [],
-  orcaBotTemplatesLoaded: false,
+  orcaBotTemplates: BUILTIN_ORCA_BOT_TEMPLATES,
+  orcaBotTemplatesLoaded: true,
   botTemplateCategory: "all",
   botTemplateQuery: "",
-  botTemplateSelectedId: "",
+  botTemplateSelectedId: BUILTIN_ORCA_BOT_TEMPLATES[0]?.id || "",
   botChat: null,
   botDeliveries: new Map(Object.entries(readJsonStorage("lmcp_ui_bot_deliveries", {}))),
   botList: [],
@@ -25865,7 +25869,10 @@ function renderModalsMarkup() {
             const hasCwdOption = Boolean(curCwd && projOpts.some((item) => item.path === curCwd));
             const isCreating = !d.botId;
             const createView = isCreating ? (state.botCreateView || "form") : "form";
-            const allTemplates = Array.isArray(state.orcaBotTemplates) ? state.orcaBotTemplates : [];
+            const allTemplates = Array.isArray(state.orcaBotTemplates) && state.orcaBotTemplates.length
+              ? state.orcaBotTemplates
+              : BUILTIN_ORCA_BOT_TEMPLATES;
+            const uiLang = resolveUiLocale(activeLangPref());
             const catLabel = (cat) => ({
               all: c.botTemplateAll || "All",
               coding: c.botTemplateCatCoding || "Coding",
@@ -25880,12 +25887,13 @@ function renderModalsMarkup() {
             const filteredTemplates = allTemplates.filter((tpl) => {
               if (activeCat !== "all" && tpl.category !== activeCat) return false;
               if (!tplQuery) return true;
-              return `${tpl.name} ${tpl.line} ${tpl.category} ${(tpl.connectors || []).join(" ")}`.toLowerCase().includes(tplQuery);
+              return `${tpl.name} ${tpl.line} ${tpl.zh?.name || ""} ${tpl.zh?.line || ""} ${tpl.category} ${(tpl.connectors || []).join(" ")}`.toLowerCase().includes(tplQuery);
             });
-            const selectedTpl = filteredTemplates.find((tpl) => tpl.id === state.botTemplateSelectedId)
+            const selectedTplRaw = filteredTemplates.find((tpl) => tpl.id === state.botTemplateSelectedId)
               || allTemplates.find((tpl) => tpl.id === state.botTemplateSelectedId)
               || filteredTemplates[0]
               || null;
+            const selectedTpl = selectedTplRaw ? localizeBotTemplate(selectedTplRaw, uiLang) : null;
             const modeSwitchHtml = isCreating ? `<div class="bot-create-tabs" role="tablist">
               <button type="button" class="btn btn-compact${createView === "form" ? " btn-gold" : ""}" data-action="bot-create-view" data-view="form">${esc(c.botCreateFromScratch || "Start from scratch")}</button>
               <button type="button" class="btn btn-compact${createView === "templates" ? " btn-gold" : ""}" data-action="bot-create-view" data-view="templates">${esc(c.botBrowseTemplates || "Browse 24 templates")}</button>
@@ -25913,36 +25921,44 @@ function renderModalsMarkup() {
             }
             if (isCreating && createView === "templates") {
               const cats = ["all", "coding", "releases", "support", "planning", "ops", "personal"];
+              const isZhTpl = String(uiLang || "").toLowerCase().startsWith("zh");
+              const lblWatches = isZhTpl ? "关注:" : "Watches:";
+              const lblDoes = isZhTpl ? "职责:" : "Does:";
+              const lblReports = isZhTpl ? "汇报:" : "Reports:";
+              const lblSchedules = isZhTpl ? "定时:" : "Schedules:";
+              const lblEvents = isZhTpl ? "事件:" : "Events:";
+              const lblSchedOff = isZhTpl ? "默认关" : "off";
               return `<div class="modal-body bot-templates-body">
                 ${modeSwitchHtml}
                 <div class="bot-tpl-toolbar">
                   <input type="search" class="field-input" id="bot-template-search" value="${esc(state.botTemplateQuery || "")}" placeholder="${esc(c.botTemplateSearchPlaceholder || "Search templates...")}" />
-                  <div class="bot-tpl-cats">${cats.map((cat) => `<button type="button" class="btn btn-compact${activeCat === cat ? " btn-gold" : ""}" data-action="bot-template-category" data-category="${esc(cat)}">${esc(catLabel(cat))}</button>`).join("")}</div>
+                  <div class="bot-tpl-cats">${cats.map((cat) => `<button type="button" class="btn btn-compact${activeCat === cat ? " btn-gold" : ""}${cat === "all" ? " is-span-2" : ""}" data-action="bot-template-category" data-category="${esc(cat)}">${esc(catLabel(cat))}</button>`).join("")}</div>
                 </div>
                 <div class="bot-tpl-split">
                   <div class="bot-tpl-list" role="list">
-                    ${filteredTemplates.length ? filteredTemplates.map((tpl) => {
+                    ${filteredTemplates.length ? filteredTemplates.map((rawTpl) => {
+                      const tpl = localizeBotTemplate(rawTpl, uiLang);
                       const isSel = selectedTpl && selectedTpl.id === tpl.id;
                       const schedCount = (tpl.schedules || []).length;
                       const evtCount = (tpl.events || []).length;
                       return `<button type="button" class="bot-tpl-card${isSel ? " is-selected" : ""}" data-action="bot-template-select" data-template-id="${esc(tpl.id)}">
-                        <span class="bot-tpl-card-head"><strong>${esc(tpl.name)}</strong><span class="bot-tpl-cat-tag">${esc(catLabel(tpl.category))}</span></span>
-                        <span class="bot-tpl-card-line">${esc(tpl.line)}</span>
-                        <span class="bot-tpl-card-meta">${(tpl.connectors || []).map((k) => `<span class="bot-tpl-chip">${esc(k)}</span>`).join("")}${schedCount ? `<span class="bot-tpl-chip is-muted">${schedCount} sched · off</span>` : ""}${evtCount ? `<span class="bot-tpl-chip is-muted">${evtCount} evt</span>` : ""}</span>
+                        <span class="bot-tpl-card-head"><strong>${esc(tpl.displayName || tpl.name)}</strong><span class="bot-tpl-cat-tag">${esc(catLabel(tpl.category))}</span></span>
+                        <span class="bot-tpl-card-line">${esc(tpl.displayLine || tpl.line)}</span>
+                        <span class="bot-tpl-card-meta">${(tpl.connectors || []).map((k) => `<span class="bot-tpl-chip">${esc(k)}</span>`).join("")}${schedCount ? `<span class="bot-tpl-chip is-muted">${schedCount} ${isZhTpl ? "定时 · 关" : "sched · off"}</span>` : ""}${evtCount ? `<span class="bot-tpl-chip is-muted">${evtCount} ${isZhTpl ? "事件" : "evt"}</span>` : ""}</span>
                       </button>`;
-                    }).join("") : `<div class="field-hint">${esc(c.emptyRoomsTitle || "No templates matched")}</div>`}
+                    }).join("") : `<div class="field-hint">${esc(c.botTemplateEmpty || "No matching templates")}</div>`}
                   </div>
                   ${selectedTpl ? `<div class="bot-tpl-detail" data-template-detail="${esc(selectedTpl.id)}">
                     <div class="bot-tpl-detail-head">
-                      <strong>${esc(selectedTpl.name)}</strong>
+                      <strong>${esc(selectedTpl.displayName || selectedTpl.name)}</strong>
                       <span class="bot-tpl-chip is-muted">${esc(c.botTemplateSchedulesOff || "Schedules off by default")}</span>
                     </div>
-                    <p class="bot-tpl-detail-line">${esc(selectedTpl.line)}</p>
-                    <div class="bot-tpl-detail-row"><span>Watches:</span> ${esc(selectedTpl.watches)}</div>
-                    <div class="bot-tpl-detail-row"><span>Does:</span> ${esc(selectedTpl.does)}</div>
-                    <div class="bot-tpl-detail-row"><span>Reports:</span> ${esc(selectedTpl.reports)}</div>
-                    ${(selectedTpl.schedules || []).length ? `<div class="bot-tpl-detail-row"><span>Schedules:</span> ${selectedTpl.schedules.map((s) => `${esc(s.when)} (off)`).join("; ")}</div>` : ""}
-                    ${(selectedTpl.events || []).length ? `<div class="bot-tpl-detail-row"><span>Events:</span> ${selectedTpl.events.map((ev) => esc(ev.name)).join("; ")}</div>` : ""}
+                    <p class="bot-tpl-detail-line">${esc(selectedTpl.displayLine || selectedTpl.line)}</p>
+                    <div class="bot-tpl-detail-row"><span>${esc(lblWatches)}</span> ${esc(selectedTpl.displayWatches || selectedTpl.watches)}</div>
+                    <div class="bot-tpl-detail-row"><span>${esc(lblDoes)}</span> ${esc(selectedTpl.displayDoes || selectedTpl.does)}</div>
+                    <div class="bot-tpl-detail-row"><span>${esc(lblReports)}</span> ${esc(selectedTpl.displayReports || selectedTpl.reports)}</div>
+                    ${(selectedTpl.schedules || []).length ? `<div class="bot-tpl-detail-row"><span>${esc(lblSchedules)}</span> ${selectedTpl.schedules.map((s) => `${esc(s.when)} (${lblSchedOff})`).join("; ")}</div>` : ""}
+                    ${(selectedTpl.events || []).length ? `<div class="bot-tpl-detail-row"><span>${esc(lblEvents)}</span> ${selectedTpl.events.map((ev) => esc(ev.name)).join("; ")}</div>` : ""}
                     ${(selectedTpl.example || []).length ? `<div class="bot-tpl-example">${selectedTpl.example.map((ex) => `<div>${esc(ex)}</div>`).join("")}</div>` : ""}
                   </div>` : ""}
                 </div>
@@ -25951,10 +25967,11 @@ function renderModalsMarkup() {
             const runsModelLabel = d.defaultModel ? modelDisplayLabel(engine, d.defaultModel) : (UI_COPY.session.modelDefault || "Default");
             const runsEffortLabel = d.defaultEffort ? effortDisplayLabel(d.defaultEffort) : (UI_COPY.session.effortDefault || "Default");
             const runsOnSummary = `${c.botRunsOnThisComputer || "This computer"} · ${engine ? engineLabel(engine) : "-"} · ${runsModelLabel} · ${runsEffortLabel}`;
-            const selectedTplMeta = d.templateId ? allTemplates.find((tpl) => tpl.id === d.templateId) : null;
+            const selectedTplMetaRaw = d.templateId ? allTemplates.find((tpl) => tpl.id === d.templateId) : null;
+            const selectedTplMeta = selectedTplMetaRaw ? localizeBotTemplate(selectedTplMetaRaw, uiLang) : null;
             return `<form id="bot-editor-form" class="modal-form"><div class="modal-body"><fieldset style="border:0;padding:0;margin:0;min-width:0" ${state.botSaving ? "disabled" : ""}>
             ${modeSwitchHtml}
-            ${selectedTplMeta ? `<div class="bot-tpl-banner"><strong>${esc(selectedTplMeta.name)}</strong><span>${esc(c.botTemplateSchedulesOff || "Schedules off by default")}</span></div>` : ""}
+            ${selectedTplMeta ? `<div class="bot-tpl-banner"><strong>${esc(selectedTplMeta.displayName || selectedTplMeta.name)}</strong><span>${esc(c.botTemplateSchedulesOff || "Schedules off by default")}</span></div>` : ""}
             <div class="field-group"><label class="field-label" for="bot-name">${esc(c.botName || "Bot name")}</label><input class="field-input" id="bot-name" name="name" value="${esc(d.name || "")}" required /></div>
             <div class="field-group"><span class="field-label">${esc(c.externalBotAvatar || "Avatar")}</span>${renderBotAvatarPickerMarkup({
               avatar: d.avatar || seedBotAvatar(d.name || ""),
@@ -25969,14 +25986,14 @@ function renderModalsMarkup() {
               disabled: state.botSaving,
             })}</div>
             <div class="field-group"><label class="field-label" for="bot-purpose">${esc(c.botPurposeLabel || "Who it is and what it does (optional)")}</label><input class="field-input" id="bot-purpose" name="purpose" maxlength="500" placeholder="${esc(c.botPurposePlaceholder || "One sentence describing its job")}" value="${esc(d.purpose || "")}" /></div>
-            <div class="field-group"><span class="field-label">${esc(c.botRunsOnLabel || "Runs on")}</span><div class="bot-runs-on-row" data-bot-runs-on="1"><span class="bot-runs-on-summary">${esc(runsOnSummary)}</span><button type="button" class="btn btn-compact bot-copy-cfg-btn" data-action="bot-copy-engine-config" ${!engine || state.botSaving ? "disabled" : ""}>${esc(c.botCopyEngineConfig || "Copy Engine Config")}</button><button type="button" class="btn btn-compact" data-action="bot-toggle-run-picker">${esc(d.runPickerOpen ? (c.botRunsOnDone || "Done") : (c.botRunsOnChange || "Change"))}</button></div></div>
-            <div class="field-group" id="bot-run-picker" ${d.runPickerOpen ? "" : 'style="display:none"'}><label class="field-label" for="bot-engine">${esc(c.templateEngineLabel || "Engine")}</label><div class="bot-engine-row"><select class="field-input" id="bot-engine" name="engine" required ${engineLocked ? "disabled" : ""}>${engine ? "" : `<option value="" selected disabled>${esc(c.noInstalledEnginesHint || "No installed AI engines available")}</option>`}${engine && !engineAvailable ? `<option value="${esc(engine)}" selected>${esc(engineLabel(engine))}</option>` : ""}${engines.map((item) => `<option value="${esc(item.engine)}"${item.engine === engine ? " selected" : ""}>${esc(engineLabel(item.engine))}</option>`).join("")}</select></div>${engineLocked ? `<input type="hidden" name="engine" value="${esc(engine)}" /><span class="field-hint">${esc(d.runtime?.sessionId ? c.botEngineLocked || "Switching engines requires session handoff" : c.botUnavailable || "Bot is not ready")}</span>` : ""}</div>
+            <div class="field-group"><span class="field-label">${esc(c.botRunsOnLabel || "Runs on")}</span><div class="bot-runs-on-row" data-bot-runs-on="1"><span class="bot-runs-on-summary">${esc(runsOnSummary)}</span><button type="button" class="btn btn-compact bot-copy-cfg-btn" data-action="bot-copy-engine-config" ${!engine || state.botSaving ? "disabled" : ""}>${esc(c.botCopyEngineConfig || "Copy Engine Config")}</button><button type="button" class="btn btn-compact" data-action="bot-toggle-run-picker">${esc(d.advancedOpen ? (c.botRunsOnDone || "Done") : (c.botRunsOnChange || "Change"))}</button></div></div>
             <div class="field-group"><label class="field-label" for="bot-cwd">${esc(c.botCwd || "Working Directory")}</label><select class="field-input" id="bot-cwd" name="cwd"><option value="">${esc(c.botCwdAuto || "Default directory")}</option>${curCwd && !hasCwdOption ? `<option value="${esc(curCwd)}" selected>${esc(curCwd)}</option>` : ""}${projOpts.map((item) => `<option value="${esc(item.path)}"${item.path === curCwd ? " selected" : ""}>${esc(item.name || item.path)}${item.sub && item.sub !== item.name ? ` (${esc(item.sub)})` : ""}</option>`).join("")}</select></div>
             <div class="field-group"><label class="field-label" for="bot-soul">${esc(c.botSoul || "Soul")}</label><textarea class="field-input field-textarea" id="bot-soul" name="soul" rows="3">${esc(d.soul || "")}</textarea></div>
             <div class="field-group"><label class="field-label" for="bot-memory">${esc(c.botMemory || "Memory")}</label><textarea class="field-input field-textarea" id="bot-memory" name="memory" maxlength="8000" rows="3">${esc(d.memory || "")}</textarea></div>
             <details id="bot-advanced" class="external-bot-advanced"${d.advancedOpen ? " open" : ""}>
               <summary class="external-bot-advanced-summary">${esc(c.externalBotAdvanced || "Advanced settings")}</summary>
               <div class="external-bot-advanced-body">
+                <div class="field-group" id="bot-run-picker"><label class="field-label" for="bot-engine">${esc(c.templateEngineLabel || "Engine")}</label><div class="bot-engine-row"><select class="field-input" id="bot-engine" name="engine" required ${engineLocked ? "disabled" : ""}>${engine ? "" : `<option value="" selected disabled>${esc(c.noInstalledEnginesHint || "No installed AI engines available")}</option>`}${engine && !engineAvailable ? `<option value="${esc(engine)}" selected>${esc(engineLabel(engine))}</option>` : ""}${engines.map((item) => `<option value="${esc(item.engine)}"${item.engine === engine ? " selected" : ""}>${esc(engineLabel(item.engine))}</option>`).join("")}</select></div>${engineLocked ? `<input type="hidden" name="engine" value="${esc(engine)}" /><span class="field-hint">${esc(d.runtime?.sessionId ? c.botEngineLocked || "Switching engines requires session handoff" : c.botUnavailable || "Bot is not ready")}</span>` : ""}</div>
                 <div class="field-group"><label class="field-label" for="bot-model">${esc(c.templateModelLabel || "Model")}</label><select class="field-input" id="bot-model" name="model"><option value="">${esc(UI_COPY.session.modelDefault || "Default")}</option>${d.defaultModel && engine === d.defaultEngine && !models.some((item) => item.id === d.defaultModel) ? `<option value="${esc(d.defaultModel)}" selected>${esc(modelDisplayLabel(engine, d.defaultModel))}</option>` : ""}${models.map((item) => `<option value="${esc(item.id)}"${item.id === d.defaultModel ? " selected" : ""}>${esc(modelDisplayLabel(engine, item.id))}</option>`).join("")}</select></div>
                 <div class="field-group" id="bot-effort-group" ${efforts.length ? "" : 'style="display:none"'}><label class="field-label" for="bot-effort">${esc(UI_COPY.session.effortLabel || "Reasoning")}</label><select class="field-input" id="bot-effort" name="effort"><option value="">${esc(UI_COPY.session.effortDefault || "Default")}</option>${d.defaultEffort && engine === d.defaultEngine && !efforts.includes(d.defaultEffort) ? `<option value="${esc(d.defaultEffort)}" selected>${esc(d.defaultEffort)}</option>` : ""}${efforts.map((value) => `<option value="${esc(value)}"${value === d.defaultEffort ? " selected" : ""}>${esc(effortDisplayLabel(value))}</option>`).join("")}</select></div>
                 <div class="field-group"><label class="field-label" for="bot-permission">${esc(c.botPermissions || "Permissions")}</label><select class="field-input" id="bot-permission" name="permission" ${canPreservePermission ? "" : "required"} ${perm?.options?.length ? "" : "disabled"}><option value="">${esc(c.botPermissionsUnavailable || "Permissions unavailable")}</option>${(perm?.options || []).map((item) => `<option value="${esc(item.id)}"${item.id === perm.selected ? " selected" : ""}>${esc(UI_COPY.session[item.labelKey] || item.label || item.id)}</option>`).join("")}</select><button type="button" class="btn btn-compact" id="bot-permission-retry" data-action="refresh-bot-permission" ${perm?.options?.length ? 'style="display:none"' : ""}>${esc(UI_COPY.session.retryDetail || "Retry")}</button></div>
@@ -29875,28 +29892,31 @@ document.addEventListener("click", async (e) => {
 
   if (action === "bot-use-template") {
     const tplId = String(actionEl.dataset.templateId || "");
-    const tpl = (state.orcaBotTemplates || []).find((item) => item.id === tplId);
-    if (!tpl || !state.botEditor) return;
+    const tplRaw = (state.orcaBotTemplates || BUILTIN_ORCA_BOT_TEMPLATES).find((item) => item.id === tplId);
+    if (!tplRaw || !state.botEditor) return;
+    const tpl = localizeBotTemplate(tplRaw, resolveUiLocale(activeLangPref()));
+    const tplName = tpl.displayName || tpl.name;
+    const tplLine = tpl.displayLine || tpl.line;
     const soulLines = [
-      `# ${tpl.name}`,
+      `# ${tplName}`,
       "",
-      tpl.line,
+      tplLine,
       "",
       "## Watches",
-      `- ${tpl.watches}`,
+      `- ${tpl.displayWatches || tpl.watches}`,
       "",
       "## Does",
-      `- ${tpl.does}`,
+      `- ${tpl.displayDoes || tpl.does}`,
       "",
       "## Reports",
-      `- ${tpl.reports}`,
+      `- ${tpl.displayReports || tpl.reports}`,
     ];
     state.botEditor = {
       ...state.botEditor,
-      name: tpl.name,
-      purpose: tpl.line,
+      name: tplName,
+      purpose: tplLine,
       templateId: tpl.id,
-      avatar: tpl.avatar || seedBotAvatar(tpl.name),
+      avatar: tpl.avatar || seedBotAvatar(tplName),
       avatarUrl: "",
       avatarDirty: true,
       soul: `${soulLines.join("\n")}\n`,
@@ -29912,10 +29932,11 @@ document.addEventListener("click", async (e) => {
 
   if (action === "bot-toggle-run-picker") {
     if (!state.botEditor) return;
-    state.botEditor.runPickerOpen = !state.botEditor.runPickerOpen;
-    const picker = document.getElementById("bot-run-picker");
-    if (picker) picker.style.display = state.botEditor.runPickerOpen ? "" : "none";
-    actionEl.textContent = state.botEditor.runPickerOpen ? (roomCopy().botRunsOnDone || "Done") : (roomCopy().botRunsOnChange || "Change");
+    const adv = document.getElementById("bot-advanced");
+    const nextOpen = adv ? !adv.open : !state.botEditor.advancedOpen;
+    state.botEditor.advancedOpen = nextOpen;
+    if (adv) adv.open = nextOpen;
+    actionEl.textContent = nextOpen ? (roomCopy().botRunsOnDone || "Done") : (roomCopy().botRunsOnChange || "Change");
     return;
   }
 

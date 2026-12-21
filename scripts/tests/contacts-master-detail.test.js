@@ -121,7 +121,7 @@ test("renderDesktopContactDetailMarkup renders clean profile cards for each cont
   assert.match(mobileBackHtml, /data-action="back-list"/);
 });
 
-test("renderMobileContactsTabMarkup keeps disabled bot, external bot, and template rows selectable", () => {
+test("renderMobileContactsTabMarkup keeps disabled bot and external bot rows selectable and removes bottom template list", () => {
   const html = renderMobileContactsTabMarkup({
     ...SAMPLE_PROPS,
     bots: [
@@ -131,5 +131,6 @@ test("renderMobileContactsTabMarkup keeps disabled bot, external bot, and templa
   });
   assert.match(html, /data-contact-key="bot:bot_off"><button type="button" class="mobile-contact-main-btn" data-action="select-contact" data-bot-id="bot_off">/);
   assert.match(html, /role="button" tabindex="0" class="mobile-contact-row is-split" data-contact-key="bot:bot_ext"/);
-  assert.match(html, /role="button" tabindex="0" class="mobile-contact-row is-static" data-contact-key="tpl:tpl_1"/);
+  assert.doesNotMatch(html, /data-contact-key="tpl:tpl_1"/);
+  assert.match(html, /data-contacts-bottom-create="1"[\s\S]*data-action="create-bot"/);
 });

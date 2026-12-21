@@ -73,18 +73,18 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
   return async function handleBots(req, res, url, { isOwner = false } = {}) {
     const pathname = url.pathname;
     if (pathname !== "/api/ui/bots" && !pathname.startsWith("/api/ui/bots/")) return false;
+    if (req.method === "GET" && pathname === "/api/ui/bots/templates") {
+      const category = String(url.searchParams.get("category") || "").trim();
+      const query = String(url.searchParams.get("q") || "").trim();
+      const templates = listBotTemplates({ category, query });
+      sendJson(res, 200, { ok: true, categories: BOT_TEMPLATE_CATEGORIES, templates, total: templates.length });
+      return true;
+    }
     if (!isOwner) {
       sendJson(res, 403, { ok: false, error: "Owner authorization required." });
       return true;
     }
     try {
-      if (req.method === "GET" && pathname === "/api/ui/bots/templates") {
-        const category = String(url.searchParams.get("category") || "").trim();
-        const query = String(url.searchParams.get("q") || "").trim();
-        const templates = listBotTemplates({ category, query });
-        sendJson(res, 200, { ok: true, categories: BOT_TEMPLATE_CATEGORIES, templates, total: templates.length });
-        return true;
-      }
       if (req.method === "GET" && pathname === "/api/ui/bots/capabilities") {
         const autoMemory = typeof summarizeMemory === "function" && (typeof summarizeMemory.supportsEngine !== "function" || summarizeMemory.supportsEngine("codex"));
         sendJson(res, 200, { ok: true, autoMemory, ...(autoMemory && summarizeMemory.supportsEngine ? { autoMemoryEngines: ["codex"] } : {}) });

@@ -257,13 +257,16 @@ test("real UI renders open-bot-avatar picker, 4 template presets, state transiti
   await page.waitForSelector('[data-contact-key="bot:bot-demo-1"] [data-oba-avatar] canvas');
   if (shotDir) await page.screenshot({ path: path.join(shotDir, "contacts-bot-list.png") });
 
-  // Open templates modal and verify 4 preset cards in empty state
+  // Open templates modal via Groups scope and verify 4 preset cards in empty state
+  await page.locator('[data-action="mobile-switch-tab"][data-mobile-tab="messages"]').first().evaluate((b) => b.click());
+  await page.locator('[data-action="room-set-scope"][data-scope="groups"]').first().click();
   await page.locator('[data-action="room-open-templates-modal"]').first().click();
   await page.locator(".room-modal-card .tpl-preset-card").first().waitFor();
   assert.equal(await page.locator(".room-modal-card .tpl-preset-card").count(), 4);
   if (shotDir) await page.screenshot({ path: path.join(shotDir, "templates-presets.png") });
   await page.locator('.room-modal-card [data-action="close-modals"]').first().click();
   await page.locator(".room-modal-card").waitFor({ state: "detached" });
+  await page.locator('[data-action="mobile-switch-tab"][data-mobile-tab="contacts"]').first().evaluate((b) => b.click());
 
   // Open Bot Manager -> Create Bot -> verify 16 shapes, 11 colors, name seed, shuffle
   await page.locator('[data-action="open-bot-manager"]').first().click();
@@ -300,7 +303,9 @@ test("real UI renders open-bot-avatar picker, 4 template presets, state transiti
   await page.locator('#bot-manager-modal [data-action="close-modals"]').first().click();
   await page.locator("#bot-manager-modal").waitFor({ state: "detached" });
 
-  // Verify 1-click preset template creation from Arbiter card
+  // Verify 1-click preset template creation from Arbiter card via Groups scope
+  await page.locator('[data-action="mobile-switch-tab"][data-mobile-tab="messages"]').first().evaluate((b) => b.click());
+  await page.locator('[data-action="room-set-scope"][data-scope="groups"]').first().click();
   await page.locator('[data-action="room-open-templates-modal"]').first().click();
   const tplSavedPromise = page.waitForResponse((res) => res.url().endsWith("/api/ui/bot-templates") && res.request().method() === "POST");
   await page.locator('.room-modal-card [data-action="room-create-preset-template"][data-preset="arbiter"]').click();
@@ -308,6 +313,7 @@ test("real UI renders open-bot-avatar picker, 4 template presets, state transiti
   assert.equal(tplSavedRes.status(), 201);
   await page.locator(".room-modal-card .room-tpl-row").first().waitFor();
   await page.locator('.room-modal-card [data-action="close-modals"]').first().click();
+  await page.locator('[data-action="mobile-switch-tab"][data-mobile-tab="contacts"]').first().evaluate((b) => b.click());
 
   // Verify state transition on Bot list (working -> done -> blocked)
   for (const nextState of ["done", "blocked", "idle", "thinking", "waiting"]) {
