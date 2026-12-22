@@ -64,7 +64,7 @@ export function createAgentTools({ config, auth, agentHub, getAgentHub = null, e
     {
       name: "agent_list",
       title: "List agents",
-      description: "List/search engines, projects, sessions, tasks.",
+      description: "List/search engines, projects, sessions, tasks, bots; returns quota, workbenchUrl, sessionUrlTemplate.",
       inputSchema: {
         type: "object",
         properties: {
@@ -198,7 +198,7 @@ export function createAgentTools({ config, auth, agentHub, getAgentHub = null, e
     {
       name: "agent_dispatch",
       title: "Dispatch task to an agent",
-      description: "Dispatch task; returns sessionUrl.",
+      description: "Dispatch task; returns workbenchUrl, key-free sessionUrl.",
       inputSchema: {
         type: "object",
         properties: {
@@ -329,7 +329,7 @@ export function createAgentTools({ config, auth, agentHub, getAgentHub = null, e
     {
       name: "agent_result",
       title: "Agent task result",
-      description: "Query, cancel, or report task results.",
+      description: "Query/cancel/report task; returns workbenchUrl, key-free sessionUrl.",
       inputSchema: {
         type: "object",
         properties: {
@@ -364,7 +364,7 @@ export function createAgentTools({ config, auth, agentHub, getAgentHub = null, e
     {
       name: "agent_notify",
       title: "Notify agent or inbox",
-      description: "Send/steer/interrupt agent, read inbox/session/room, or ask_user.",
+      description: "Send/steer/interrupt agent, read inbox/session/room, or ask_user; session_read returns key-free sessionUrl.",
       inputSchema: {
         type: "object",
         properties: {

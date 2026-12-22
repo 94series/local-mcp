@@ -5,7 +5,7 @@ export function createPortProxyTools({ config, auth, portProxy }) {
     {
       name: "expose_port",
       title: "Expose local port preview",
-      description: "Expose port/relay; files use /f/<token>.",
+      description: "Expose port/relay; files use /f/<token>; returns url, expiresAt, reverse relayUrl/relayKey.",
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,

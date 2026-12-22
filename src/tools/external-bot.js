@@ -67,7 +67,7 @@ const BOT_CREATE_JSON_KEYS = new Set([
 export function createOwnerBotTool({ getExternalBotAdapter, getBotStore = null, getSessionController = null, getAgentHub = null, agentHub = null, getOwnerId = null, onBotsChanged = null, config }) {
   return {
     name: "bot_create",
-    description: "Create local or external bot (owner auth) with engine, cwd, avatar, SOUL, and MEMORY.",
+    description: "Create local/external bot (owner auth) with engine/cwd/avatar/SOUL/MEMORY; returns botId, guide, expiresAt.",
     inputSchema: {
       type: "object",
       properties: {

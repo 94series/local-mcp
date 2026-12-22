@@ -1024,7 +1024,7 @@ export function createSystemTools({
     {
       name: "computer_status",
       title: "Computer status",
-      description: "Host status, roots, caps, GUIDE, skills.",
+      description: "Host status, roots, caps, GUIDE, skills; returns runtime URL, code/tools hashes, releaseUrl.",
       inputSchema: {
         type: "object",
         properties: {
@@ -1119,7 +1119,7 @@ export function createSystemTools({
     {
       name: "localmcp_info",
       title: "LocalMCP Info",
-      description: "Info, URLs, stats, issues, update/reload.",
+      description: "Info, stats, issues, update/reload; returns workbenchUrl, sessionUrlTemplate, reportUrl, hashes.",
       inputSchema: {
         type: "object",
         properties: {

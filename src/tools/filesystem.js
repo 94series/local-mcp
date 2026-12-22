@@ -547,7 +547,7 @@ export function createFilesystemTools({ config, auth }) {
     {
       name: "write_file",
       title: "Write file",
-      description: "Write/append UTF-8/base64 file.",
+      description: "Write/append UTF-8/base64 file; returns sha256.",
       inputSchema: {
         type: "object",
         properties: {
@@ -806,7 +806,7 @@ export function createFilesystemTools({ config, auth }) {
     {
       name: "transfer_file",
       title: "Transfer and manage files",
-      description: "Stat, chunk I/O, copy/move, delete, or URL transfer.",
+      description: "Stat, chunk I/O, copy/move, delete, or URL transfer; returns sha256/chunkSha256/fileSha256.",
       inputSchema: {
         type: "object",
         properties: {
