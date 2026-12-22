@@ -8,8 +8,9 @@ import {
   BOT_TEMPLATE_CATEGORIES,
   BOT_TEMPLATE_SKILLS,
   BOT_TEMPLATES,
-  localizeBotTemplate,
 } from "../ui/public/bot-templates-catalog.js";
+import { normalizeUiLocale } from "../ui/copy.js";
+import { localizeBotTemplate } from "./templates-i18n/index.js";
 
 export {
   BOT_CONNECTOR_NAMES,
@@ -19,19 +20,22 @@ export {
   localizeBotTemplate,
 };
 
-export function getBotTemplate(id) {
+export function getBotTemplate(id, lang = "") {
   const key = String(id || "").trim();
   if (!key) return null;
-  return BOT_TEMPLATES.find((entry) => entry.id === key) || null;
+  const tpl = BOT_TEMPLATES.find((entry) => entry.id === key) || null;
+  return tpl && lang ? localizeBotTemplate(tpl, lang) : tpl;
 }
 
-export function listBotTemplates({ category = "", query = "" } = {}) {
+export function listBotTemplates({ category = "", query = "", lang = "" } = {}) {
   const cat = String(category || "").trim().toLowerCase();
   const q = String(query || "").trim().toLowerCase();
   const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
+  const locale = lang ? normalizeUiLocale(lang) : "en";
   return BOT_TEMPLATES.filter((tpl) => {
     if (cat && cat !== "all" && tpl.category !== cat) return false;
     if (!tokens.length) return true;
+    const loc = locale === "en" ? tpl : localizeBotTemplate(tpl, locale);
     const hay = [
       tpl.id,
       tpl.name,
@@ -42,12 +46,17 @@ export function listBotTemplates({ category = "", query = "" } = {}) {
       tpl.does,
       tpl.watches,
       tpl.reports,
+      loc.name,
+      loc.line,
+      loc.does,
+      loc.watches,
+      loc.reports,
       ...(tpl.connectors || []),
     ]
       .join(" ")
       .toLowerCase();
     return tokens.every((tok) => hay.includes(tok));
-  });
+  }).map((tpl) => (locale === "en" ? tpl : localizeBotTemplate(tpl, locale)));
 }
 
 export function buildTemplateSoulMarkdown(template, botName = "") {

@@ -4,6 +4,7 @@ import path from "node:path";
 import { createBotMemoryDistiller } from "./distill.js";
 import { mapBotRuntimeToAvatarState, validateAvatarUpload } from "./avatar.js";
 import { BOT_TEMPLATE_CATEGORIES, listBotTemplates } from "./templates.js";
+import { normalizeUiLocale } from "../ui/copy.js";
 import { buildFirstRunGreeting, buildFirstRunPromptBlock, completeFirstRunIfEligible } from "./first-run.js";
 import { matchEventAutomations } from "./automations.js";
 import { parseConnectorEvent } from "./connectors.js";
@@ -108,8 +109,10 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
     if (req.method === "GET" && pathname === "/api/ui/bots/templates") {
       const category = String(url.searchParams.get("category") || "").trim();
       const query = String(url.searchParams.get("q") || "").trim();
-      const templates = listBotTemplates({ category, query });
-      sendJson(res, 200, { ok: true, categories: BOT_TEMPLATE_CATEGORIES, templates, total: templates.length });
+      const rawLang = String(url.searchParams.get("lang") || "").trim();
+      const lang = normalizeUiLocale(rawLang || "en");
+      const templates = listBotTemplates({ category, query, lang });
+      sendJson(res, 200, { ok: true, categories: BOT_TEMPLATE_CATEGORIES, templates, total: templates.length, lang });
       return true;
     }
     if (!isOwner) {

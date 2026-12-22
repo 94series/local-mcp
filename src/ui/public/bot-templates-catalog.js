@@ -763,7 +763,14 @@ export const BOT_TEMPLATES = Object.freeze(
 
 export function localizeBotTemplate(tpl, locale = "en") {
   if (!tpl) return null;
-  const isZh = String(locale || "").toLowerCase().startsWith("zh");
+  const rawLoc = String(locale || "en").trim().toLowerCase().replace(/_/g, "-");
+  const normLoc = rawLoc.startsWith("zh")
+    ? (/(?:hant|tw|hk|mo)/.test(rawLoc) ? "zh-Hant" : "zh")
+    : rawLoc.split("-")[0] || "en";
+  if (tpl.localizedLang && String(tpl.localizedLang).toLowerCase() === normLoc.toLowerCase()) {
+    return tpl;
+  }
+  const isZh = normLoc === "zh" || normLoc === "zh-Hant";
   if (!isZh || !tpl.zh) return tpl;
   return {
     ...tpl,

@@ -10,6 +10,8 @@ import {
   getBotTemplate,
   listBotTemplates,
 } from "../../src/bots/templates.js";
+import { BOT_TEMPLATE_TRANSLATIONS } from "../../src/bots/templates-i18n/index.js";
+import { SUPPORTED_UI_LOCALES } from "../../src/ui/copy.js";
 import { createBotStore } from "../../src/bots/store.js";
 import { createBotsHttpHandler } from "../../src/bots/router.js";
 
@@ -126,4 +128,69 @@ test("THIRD_PARTY_NOTICES.md preserves Lovecast Inc. MIT attribution", () => {
   assert.ok(notices.includes("MIT License"));
   const tplSrc = readFileSync("src/bots/templates.js", "utf8");
   assert.ok(tplSrc.includes("Copyright (c) 2026 Lovecast Inc."));
+});
+
+test("All 24 Bot templates have 9-locale localization, ?lang= routing, and English fallback", async () => {
+  const nonEnLocales = SUPPORTED_UI_LOCALES.filter((loc) => loc !== "en");
+  for (const loc of nonEnLocales) {
+    const dict = BOT_TEMPLATE_TRANSLATIONS[loc];
+    assert.ok(dict, `missing template translation dictionary for ${loc}`);
+    const localized = listBotTemplates({ lang: loc });
+    assert.equal(localized.length, 24, `expected 24 templates for ${loc}`);
+    for (const base of BOT_TEMPLATES) {
+      const ov = dict[base.id];
+      assert.ok(ov, `${loc} missing template ${base.id}`);
+      const item = localized.find((t) => t.id === base.id);
+      assert.equal(item.localizedLang, loc);
+      assert.ok(item.name && item.line && item.firstChat && item.watches && item.does && item.reports);
+      assert.equal(item.example.length, base.example.length, `${loc}.${base.id} example length mismatch`);
+      if (loc === "zh" || loc === "zh-Hant") {
+        assert.match(item.name, /[\u4e00-\u9fff]/, `${loc}.${base.id} name must contain Chinese`);
+        assert.match(item.line, /[\u4e00-\u9fff]/, `${loc}.${base.id} line must contain Chinese`);
+        assert.match(item.watches, /[\u4e00-\u9fff]/, `${loc}.${base.id} watches must contain Chinese`);
+        assert.match(item.does, /[\u4e00-\u9fff]/, `${loc}.${base.id} does must contain Chinese`);
+        assert.match(item.reports, /[\u4e00-\u9fff]/, `${loc}.${base.id} reports must contain Chinese`);
+        if (base.needsSetup) {
+          assert.match(item.needsSetup, /[\u4e00-\u9fff]/, `${loc}.${base.id} needsSetup must contain Chinese`);
+        }
+        for (const s of item.schedules) {
+          assert.match(s.when, /[\u4e00-\u9fff]/, `${loc}.${base.id}.schedules.${s.id}.when must contain Chinese`);
+        }
+        for (const ev of item.events) {
+          assert.match(ev.name, /[\u4e00-\u9fff]/, `${loc}.${base.id}.events.${ev.id}.name must contain Chinese`);
+        }
+      }
+      if (loc !== "zh" && loc !== "zh-Hant" && base.id === "pr-review") {
+        assert.notEqual(item.line, base.line, `${loc}.pr-review should not stay identical to English`);
+      }
+    }
+  }
+  // Search matches both Chinese and English terms when lang=zh
+  assert.ok(listBotTemplates({ lang: "zh", query: "代码审查" }).some((t) => t.id === "pr-review"));
+  assert.ok(listBotTemplates({ lang: "zh", query: "flaky" }).some((t) => t.id === "ci-failures"));
+  // Unknown locale falls back to English
+  assert.equal(getBotTemplate("pr-review", "xx-UNKNOWN").name, "Pull request review");
+  // zh-TW normalizes to zh-Hant
+  assert.equal(getBotTemplate("pr-review", "zh-TW").name, BOT_TEMPLATE_TRANSLATIONS["zh-Hant"]["pr-review"].name);
+  // HTTP router honors ?lang=zh even for non-owner read-only sessions (95735ae contract)
+  const tmp = mkdtempSync(path.join(os.tmpdir(), "lmcp-orca-i18n-"));
+  const store = createBotStore({ dataDir: tmp, deviceId: "dev-local" });
+  const handler = createBotsHttpHandler({
+    getStore: () => store,
+    getOwnerId: () => "owner-1",
+    sessionCtl: { getPermissionMode: async () => ({ available: true, mode: "auto", options: [{ id: "auto" }] }) },
+    readJsonBody: async (req) => req._body || {},
+    sendJson: (res, status, data) => { res.status = status; res.data = data; },
+  });
+  try {
+    const resZh = {};
+    await handler({ method: "GET" }, resZh, new URL("http://127.0.0.1/api/ui/bots/templates?lang=zh"), { isOwner: false });
+    assert.equal(resZh.status, 200);
+    assert.equal(resZh.data.lang, "zh");
+    assert.equal(resZh.data.templates.find((t) => t.id === "pr-review").name, "PR 代码审查");
+    assert.equal(resZh.data.templates.find((t) => t.id === "pr-review").localizedLang, "zh");
+  } finally {
+    store.close();
+    rmSync(tmp, { recursive: true, force: true });
+  }
 });

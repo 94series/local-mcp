@@ -1100,6 +1100,7 @@ const state = {
   botCreateView: "form",
   orcaBotTemplates: BUILTIN_ORCA_BOT_TEMPLATES,
   orcaBotTemplatesLoaded: true,
+  orcaBotTemplatesLang: "",
   botTemplateCategory: "all",
   botTemplateQuery: "",
   botTemplateSelectedId: BUILTIN_ORCA_BOT_TEMPLATES[0]?.id || "",
@@ -26665,7 +26666,7 @@ function renderModalsMarkup() {
             const filteredTemplates = allTemplates.filter((tpl) => {
               if (activeCat !== "all" && tpl.category !== activeCat) return false;
               if (!tplQuery) return true;
-              return `${tpl.name} ${tpl.line} ${tpl.zh?.name || ""} ${tpl.zh?.line || ""} ${tpl.category} ${(tpl.connectors || []).join(" ")}`.toLowerCase().includes(tplQuery);
+              return `${tpl.id} ${tpl.name} ${tpl.line} ${tpl.zh?.name || ""} ${tpl.zh?.line || ""} ${tpl.watches || ""} ${tpl.does || ""} ${tpl.category} ${catLabel(tpl.category)} ${(tpl.connectors || []).join(" ")}`.toLowerCase().includes(tplQuery);
             });
             const selectedTplRaw = filteredTemplates.find((tpl) => tpl.id === state.botTemplateSelectedId)
               || allTemplates.find((tpl) => tpl.id === state.botTemplateSelectedId)
@@ -26699,13 +26700,25 @@ function renderModalsMarkup() {
             }
             if (isCreating && createView === "templates") {
               const cats = ["all", "coding", "releases", "support", "planning", "ops", "personal"];
-              const isZhTpl = String(uiLang || "").toLowerCase().startsWith("zh");
-              const lblWatches = isZhTpl ? "关注:" : "Watches:";
-              const lblDoes = isZhTpl ? "职责:" : "Does:";
-              const lblReports = isZhTpl ? "汇报:" : "Reports:";
-              const lblSchedules = isZhTpl ? "定时:" : "Schedules:";
-              const lblEvents = isZhTpl ? "事件:" : "Events:";
-              const lblSchedOff = isZhTpl ? "默认关" : "off";
+              const connectorLabel = (k) => ({
+                github: "GitHub",
+                slack: "Slack",
+                linear: "Linear",
+                google: "Google",
+                telegram: "Telegram",
+                feishu: c.botTemplateConnFeishu || "Feishu/Lark",
+                discord: "Discord",
+                webhook: "Webhook",
+                email: c.botTemplateConnEmail || "Email",
+                composio: c.botTemplateConnApps || "Apps",
+              }[k] || k);
+              const lblWatches = c.botTemplateWatchesLabel || "Watches:";
+              const lblDoes = c.botTemplateDoesLabel || "Does:";
+              const lblReports = c.botTemplateReportsLabel || "Reports:";
+              const lblSetup = c.botTemplateSetupLabel || "Setup note:";
+              const lblSchedules = c.botTemplateSchedulesLabel || "Schedules:";
+              const lblEvents = c.botTemplateEventsLabel || "Events:";
+              const lblSchedOff = c.botTemplateOffTag || "off";
               return `<div class="modal-body bot-templates-body">
                 ${modeSwitchHtml}
                 <div class="bot-tpl-toolbar">
@@ -26719,10 +26732,12 @@ function renderModalsMarkup() {
                       const isSel = selectedTpl && selectedTpl.id === tpl.id;
                       const schedCount = (tpl.schedules || []).length;
                       const evtCount = (tpl.events || []).length;
+                      const schedText = (c.botTemplateSchedChip || "{n} sched · off").replace("{n}", String(schedCount));
+                      const evtText = (c.botTemplateEvtChip || "{n} evt").replace("{n}", String(evtCount));
                       return `<button type="button" class="bot-tpl-card${isSel ? " is-selected" : ""}" data-action="bot-template-select" data-template-id="${esc(tpl.id)}">
                         <span class="bot-tpl-card-head"><strong>${esc(tpl.displayName || tpl.name)}</strong><span class="bot-tpl-cat-tag">${esc(catLabel(tpl.category))}</span></span>
                         <span class="bot-tpl-card-line">${esc(tpl.displayLine || tpl.line)}</span>
-                        <span class="bot-tpl-card-meta">${(tpl.connectors || []).map((k) => `<span class="bot-tpl-chip">${esc(k)}</span>`).join("")}${schedCount ? `<span class="bot-tpl-chip is-muted">${schedCount} ${isZhTpl ? "定时 · 关" : "sched · off"}</span>` : ""}${evtCount ? `<span class="bot-tpl-chip is-muted">${evtCount} ${isZhTpl ? "事件" : "evt"}</span>` : ""}</span>
+                        <span class="bot-tpl-card-meta">${(tpl.connectors || []).map((k) => `<span class="bot-tpl-chip">${esc(connectorLabel(k))}</span>`).join("")}${schedCount ? `<span class="bot-tpl-chip is-muted">${esc(schedText)}</span>` : ""}${evtCount ? `<span class="bot-tpl-chip is-muted">${esc(evtText)}</span>` : ""}</span>
                       </button>`;
                     }).join("") : `<div class="field-hint">${esc(c.botTemplateEmpty || "No matching templates")}</div>`}
                   </div>
@@ -26735,7 +26750,8 @@ function renderModalsMarkup() {
                     <div class="bot-tpl-detail-row"><span>${esc(lblWatches)}</span> ${esc(selectedTpl.displayWatches || selectedTpl.watches)}</div>
                     <div class="bot-tpl-detail-row"><span>${esc(lblDoes)}</span> ${esc(selectedTpl.displayDoes || selectedTpl.does)}</div>
                     <div class="bot-tpl-detail-row"><span>${esc(lblReports)}</span> ${esc(selectedTpl.displayReports || selectedTpl.reports)}</div>
-                    ${(selectedTpl.schedules || []).length ? `<div class="bot-tpl-detail-row"><span>${esc(lblSchedules)}</span> ${selectedTpl.schedules.map((s) => `${esc(s.when)} (${lblSchedOff})`).join("; ")}</div>` : ""}
+                    ${selectedTpl.needsSetup ? `<div class="bot-tpl-detail-row"><span>${esc(lblSetup)}</span> ${esc(selectedTpl.needsSetup)}</div>` : ""}
+                    ${(selectedTpl.schedules || []).length ? `<div class="bot-tpl-detail-row"><span>${esc(lblSchedules)}</span> ${selectedTpl.schedules.map((s) => `${esc(s.when)} (${esc(lblSchedOff)})`).join("; ")}</div>` : ""}
                     ${(selectedTpl.events || []).length ? `<div class="bot-tpl-detail-row"><span>${esc(lblEvents)}</span> ${selectedTpl.events.map((ev) => esc(ev.name)).join("; ")}</div>` : ""}
                     ${(selectedTpl.example || []).length ? `<div class="bot-tpl-example">${selectedTpl.example.map((ex) => `<div>${esc(ex)}</div>`).join("")}</div>` : ""}
                   </div>` : ""}
@@ -30482,13 +30498,15 @@ document.addEventListener("click", async (e) => {
     const view = String(actionEl.dataset.view || "form");
     state.botCreateView = view === "templates" ? "templates" : view === "import" ? "import" : "form";
     render({ skipHistorySync: true });
-    if (state.botCreateView === "templates" && !state.orcaBotTemplatesLoaded) {
+    const curTplLocale = resolveUiLocale(activeLangPref());
+    if (state.botCreateView === "templates" && state.orcaBotTemplatesLang !== curTplLocale) {
       void (async () => {
         try {
-          const res = await apiFetch("/api/ui/bots/templates");
-          if (res.ok && Array.isArray(res.data?.templates)) {
+          const res = await apiFetch(`/api/ui/bots/templates?lang=${encodeURIComponent(curTplLocale)}`);
+          if (res.ok && Array.isArray(res.data?.templates) && res.data.templates.length) {
             state.orcaBotTemplates = res.data.templates;
             state.orcaBotTemplatesLoaded = true;
+            state.orcaBotTemplatesLang = curTplLocale;
             if (!state.botTemplateSelectedId && res.data.templates[0]?.id) {
               state.botTemplateSelectedId = res.data.templates[0].id;
             }
@@ -30720,18 +30738,20 @@ document.addEventListener("click", async (e) => {
     const tpl = localizeBotTemplate(tplRaw, resolveUiLocale(activeLangPref()));
     const tplName = tpl.displayName || tpl.name;
     const tplLine = tpl.displayLine || tpl.line;
+    const c = roomCopy();
+    const stripColon = (s, fb) => String(s || fb).replace(/[：:]\s*$/, "");
     const soulLines = [
       `# ${tplName}`,
       "",
       tplLine,
       "",
-      "## Watches",
+      `## ${stripColon(c.botTemplateWatchesLabel, "Watches")}`,
       `- ${tpl.displayWatches || tpl.watches}`,
       "",
-      "## Does",
+      `## ${stripColon(c.botTemplateDoesLabel, "Does")}`,
       `- ${tpl.displayDoes || tpl.does}`,
       "",
-      "## Reports",
+      `## ${stripColon(c.botTemplateReportsLabel, "Reports")}`,
       `- ${tpl.displayReports || tpl.reports}`,
     ];
     state.botEditor = {
@@ -30743,7 +30763,7 @@ document.addEventListener("click", async (e) => {
       avatarUrl: "",
       avatarDirty: true,
       soul: `${soulLines.join("\n")}\n`,
-      memory: "# Memory\n\nOne line per durable fact. Date new entries and never store secrets.\n",
+      memory: c.botTemplateMemorySeed || "# Memory\n\nOne line per durable fact. Date new entries and never store secrets.\n",
       skills: Array.isArray(tpl.skills) ? [...tpl.skills] : [],
     };
     state.botCreateView = "form";
