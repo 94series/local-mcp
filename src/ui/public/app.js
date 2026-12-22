@@ -28257,7 +28257,7 @@ function renderModalsMarkup() {
     const canPreservePermission = Boolean(d?.botId && d.originalEngine === engine);
     return `
       <div class="modal-backdrop" data-action="close-modals">
-        <div class="modal-card room-modal-card room-modal-wide" id="bot-manager-modal" data-stop-prop="1" role="dialog" aria-modal="true" ${(external || externalDetail) ? `aria-label="${esc(externalDetail?.name || c.externalBotCreate)}"` : ""}>
+        <div class="modal-card room-modal-card room-modal-wide${d && !d.botId && !chat && !external && !externalDetail && state.botCreateView === "templates" ? " is-bot-templates-modal" : ""}" id="bot-manager-modal" data-stop-prop="1" role="dialog" aria-modal="true" ${(external || externalDetail) ? `aria-label="${esc(externalDetail?.name || c.externalBotCreate)}"` : ""}>
           <div class="modal-head hg-hatch"><div class="modal-head-left"><h3 class="modal-title">${esc(externalDetail?.name || (external ? c.externalBotCreate : chat ? chat.name : d ? (d.botId ? c.botEdit || "Edit Bot" : state.botCreateView === "import" ? c.botImportTitle || "Import a bot" : state.botCreateView === "templates" ? c.botBrowseTemplates || "Browse 24 templates" : c.botCreate || "Create Bot") : c.botsTitle || "My Bots"))}</h3></div>
             <button type="button" class="btn btn-icon btn-compact" data-action="close-modals" aria-label="${esc(c.cancelBtn || "Cancel")}" ${state.botSaving ? "disabled" : ""}>${ICONS.close}</button>
           </div>
@@ -28379,7 +28379,7 @@ function renderModalsMarkup() {
                 ${modeSwitchHtml}
                 <div class="bot-tpl-toolbar">
                   <input type="search" class="field-input" id="bot-template-search" value="${esc(state.botTemplateQuery || "")}" placeholder="${esc(c.botTemplateSearchPlaceholder || "Search templates...")}" />
-                  <div class="bot-tpl-cats">${cats.map((cat) => `<button type="button" class="btn btn-compact${activeCat === cat ? " btn-gold" : ""}${cat === "all" ? " is-span-2" : ""}" data-action="bot-template-category" data-category="${esc(cat)}">${esc(catLabel(cat))}</button>`).join("")}</div>
+                  <div class="bot-tpl-cats">${cats.map((cat) => `<button type="button" class="btn btn-compact${activeCat === cat ? " btn-gold" : ""}" data-action="bot-template-category" data-category="${esc(cat)}">${esc(catLabel(cat))}</button>`).join("")}</div>
                 </div>
                 <div class="bot-tpl-split">
                   <div class="bot-tpl-list" role="list">
@@ -32007,7 +32007,7 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
-  if (action === "bot-avatar-select-shape" || action === "bot-avatar-select-color" || action === "bot-avatar-select-material" || action === "bot-avatar-shuffle" || action === "bot-avatar-reset-generated") {
+  if (action === "bot-avatar-select-shape" || action === "bot-avatar-select-color" || action === "bot-avatar-shuffle" || action === "bot-avatar-reset-generated") {
     const ctx = getActiveAvatarPickerContext();
     if (!ctx || state.botSaving) return;
     const seedName = document.getElementById(ctx.nameInputId)?.value ?? ctx.target.name ?? ctx.defaultSeed;
@@ -32016,24 +32016,19 @@ document.addEventListener("click", async (e) => {
     if (action === "bot-avatar-select-shape") {
       const shapeId = String(actionEl.dataset.shapeId || "").trim();
       const shape = getGalleryAvatarById(shapeId) || baseCfg.definition;
-      ctx.target.avatar = { kind: "open-bot-avatar", definition: shape, color: baseCfg.color, material: baseCfg.material || "flat" };
+      ctx.target.avatar = { kind: "open-bot-avatar", definition: shape, color: baseCfg.color, material: "flat" };
       ctx.target.avatarUrl = "";
       ctx.target.avatarDirty = true;
     } else if (action === "bot-avatar-select-color") {
       const color = String(actionEl.dataset.color || "").trim() || baseCfg.color;
-      ctx.target.avatar = { kind: "open-bot-avatar", definition: baseCfg.definition, color, material: baseCfg.material || "flat" };
-      ctx.target.avatarUrl = "";
-      ctx.target.avatarDirty = true;
-    } else if (action === "bot-avatar-select-material") {
-      const material = String(actionEl.dataset.material || "flat").trim();
-      ctx.target.avatar = { kind: "open-bot-avatar", definition: baseCfg.definition, color: baseCfg.color, material };
+      ctx.target.avatar = { kind: "open-bot-avatar", definition: baseCfg.definition, color, material: "flat" };
       ctx.target.avatarUrl = "";
       ctx.target.avatarDirty = true;
     } else if (action === "bot-avatar-shuffle") {
       ctx.target.avatar = randomBotAvatar({
         excludeShapeId: baseCfg.definition.id,
         excludeColor: baseCfg.color,
-        material: baseCfg.material || "flat",
+        material: "flat",
       });
       ctx.target.avatarUrl = "";
       ctx.target.avatarDirty = true;

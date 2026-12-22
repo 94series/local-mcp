@@ -130,6 +130,7 @@ test("external bot form collapses advanced settings and allows 1-click signal_po
   assert.match(html, /<details id="external-bot-advanced" class="external-bot-advanced">/);
   assert.doesNotMatch(html, /<details id="external-bot-advanced"[^>]*\bopen\b/);
   assert.match(html, /data-oba-picker="1"/);
+  assert.doesNotMatch(html, /oba-material-row|bot-avatar-select-material/);
 
   const oldFormData = globalThis.FormData;
   globalThis.FormData = class {

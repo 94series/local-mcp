@@ -178,9 +178,7 @@ export function resolveBotStateLabel(avatarState, copy = {}) {
   return map[avatarState] || map.idle;
 }
 
-function resolveRenderMaterial(materialName) {
-  if (materialName === "fluffy" && supportsWebGL2()) return fluffy;
-  if (materialName === "glass" && supportsWebGL2()) return glass;
+function resolveRenderMaterial() {
   return "flat";
 }
 
@@ -258,8 +256,7 @@ export function syncBotAvatarHosts(rootEl) {
     const validation = validateAvatar(parsed?.definition);
     if (!validation.ok) continue;
     const color = HEX_COLOR_RE.test(String(parsed.color || "")) ? parsed.color : defaultColorForShape(validation.value.id);
-    const matName = BOT_AVATAR_MATERIALS.includes(parsed.material) ? parsed.material : "flat";
-    const effectiveMatName = (matName === "fluffy" || matName === "glass") && !supportsWebGL2() ? "flat" : matName;
+    const effectiveMatName = "flat";
     if (still && effectiveMatName === "flat") {
       const existing = mountedHosts.get(host);
       if (existing) {
@@ -322,11 +319,10 @@ export function renderBotAvatarPickerMarkup({
   const dis = disabled ? "disabled" : "";
   const cfg = resolveBotAvatarConfig(avatar, seedName);
   const customImageUrl = cfg.kind === "image" ? cfg.url : safeAvatarImageUrl(urlValue);
-  const generatedCfg = cfg.kind === "open-bot-avatar" ? cfg : seedBotAvatar(seedName);
+  const generatedRaw = cfg.kind === "open-bot-avatar" ? cfg : seedBotAvatar(seedName);
+  const generatedCfg = { ...generatedRaw, material: "flat" };
   const activeShapeId = generatedCfg.definition.id;
   const activeColor = generatedCfg.color;
-  const activeMaterial = generatedCfg.material || "flat";
-  const webgl2 = supportsWebGL2();
   const previewHtml = customImageUrl
     ? renderBotAvatarMarkup({ avatar: customImageUrl, seedName, state: "idle", size: 68, className: "is-picker-preview" })
     : renderBotAvatarMarkup({ avatar: generatedCfg, seedName, state: "idle", size: 68, className: "is-picker-preview", followPointer: true });
@@ -342,18 +338,6 @@ export function renderBotAvatarPickerMarkup({
     return `<button type="button" class="oba-color-btn${selected ? " is-selected" : ""}" data-action="bot-avatar-select-color" data-color="${esc(swatch.value)}" title="${esc(swatch.name)}" aria-label="${esc(swatch.name)}" aria-pressed="${selected ? "true" : "false"}" style="background:${esc(swatch.value)}" ${dis}></button>`;
   }).join("");
 
-  const materialLabels = {
-    flat: c.botAvatarMaterialFlat || "Flat",
-    fluffy: c.botAvatarMaterialFluffy || "Fluffy",
-    glass: c.botAvatarMaterialGlass || "Glass",
-  };
-  const materialButtons = BOT_AVATAR_MATERIALS.map((mat) => {
-    const needsGl = mat === "fluffy" || mat === "glass";
-    const matDisabled = Boolean(disabled || (needsGl && !webgl2) || customImageUrl);
-    const selected = activeMaterial === mat;
-    return `<button type="button" class="btn btn-compact oba-mat-btn${selected ? " is-selected" : ""}" data-action="bot-avatar-select-material" data-material="${esc(mat)}" aria-pressed="${selected ? "true" : "false"}" ${needsGl && !webgl2 ? `title="${esc(c.botAvatarWebglHint || "Fluffy/Glass require WebGL2")}"` : ""} ${matDisabled ? "disabled" : ""}>${esc(materialLabels[mat] || mat)}</button>`;
-  }).join("");
-
   return `<div class="oba-picker" data-oba-picker="1">
     <input type="hidden" name="avatarConfig" value="${esc(JSON.stringify(generatedCfg))}" />
     <div class="oba-picker-top">
@@ -365,11 +349,6 @@ export function renderBotAvatarPickerMarkup({
           <input type="file" class="oba-file-input" data-oba-file-input="1" accept="image/png,image/jpeg,image/webp" hidden ${dis} />
           ${customImageUrl ? `<button type="button" class="btn btn-ghost btn-compact" data-action="bot-avatar-reset-generated" ${dis}>${esc(c.botAvatarResetGenerated || "Use generated")}</button>` : ""}
         </div>
-        <div class="oba-material-row">
-          <span class="oba-sub-label">${esc(c.botAvatarMaterial || "Finish")}</span>
-          <div class="oba-material-seg" role="group">${materialButtons}</div>
-        </div>
-        ${!webgl2 ? `<span class="field-hint">${esc(c.botAvatarWebglHint || "Fluffy/Glass require WebGL2")}</span>` : ""}
       </div>
     </div>
     <div class="oba-picker-section">
