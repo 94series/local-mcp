@@ -34,8 +34,15 @@ import {
 import {
   clearBootSnapshot,
   readBootSnapshotSync,
+  resolvePrimarySnapshotScopeKey,
   writeBootSnapshotSync,
 } from "/assets/boot-snapshot.js";
+import {
+  clearMsgCacheForScope,
+  getCachedSessionDetail,
+  putCachedRoomDetail,
+  putCachedSessionDetail,
+} from "/assets/message-cache-db.js";
 import {
   collectMobileEndpointCandidates,
   consumePendingMobileRoute,
@@ -1650,6 +1657,12 @@ function getDetailCache(sessionId, deviceId = "") {
   return entry;
 }
 
+function msgCacheScopeForDevice(deviceId = "") {
+  const clean = String(deviceId || "").trim();
+  if (clean) return `dev:${clean}`;
+  return resolvePrimarySnapshotScopeKey(collectBootSnapshotHints());
+}
+
 function putDetailCache(sessionId, patch = {}, deviceId = "") {
   if (!sessionId) return null;
   const resolvedDev = String(
@@ -1684,6 +1697,20 @@ function putDetailCache(sessionId, patch = {}, deviceId = "") {
     if (oldestKey) detailCache.delete(oldestKey);
     else break;
   }
+  if (
+    !patch.skipPersist &&
+    patch.session !== undefined &&
+    nextSession &&
+    nextSession.id &&
+    !nextSession._idbHydrated &&
+    !nextSession._snapshotHydrated &&
+    !nextSession._coldDeepLinkPending
+  ) {
+    const scope = msgCacheScopeForDevice(resolvedDev);
+    if (scope) {
+      void putCachedSessionDetail(scope, sessionId, nextSession);
+    }
+  }
   return next;
 }
 
@@ -1703,6 +1730,12 @@ function putRoomDetailCache(roomId, detail) {
     const oldestKey = roomDetailCache.keys().next().value;
     if (oldestKey) roomDetailCache.delete(oldestKey);
     else break;
+  }
+  if (!detail._idbHydrated && !detail._snapshotHydrated) {
+    const scope = msgCacheScopeForDevice();
+    if (scope) {
+      void putCachedRoomDetail(scope, roomId, detail);
+    }
   }
   return detail;
 }
@@ -6007,6 +6040,7 @@ function handleAuthExpired(reason = "unauthorized") {
         })
       : null);
   clearBootSnapshot(getSafeLocalStorage(), collectBootSnapshotHints());
+  void clearMsgCacheForScope(msgCacheScopeForDevice());
   state.authenticated = false;
   stopLiveTransport();
   const bridge = getMobileBridge();
@@ -11942,19 +11976,32 @@ async function refreshSessionsSlice({ skipPatch = false, background = false } = 
 
 function scheduleWarmTopVisibleSession() {
   clearTimeout(warmTopSessionTimer);
-  warmTopSessionTimer = setTimeout(() => {
+  warmTopSessionTimer = setTimeout(async () => {
     warmTopSessionTimer = null;
     if (activeForegroundDetailFetch || state.batchMode) return;
-    const candidate = (state.sessions || []).find((s) => {
-      const sDev = resolveSessionDeviceId(s);
-      return (
-        s?.id &&
-        !(s.id === state.selectedId && sDev === activeDetailDeviceId()) &&
-        !getDetailCache(s.id, sDev)?.session
-      );
-    });
-    if (candidate?.id) {
-      void prefetchSessionDetail(candidate.id, resolveSessionDeviceId(candidate));
+    const warmLimit = isPhoneViewport() ? 4 : 6;
+    const candidates = (state.sessions || [])
+      .filter((s) => {
+        const sDev = resolveSessionDeviceId(s);
+        return (
+          s?.id &&
+          !(s.id === state.selectedId && sDev === activeDetailDeviceId()) &&
+          !getDetailCache(s.id, sDev)?.session
+        );
+      })
+      .slice(0, warmLimit);
+    for (const candidate of candidates) {
+      if (activeForegroundDetailFetch || state.batchMode) return;
+      const cDev = resolveSessionDeviceId(candidate);
+      const scope = msgCacheScopeForDevice(cDev);
+      if (scope) {
+        const idbHit = await getCachedSessionDetail(scope, candidate.id);
+        if (idbHit && !getDetailCache(candidate.id, cDev)?.session) {
+          putDetailCache(candidate.id, { session: idbHit, skipPersist: true }, cDev);
+          continue;
+        }
+      }
+      await prefetchSessionDetail(candidate.id, cDev);
     }
   }, 350);
 }
@@ -12838,12 +12885,44 @@ async function selectSessionById(id, { deviceId = "" } = {}) {
   }
   const cached = getDetailCache(id, targetDeviceId);
   if (cached?.session) {
-    state.activeDetail = reconcileOptimisticWithServer(id, cached.session);
+    let activeCachedSession = cached.session;
+    // Upgrade snapshot-only entry (which cleared version) with lossless IndexedDB copy if available
+    // so the background refresh hits HTTP 304 Not Modified without redrawing the timeline.
+    if (activeCachedSession._snapshotHydrated) {
+      const idbScope = msgCacheScopeForDevice(targetDeviceId);
+      const idbSession = idbScope ? await getCachedSessionDetail(idbScope, id) : null;
+      if (state.selectedId !== id || activeDetailDeviceId() !== targetDeviceId) return;
+      if (idbSession && Array.isArray(idbSession.timeline) && idbSession.timeline.length > 0) {
+        activeCachedSession = idbSession;
+        putDetailCache(id, { session: idbSession, skipPersist: true }, targetDeviceId);
+      }
+    }
+    state.activeDetail = reconcileOptimisticWithServer(id, activeCachedSession);
     state.stickyBottom = isFirstOrDifferentSession
       ? true
       : savedAnchor
       ? savedAnchor.stickyBottom !== false
       : cached.stickyBottom !== false;
+    syncSessionUrl(state.activeDetail);
+    patchDetailPaneOnly();
+    patchDeviceSwitcherOnly();
+    if (state.rightPanelOpen) void syncRightPanelForSession({ force: isDifferentDevice, reloadFiles: isDifferentDevice });
+    const res = await fetchSessionDetail(id, { silent: true, deviceId: targetDeviceId });
+    if (!res?.unchanged && !res?.aborted && state.selectedId === id && activeDetailDeviceId() === targetDeviceId) {
+      patchLiveRegions({ timelineChanged: true });
+      if (state.activeDetail) syncSessionUrl(state.activeDetail, { replace: true });
+    }
+    return;
+  }
+
+  // Memory cache miss: check asynchronous IndexedDB local message cache before showing skeleton/network wait.
+  const idbScope = msgCacheScopeForDevice(targetDeviceId);
+  const idbCached = idbScope ? await getCachedSessionDetail(idbScope, id) : null;
+  if (state.selectedId !== id || activeDetailDeviceId() !== targetDeviceId) return;
+  if (idbCached) {
+    putDetailCache(id, { session: idbCached, skipPersist: true }, targetDeviceId);
+    state.activeDetail = reconcileOptimisticWithServer(id, idbCached);
+    state.stickyBottom = isFirstOrDifferentSession ? true : savedAnchor ? savedAnchor.stickyBottom !== false : true;
     syncSessionUrl(state.activeDetail);
     patchDetailPaneOnly();
     patchDeviceSwitcherOnly();
@@ -35079,6 +35158,7 @@ document.addEventListener("click", async (e) => {
     abortAttachmentUploads();
     activePrefetchCtl?.abort();
     clearBootSnapshot(getSafeLocalStorage(), collectBootSnapshotHints());
+    void clearMsgCacheForScope(msgCacheScopeForDevice());
     await apiFetch("/api/ui/logout", { method: "POST" });
     stopLiveTransport();
     abortOlderLoad();
