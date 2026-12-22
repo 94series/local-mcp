@@ -1328,13 +1328,7 @@ const state = {
   bgTaskExpandedLogIds: new Set(), // `${sessionId}::${taskId}`
   bgTaskLogCache: new Map(), // `${sessionId}::${taskId}` -> { loading, error, exists, text, lineCount, totalBytes, updatedAt }
   subagentSelectedId: "",
-  replyTicketsBySession: new Map(), // sessionKey -> { tickets, loading, error, loadedAt }
-  replyTicketSelectedId: "",
-  replyTicketDraftById: new Map(),
-  replyTicketPeerUrlDraftById: new Map(),
-  replyTicketEditingPeerUrlId: "",
-  replyTicketBusyById: new Map(),
-  replyTicketErrorById: new Map(),
+  rt: { by: new Map(), sel: "", ask: new Map(), url: new Map(), edit: "", busy: new Map(), err: new Map() },
   subagentDetail: null,
   subagentLoading: false,
   subagentError: "",
@@ -2799,187 +2793,63 @@ const EXTERNAL_REPLY_ENVELOPE_RE =
 function stripExternalReplyEnvelopeUi(text) {
   const raw = String(text || "");
   const m = raw.match(EXTERNAL_REPLY_ENVELOPE_RE);
-  if (!m) return { matched: false, ticketId: "", label: "", fromNote: "", text: raw };
-  return {
-    matched: true,
-    ticketId: m[1] || "",
-    label: m[2] || "",
-    fromNote: (m[3] || "").trim(),
-    text: raw.slice(m[0].length),
-  };
+  return m ? { matched: true, ticketId: m[1], label: m[2], text: raw.slice(m[0].length) } : { matched: false, ticketId: "", label: "", text: raw };
 }
 
-function getActiveReplyTicketSessionKey() {
-  const detail = state.activeDetail;
-  if (!detail || !detail.engine || !detail.sessionId) return "";
-  if (state.activeRoomId || isExternalContactTarget()) return "";
-  if (isRemoteDeviceId(activeDetailDeviceId())) return "";
-  if (state.isPeerReadonly || state.authKind === "peer") return "";
-  return `${String(detail.engine).trim().toLowerCase()}:${String(detail.sessionId).trim()}`;
+function getActiveRtKey() {
+  const d = state.activeDetail;
+  if (!d?.engine || !d?.sessionId || state.activeRoomId || isExternalContactTarget() || isRemoteDeviceId(activeDetailDeviceId()) || state.isPeerReadonly || state.authKind === "peer") return "";
+  return `${String(d.engine).trim().toLowerCase()}:${String(d.sessionId).trim()}`;
 }
 
-function getActiveSessionReplyTickets() {
-  const key = getActiveReplyTicketSessionKey();
-  if (!key) return [];
-  const entry = state.replyTicketsBySession.get(key);
-  return Array.isArray(entry?.tickets) ? entry.tickets : [];
+function getActiveRtList() {
+  const k = getActiveRtKey();
+  return k ? state.rt.by.get(k)?.tickets || [] : [];
 }
 
-function formatReplyTicketRemainingTtl(remainingMs) {
-  const ms = Math.max(0, Number(remainingMs) || 0);
-  const totalMin = Math.ceil(ms / 60000);
-  if (totalMin <= 1) return "1m";
-  if (totalMin < 60) return `${totalMin}m`;
-  const hrs = Math.floor(totalMin / 60);
-  const mins = totalMin % 60;
-  return mins > 0 ? `${hrs}h ${mins}m` : `${hrs}h`;
-}
-
-function shortenPeerReplyUrl(rawUrl) {
-  const clean = String(rawUrl || "").trim();
-  if (!clean) return "";
+async function loadReplyTickets(sessionKey, { force = false } = {}) {
+  const k = String(sessionKey || "").trim();
+  if (!k || !state.authenticated || isExternalContactTarget() || state.isPeerReadonly || state.authKind === "peer") return [];
+  const prev = state.rt.by.get(k);
+  if (prev?.loading || (!force && prev && Date.now() - (prev.at || 0) < 4000)) return prev?.tickets || [];
+  state.rt.by.set(k, { tickets: prev?.tickets || [], loading: true, at: prev?.at || 0 });
   try {
-    const u = new URL(clean);
-    const tail = u.pathname.length > 18 ? `${u.pathname.slice(0, 14)}...` : u.pathname;
-    return `${u.host}${tail}`;
-  } catch {
-    return clean.length > 36 ? `${clean.slice(0, 33)}...` : clean;
-  }
-}
-
-async function loadReplyTicketsForSession(sessionKey, { silent = true, force = false } = {}) {
-  const cleanKey = String(sessionKey || "").trim();
-  if (!cleanKey || !state.authenticated) return [];
-  if (isExternalContactTarget() || state.isPeerReadonly || state.authKind === "peer") return [];
-  const existing = state.replyTicketsBySession.get(cleanKey);
-  if (existing?.loading) return existing.tickets || [];
-  if (!force && existing && Date.now() - (existing.loadedAt || 0) < 4000) {
-    return existing.tickets || [];
-  }
-  state.replyTicketsBySession.set(cleanKey, {
-    tickets: existing?.tickets || [],
-    loading: true,
-    error: "",
-    loadedAt: existing?.loadedAt || 0,
-  });
-  try {
-    const res = await apiFetch(`/api/ui/reply-tickets?sessionKey=${encodeURIComponent(cleanKey)}`);
-    if (!res.ok) {
-      state.replyTicketsBySession.set(cleanKey, {
-        tickets: res.status === 403 ? [] : existing?.tickets || [],
-        loading: false,
-        error: res.status === 403 ? "" : String(res.data?.error || "Failed to load reply tickets"),
-        loadedAt: Date.now(),
-      });
-      if (!silent && res.status !== 403 && cleanKey === getActiveReplyTicketSessionKey() && state.rightPanelOpen) {
-        patchRightPane();
-      }
-      return [];
-    }
-    const tickets = Array.isArray(res.data?.tickets) ? res.data.tickets : [];
-    state.replyTicketsBySession.set(cleanKey, {
-      tickets,
-      loading: false,
-      error: "",
-      loadedAt: Date.now(),
-    });
-    if (cleanKey === getActiveReplyTicketSessionKey()) {
+    const res = await apiFetch(`/api/ui/reply-tickets?sessionKey=${encodeURIComponent(k)}`);
+    const tickets = res.ok && Array.isArray(res.data?.tickets) ? res.data.tickets : res.status === 403 ? [] : prev?.tickets || [];
+    state.rt.by.set(k, { tickets, loading: false, at: Date.now() });
+    if (k === getActiveRtKey()) {
       if (tickets.length > 0) {
-        if (!state.replyTicketSelectedId || !tickets.some((t) => t.ticketId === state.replyTicketSelectedId)) {
-          state.replyTicketSelectedId = tickets[0].ticketId;
-        }
+        if (!state.rt.sel || !tickets.some((t) => t.ticketId === state.rt.sel)) state.rt.sel = tickets[0].ticketId;
         ensureRightPanelTab("replies", { activate: state.rightTab === "replies" });
       } else if (state.rightTab === "replies") {
         state.rightTab = "launcher";
         state.activeRightTabId = "";
       }
-      if (state.rightPanelOpen) {
-        patchRightPane();
-      }
+      if (state.rightPanelOpen) patchRightPane();
     }
     return tickets;
   } catch {
-    state.replyTicketsBySession.set(cleanKey, {
-      tickets: existing?.tickets || [],
-      loading: false,
-      error: "",
-      loadedAt: Date.now(),
-    });
-    return existing?.tickets || [];
+    state.rt.by.set(k, { tickets: prev?.tickets || [], loading: false, at: Date.now() });
+    return prev?.tickets || [];
   }
 }
 
-async function revokeReplyTicketFromUi(ticketId) {
-  const id = String(ticketId || "").trim();
-  if (!id || state.replyTicketBusyById.get(id)) return;
-  state.replyTicketBusyById.set(id, "revoke");
-  state.replyTicketErrorById.delete(id);
+async function mutateReplyTicket(id, suffix, opts, onOk) {
+  const tid = String(id || "").trim();
+  if (!tid || state.rt.busy.get(tid)) return;
+  state.rt.busy.set(tid, 1);
+  state.rt.err.delete(tid);
   patchRightPane();
   try {
-    const res = await apiFetch(`/api/ui/reply-tickets/${encodeURIComponent(id)}`, { method: "DELETE" });
-    if (!res.ok) {
-      state.replyTicketErrorById.set(id, String(res.data?.error || "Revoke failed"));
-    } else {
-      pushToast(wbCopy().replyTicketRevokedToast || "Reply ticket revoked");
-      const key = getActiveReplyTicketSessionKey();
-      if (key) await loadReplyTicketsForSession(key, { silent: false, force: true });
+    const res = await apiFetch(`/api/ui/reply-tickets/${encodeURIComponent(tid)}${suffix}`, opts);
+    if (!res.ok) state.rt.err.set(tid, String(res.data?.error || "Request failed"));
+    else {
+      onOk?.();
+      const k = getActiveRtKey();
+      if (k) await loadReplyTickets(k, { force: true });
     }
   } finally {
-    state.replyTicketBusyById.delete(id);
-    if (state.rightPanelOpen) patchRightPane();
-  }
-}
-
-async function bindReplyTicketPeerUrlFromUi(ticketId, rawUrl) {
-  const id = String(ticketId || "").trim();
-  if (!id || state.replyTicketBusyById.get(id)) return;
-  const peerReplyUrl = String(rawUrl ?? state.replyTicketPeerUrlDraftById.get(id) ?? "").trim();
-  state.replyTicketBusyById.set(id, "bind");
-  state.replyTicketErrorById.delete(id);
-  patchRightPane();
-  try {
-    const res = await apiFetch(`/api/ui/reply-tickets/${encodeURIComponent(id)}`, {
-      method: "PATCH",
-      body: JSON.stringify({ peerReplyUrl }),
-    });
-    if (!res.ok) {
-      state.replyTicketErrorById.set(id, String(res.data?.error || "Invalid peer reply URL"));
-    } else {
-      state.replyTicketEditingPeerUrlId = "";
-      state.replyTicketPeerUrlDraftById.delete(id);
-      pushToast(wbCopy().replyTicketBoundToast || "Peer reply URL bound");
-      const key = getActiveReplyTicketSessionKey();
-      if (key) await loadReplyTicketsForSession(key, { silent: false, force: true });
-    }
-  } finally {
-    state.replyTicketBusyById.delete(id);
-    if (state.rightPanelOpen) patchRightPane();
-  }
-}
-
-async function sendReplyTicketOutboundFromUi(ticketId) {
-  const id = String(ticketId || "").trim();
-  if (!id || state.replyTicketBusyById.get(id)) return;
-  const message = String(state.replyTicketDraftById.get(id) || "").trim();
-  if (!message) return;
-  state.replyTicketBusyById.set(id, "send");
-  state.replyTicketErrorById.delete(id);
-  patchRightPane();
-  try {
-    const res = await apiFetch(`/api/ui/reply-tickets/${encodeURIComponent(id)}/send`, {
-      method: "POST",
-      body: JSON.stringify({ message }),
-    });
-    if (!res.ok) {
-      state.replyTicketErrorById.set(id, String(res.data?.error || "Send failed"));
-    } else {
-      state.replyTicketDraftById.set(id, "");
-      pushToast(wbCopy().replyTicketSentToast || "Sent to peer agent");
-      const key = getActiveReplyTicketSessionKey();
-      if (key) await loadReplyTicketsForSession(key, { silent: false, force: true });
-    }
-  } finally {
-    state.replyTicketBusyById.delete(id);
+    state.rt.busy.delete(tid);
     if (state.rightPanelOpen) patchRightPane();
   }
 }
@@ -13088,7 +12958,7 @@ function getRightTabScrollKey(tab = state.rightTab) {
     state.filesProjectKey || getActiveWorkspaceProjectContextKey() || state.diffCwd || getActiveWorkspaceCwd() || "default";
   if (tab === "shell") return `shell::${state.activeShellId || "default"}`;
   if (tab === "subagents") return `subagents::${state.selectedId || ""}::${state.subagentSelectedId || ""}`;
-  if (tab === "replies") return `replies::${getActiveReplyTicketSessionKey()}::${state.replyTicketSelectedId || ""}`;
+  if (tab === "replies") return `replies::${getActiveRtKey()}::${state.rt.sel || ""}`;
   if (tab === "diff") return `${projKey}::diff::${state.diffCwd || getActiveWorkspaceCwd() || ""}`;
   return `${projKey}::files::${state.openFile?.path || state.filesSub || ""}`;
 }
@@ -14019,7 +13889,7 @@ function syncRightTabsInvariant() {
       state.activeRightTabId = "";
     }
   }
-  const sessionTickets = getActiveSessionReplyTickets();
+  const sessionTickets = getActiveRtList();
   if (sessionTickets.length === 0) {
     state.rightTabs = state.rightTabs.filter((t) => !(t.kind === "panel" && t.panel === "replies"));
     if (state.rightTab === "replies") {
@@ -15123,16 +14993,12 @@ async function syncRightPanelForSession({ force = false, reloadFiles = false } =
       patchRightPane();
     }
   } else if (state.rightTab === "replies") {
-    const rtKey = getActiveReplyTicketSessionKey();
-    if (rtKey) {
-      await loadReplyTicketsForSession(rtKey, { silent: false, force: true });
-    }
+    const k = getActiveRtKey();
+    if (k) await loadReplyTickets(k, { force: true });
     patchRightPane();
   }
-  const passiveRtKey = getActiveReplyTicketSessionKey();
-  if (passiveRtKey && state.rightTab !== "replies") {
-    void loadReplyTicketsForSession(passiveRtKey, { silent: true });
-  }
+  const passiveKey = getActiveRtKey();
+  if (passiveKey && state.rightTab !== "replies") void loadReplyTickets(passiveKey);
 }
 
 let syncInflight = null;
@@ -16960,10 +16826,8 @@ async function handleLiveServerMessage(msg) {
     return;
   }
   if (msg.type === "reply_ticket_updated") {
-    const activeRtKey = getActiveReplyTicketSessionKey();
-    if (activeRtKey && (!msg.sessionKey || msg.sessionKey === activeRtKey)) {
-      void loadReplyTicketsForSession(activeRtKey, { silent: true, force: true });
-    }
+    const k = getActiveRtKey();
+    if (k && (!msg.sessionKey || msg.sessionKey === k)) void loadReplyTickets(k, { force: true });
     return;
   }
   if (msg.type === "bot_templates_updated") {
@@ -19947,13 +19811,11 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
     const replyEnv = stripExternalReplyEnvelopeUi(afterHandoffText);
     const displayText = replyEnv.matched ? replyEnv.text : afterHandoffText;
     if (replyEnv.matched) {
-      const rtKey = getActiveReplyTicketSessionKey();
-      if (rtKey && !state.replyTicketsBySession.has(rtKey)) {
-        void loadReplyTicketsForSession(rtKey, { silent: true });
-      }
+      const k = getActiveRtKey();
+      if (k && !state.rt.by.has(k)) void loadReplyTickets(k);
     }
     const replyBadgeHtml = replyEnv.matched
-      ? `<button type="button" class="turn-reply-ticket-tag" data-action="open-reply-ticket-panel" data-ticket-id="${esc(replyEnv.ticketId)}"><span>${esc(wbCopy().externalReplyBadge || "External reply")}</span><span>·</span><span>${esc(replyEnv.label)}</span></button>`
+      ? `<button type="button" class="turn-reply-ticket-tag" data-action="rt-open" data-ticket-id="${esc(replyEnv.ticketId)}"><span>${esc(wbCopy().rtTab || "Replies")}</span><span>·</span><span>${esc(replyEnv.label)}</span></button>`
       : "";
     const handoffShort = String(item.handoffShortId || stripped.shortId || "").trim();
     const handoffTagHtml = handoffShort
@@ -24008,16 +23870,8 @@ function renderLauncherListInnerMarkup() {
       meta: detailSubagents.length > 0 ? String(detailSubagents.length) : "",
       keywords: "subagents agents 子代理 助手",
     },
-    ...(getActiveSessionReplyTickets().length > 0
-      ? [
-          {
-            tab: "replies",
-            icon: ICONS.radio,
-            label: wb.tabReplyTickets || "Replies",
-            meta: String(getActiveSessionReplyTickets().filter((t) => t.status === "active").length || getActiveSessionReplyTickets().length),
-            keywords: "replies reply ticket external 外部回执 票据",
-          },
-        ]
+    ...(getActiveRtList().length > 0
+      ? [{ tab: "replies", icon: ICONS.radio, label: wb.rtTab || "Replies", meta: String(getActiveRtList().filter((t) => t.status === "active").length || getActiveRtList().length), keywords: "replies ticket 外部回执" }]
       : []),
   ];
 
@@ -24148,127 +24002,42 @@ function renderRightLauncherMarkup() {
 
 function renderRightRepliesMarkup() {
   const wb = wbCopy();
-  const tickets = getActiveSessionReplyTickets();
-  if (tickets.length === 0) {
-    return `<div class="rt-pane"><div class="rt-empty">${esc(wb.replyTicketMessagesEmpty || "Waiting for peer reply...")}</div></div>`;
-  }
-  const activeTicket =
-    tickets.find((t) => t.ticketId === state.replyTicketSelectedId) || tickets[0];
-  const tid = activeTicket.ticketId;
-  const isActive = activeTicket.status === "active";
-  const statusLabel =
-    activeTicket.status === "active"
-      ? wb.replyTicketStatusActive || "Active"
-      : activeTicket.status === "revoked"
-      ? wb.replyTicketStatusRevoked || "Revoked"
-      : activeTicket.status === "expired"
-      ? wb.replyTicketStatusExpired || "Expired"
-      : wb.replyTicketStatusExhausted || "Used up";
-  const ttlText = isActive
-    ? String(wb.replyTicketMetaTtl || "{ttl} left").replace("{ttl}", formatReplyTicketRemainingTtl(activeTicket.remainingMs))
-    : wb.replyTicketReadOnly || "Read-only";
-  const usesText = String(wb.replyTicketMetaUses || "Used {used}/{max}")
-    .replace("{used}", String(activeTicket.usedCount ?? 0))
-    .replace("{max}", String(activeTicket.maxUses ?? 0));
-  const busyMode = state.replyTicketBusyById.get(tid) || "";
-  const errText = state.replyTicketErrorById.get(tid) || "";
-  const editingPeerUrl = state.replyTicketEditingPeerUrlId === tid;
-  const hasPeerUrl = Boolean(activeTicket.peerReplyUrl);
-  const peerUrlDraft = state.replyTicketPeerUrlDraftById.has(tid)
-    ? state.replyTicketPeerUrlDraftById.get(tid)
-    : activeTicket.peerReplyUrl || "";
-  const askDraft = state.replyTicketDraftById.get(tid) || "";
-  const messages = Array.isArray(activeTicket.recentMessages) ? activeTicket.recentMessages : [];
-
-  const switcherHtml =
-    tickets.length > 1
-      ? `<div class="rt-switcher">${tickets
-          .map(
-            (t) =>
-              `<button type="button" class="rt-pill${t.ticketId === tid ? " is-active" : ""}${t.status !== "active" ? " is-readonly" : ""}" data-action="reply-ticket-select" data-ticket-id="${esc(t.ticketId)}"><span class="rt-dot is-${esc(t.status)}"></span><span>${esc(t.label)}</span></button>`
-          )
-          .join("")}</div>`
-      : "";
-
-  const peerUrlSectionHtml = !isActive
-    ? ""
-    : hasPeerUrl && !editingPeerUrl
-    ? `<div class="rt-peer-bar">
-         <span class="rt-peer-url" title="${esc(activeTicket.peerReplyUrl)}">${esc(shortenPeerReplyUrl(activeTicket.peerReplyUrl))}</span>
-         <button type="button" class="btn btn-compact btn-ghost rt-inline-btn" data-action="reply-ticket-edit-peer-url" data-ticket-id="${esc(tid)}">${esc(wb.replyTicketChangeUrlBtn || "Change")}</button>
-       </div>`
-    : `<div class="rt-peer-bind">
-         ${!hasPeerUrl ? `<div class="rt-peer-hint">${esc(wb.replyTicketNoPeerUrl || "No peer reply URL bound")}</div>` : ""}
-         <div class="rt-peer-bind-row">
-           <input id="rt-peer-url-input" type="url" class="rt-input" data-ticket-id="${esc(tid)}" value="${esc(peerUrlDraft)}" placeholder="${esc(wb.replyTicketPeerUrlPlaceholder || "Paste peer https://.../r/... URL")}" autocomplete="off" spellcheck="false" />
-           <button type="button" class="btn btn-compact btn-gold rt-inline-btn" data-action="reply-ticket-bind-peer-url" data-ticket-id="${esc(tid)}" ${busyMode ? "disabled" : ""}>${esc(wb.replyTicketBindBtn || "Bind")}</button>
-         </div>
-         ${
-           !hasPeerUrl
-             ? `<button type="button" class="btn btn-compact btn-ghost rt-ai-ask-btn" data-action="reply-ticket-prefill-chat" data-ticket-id="${esc(tid)}" data-label="${esc(activeTicket.label)}">${ICONS.sparkles}<span>${esc(wb.replyTicketAskViaAiBtn || "Ask via local AI")}</span></button>`
-             : ""
-         }
-       </div>`;
-
-  const messagesHtml =
-    messages.length === 0
-      ? `<div class="rt-empty">${esc(wb.replyTicketMessagesEmpty || "Waiting for peer reply...")}</div>`
-      : messages
-          .map((m) => {
-            const isOut = m.direction === "outbound";
-            const who = isOut ? wb.replyTicketDirOutbound || "Asked" : m.label || activeTicket.label;
-            const note = !isOut && m.fromNote && m.fromNote !== who ? ` (${m.fromNote})` : "";
-            const timeRel = formatRelativeTime(m.receivedAt);
-            return `
-              <div class="rt-msg is-${isOut ? "outbound" : "inbound"}">
-                <div class="rt-msg-meta">
-                  <span class="rt-msg-who">${esc(who)}${note ? `<span class="rt-msg-note">${esc(note)}</span>` : ""}</span>
-                  ${timeRel ? `<span class="rt-msg-time">${esc(timeRel)}</span>` : ""}
-                </div>
-                <div class="rt-msg-body">${esc(m.text || "")}</div>
-              </div>
-            `;
-          })
-          .join("");
-
-  const askFooterHtml =
-    isActive && hasPeerUrl
-      ? `<div class="rt-ask-bar">
-           <input id="rt-ask-input" type="text" class="rt-input rt-ask-input" data-ticket-id="${esc(tid)}" value="${esc(askDraft)}" placeholder="${esc(String(wb.replyTicketAskPlaceholder || "Ask {label} directly...").replace("{label}", activeTicket.label))}" autocomplete="off" ${busyMode === "send" ? "disabled" : ""} />
-           <button type="button" class="btn btn-icon btn-gold rt-send-btn" data-action="reply-ticket-send" data-ticket-id="${esc(tid)}" title="${esc(wb.subagentSendBtn || "Send")}" aria-label="${esc(wb.subagentSendBtn || "Send")}" ${busyMode === "send" ? "disabled" : ""}>${ICONS.arrowUp}</button>
-         </div>`
-      : "";
-
-  return `
-    <div class="rt-pane">
-      <div class="rt-top">
-        ${switcherHtml}
-        <div class="rt-card${isActive ? "" : " is-readonly"}">
-          <div class="rt-card-head">
-            <div class="rt-label-wrap">
-              <span class="rt-dot is-${esc(activeTicket.status)}"></span>
-              <span class="rt-label">${esc(activeTicket.label)}</span>
-              <span class="rt-status-badge is-${esc(activeTicket.status)}">${esc(statusLabel)}</span>
-            </div>
-            ${
-              isActive
-                ? `<button type="button" class="btn btn-compact btn-ghost rt-revoke-btn" data-action="reply-ticket-revoke" data-ticket-id="${esc(tid)}" ${busyMode ? "disabled" : ""}>${esc(wb.replyTicketRevokeBtn || "Revoke")}</button>`
-                : ""
-            }
-          </div>
-          <div class="rt-card-meta">
-            <span>${esc(ttlText)}</span>
-            <span>·</span>
-            <span>${esc(usesText)}</span>
-          </div>
-          ${peerUrlSectionHtml}
-          ${errText ? `<div class="rt-error" role="alert">${esc(errText)}</div>` : ""}
-        </div>
-      </div>
-      <div class="rt-messages-list">${messagesHtml}</div>
-      ${askFooterHtml}
-    </div>
-  `;
+  const rm = roomCopy();
+  const tickets = getActiveRtList();
+  if (!tickets.length) return `<div class="rt-pane"><div class="rt-empty">${esc(wb.rtWait || "Waiting for reply...")}</div></div>`;
+  const t = tickets.find((x) => x.ticketId === state.rt.sel) || tickets[0];
+  const tid = t.ticketId;
+  const active = t.status === "active";
+  const mins = Math.max(1, Math.ceil(Math.max(0, Number(t.remainingMs) || 0) / 60000));
+  const ttl = mins < 60 ? `${mins}m` : `${Math.floor(mins / 60)}h${mins % 60 ? ` ${mins % 60}m` : ""}`;
+  const statusTxt = active ? rm.externalBotOnline || "Active" : t.status === "revoked" ? rm.externalBotRevoked || "Revoked" : t.status === "expired" ? rm.tempFilesExpiredTag || "Expired" : rm.tempFilesExhaustedTag || "Used up";
+  const ttlTxt = active ? String(rm.tempFilesRemainingTpl || "{ttl}").replace("{ttl}", ttl) : rm.readonlyTag || "Read-only";
+  const useTxt = String(rm.tempFilesDownloadsCapTpl || "{count}/{max}").replace("{count}", String(t.usedCount ?? 0)).replace("{max}", String(t.maxUses ?? 0));
+  const busy = Boolean(state.rt.busy.get(tid));
+  const err = state.rt.err.get(tid) || "";
+  const hasUrl = Boolean(t.peerReplyUrl);
+  const urlVal = state.rt.url.has(tid) ? state.rt.url.get(tid) : t.peerReplyUrl || "";
+  const shortUrl = (() => { try { const u = new URL(t.peerReplyUrl); return `${u.host}${u.pathname.slice(0, 14)}${u.pathname.length > 14 ? "..." : ""}`; } catch { return String(t.peerReplyUrl || "").slice(0, 32); } })();
+  const msgs = Array.isArray(t.recentMessages) ? t.recentMessages : [];
+  return `<div class="rt-pane"><div class="rt-top">${
+    tickets.length > 1 ? `<div class="rt-sw">${tickets.map((x) => `<button type="button" class="rt-pill${x.ticketId === tid ? " is-active" : ""}" data-action="rt-sel" data-ticket-id="${esc(x.ticketId)}"><span class="rt-dot is-${esc(x.status)}"></span><span>${esc(x.label)}</span></button>`).join("")}</div>` : ""
+  }<div class="rt-card${active ? "" : " is-ro"}"><div class="rt-row"><div class="rt-lbl"><span class="rt-dot is-${esc(t.status)}"></span><b>${esc(t.label)}</b><span class="rt-tag is-${esc(t.status)}">${esc(statusTxt)}</span></div>${
+    active ? `<button type="button" class="btn btn-compact btn-ghost" data-action="rt-revoke" data-ticket-id="${esc(tid)}" ${busy ? "disabled" : ""}>${esc(rm.tempFilesRevokeBtn || "Revoke")}</button>` : ""
+  }</div><div class="rt-meta"><span>${esc(ttlTxt)}</span><span>·</span><span>${esc(useTxt)}</span></div>${
+    !active ? "" : hasUrl && state.rt.edit !== tid
+      ? `<div class="rt-row rt-sep"><span class="rt-url" title="${esc(t.peerReplyUrl)}">${esc(shortUrl)}</span><button type="button" class="btn btn-compact btn-ghost" data-action="rt-edit-url" data-ticket-id="${esc(tid)}">${esc(rm.botRunsOnChange || "Change")}</button></div>`
+      : `<div class="rt-bind">${!hasUrl ? `<div class="rt-meta">${esc(wb.rtNoUrl || "No peer reply URL")}</div>` : ""}<div class="rt-row"><input id="rt-peer-url-input" type="url" class="rt-in" data-ticket-id="${esc(tid)}" value="${esc(urlVal)}" placeholder="https://.../r/..." autocomplete="off" spellcheck="false" /><button type="button" class="btn btn-compact btn-gold" data-action="rt-bind" data-ticket-id="${esc(tid)}" ${busy ? "disabled" : ""}>${esc(wb.rtBind || "Bind")}</button></div>${!hasUrl ? `<button type="button" class="btn btn-compact btn-ghost rt-ai" data-action="rt-ai" data-label="${esc(t.label)}">${ICONS.sparkles}<span>${esc(wb.rtAi || "Ask via AI")}</span></button>` : ""}</div>`
+  }${err ? `<div class="rt-err" role="alert">${esc(err)}</div>` : ""}</div></div><div class="rt-messages-list">${
+    msgs.length ? msgs.map((m) => {
+      const out = m.direction === "outbound";
+      const who = out ? wb.rtOut || "You" : m.label || t.label;
+      const note = !out && m.fromNote && m.fromNote !== who ? ` (${m.fromNote})` : "";
+      const rel = formatRelativeTime(m.receivedAt);
+      return `<div class="rt-msg${out ? " is-out" : ""}"><div class="rt-row rt-meta"><b>${esc(who)}${note ? `<span>${esc(note)}</span>` : ""}</b>${rel ? `<span>${esc(rel)}</span>` : ""}</div><div class="rt-body">${esc(m.text || "")}</div></div>`;
+    }).join("") : `<div class="rt-empty">${esc(wb.rtWait || "Waiting for reply...")}</div>`
+  }</div>${
+    active && hasUrl ? `<div class="rt-row rt-sep"><input id="rt-ask-input" type="text" class="rt-in" data-ticket-id="${esc(tid)}" value="${esc(state.rt.ask.get(tid) || "")}" placeholder="${esc(String(wb.rtAsk || "Ask {label}...").replace("{label}", t.label))}" autocomplete="off" ${busy ? "disabled" : ""} /><button type="button" class="btn btn-icon btn-gold" data-action="rt-send" data-ticket-id="${esc(tid)}" aria-label="${esc(wb.subagentSendBtn || "Send")}" ${busy ? "disabled" : ""}>${ICONS.arrowUp}</button></div>` : ""
+  }</div>`;
 }
 
 function renderRightPaneMarkup() {
@@ -24315,8 +24084,7 @@ function renderRightPaneMarkup() {
   syncRightTabsInvariant();
   const wb = wbCopy();
   const detailSubagents = resolveActiveDetailSubagents(state.activeDetail);
-  const sessionReplyTickets = getActiveSessionReplyTickets();
-  const activeReplyTicketCount = sessionReplyTickets.filter((t) => t.status === "active").length;
+  const activeReplyTicketCount = getActiveRtList().filter((t) => t.status === "active").length;
   const bodyHtml =
     state.rightTab === "launcher"
       ? renderRightLauncherMarkup()
@@ -24340,7 +24108,7 @@ function renderRightPaneMarkup() {
     },
     replies: {
       icon: ICONS.radio,
-      label: `${wb.tabReplyTickets || "Replies"}${activeReplyTicketCount > 0 ? ` (${activeReplyTicketCount})` : ""}`,
+      label: `${wb.rtTab || "Replies"}${activeReplyTicketCount > 0 ? ` (${activeReplyTicketCount})` : ""}`,
     },
   };
 
@@ -33405,61 +33173,54 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
-  if (action === "open-reply-ticket-panel") {
+  if (action === "rt-open") {
     const tid = String(actionEl.dataset.ticketId || "").trim();
-    if (tid) state.replyTicketSelectedId = tid;
+    if (tid) state.rt.sel = tid;
     state.rightPanelOpen = true;
     localStorage.setItem("lmcp_ui_right_open", "1");
     ensureRightPanelTab("replies", { activate: true });
     patchRightPane();
-    const rtKey = getActiveReplyTicketSessionKey();
-    if (rtKey) await loadReplyTicketsForSession(rtKey, { silent: false, force: true });
+    const k = getActiveRtKey();
+    if (k) await loadReplyTickets(k, { force: true });
     return;
   }
-
-  if (action === "reply-ticket-select") {
+  if (action === "rt-sel") {
+    state.rt.sel = String(actionEl.dataset.ticketId || "").trim();
+    state.rt.edit = "";
+    patchRightPane();
+    return;
+  }
+  if (action === "rt-revoke") {
+    await mutateReplyTicket(actionEl.dataset.ticketId, "", { method: "DELETE" });
+    return;
+  }
+  if (action === "rt-edit-url") {
+    state.rt.edit = String(actionEl.dataset.ticketId || "").trim();
+    patchRightPane();
+    document.getElementById("rt-peer-url-input")?.focus?.();
+    return;
+  }
+  if (action === "rt-bind") {
     const tid = String(actionEl.dataset.ticketId || "").trim();
-    if (tid) {
-      state.replyTicketSelectedId = tid;
-      state.replyTicketEditingPeerUrlId = "";
-      patchRightPane();
-    }
+    const peerReplyUrl = String(document.getElementById("rt-peer-url-input")?.value ?? state.rt.url.get(tid) ?? "").trim();
+    await mutateReplyTicket(tid, "", { method: "PATCH", body: JSON.stringify({ peerReplyUrl }) }, () => {
+      state.rt.edit = "";
+      state.rt.url.delete(tid);
+    });
     return;
   }
-
-  if (action === "reply-ticket-revoke") {
-    await revokeReplyTicketFromUi(actionEl.dataset.ticketId || "");
-    return;
-  }
-
-  if (action === "reply-ticket-edit-peer-url") {
+  if (action === "rt-send") {
     const tid = String(actionEl.dataset.ticketId || "").trim();
-    if (tid) {
-      state.replyTicketEditingPeerUrlId = tid;
-      patchRightPane();
-      document.getElementById("rt-peer-url-input")?.focus?.();
-    }
+    const message = String(state.rt.ask.get(tid) || "").trim();
+    if (message) await mutateReplyTicket(tid, "/send", { method: "POST", body: JSON.stringify({ message }) }, () => state.rt.ask.set(tid, ""));
     return;
   }
-
-  if (action === "reply-ticket-bind-peer-url") {
-    const tid = String(actionEl.dataset.ticketId || "").trim();
-    const inp = document.getElementById("rt-peer-url-input");
-    await bindReplyTicketPeerUrlFromUi(tid, inp ? inp.value : undefined);
-    return;
-  }
-
-  if (action === "reply-ticket-send") {
-    await sendReplyTicketOutboundFromUi(actionEl.dataset.ticketId || "");
-    return;
-  }
-
-  if (action === "reply-ticket-prefill-chat" && state.activeDetail) {
+  if (action === "rt-ai" && state.activeDetail) {
     const label = String(actionEl.dataset.label || "Peer").trim();
     const sid = state.activeDetail.id;
-    const prefix = String(wbCopy().replyTicketAskViaAiPrompt || "Please follow up with {label}: ").replace("{label}", label);
-    const existing = String(state.draftBySession.get(sid) || "");
-    state.draftBySession.set(sid, existing.trim() ? `${prefix}\n${existing}` : prefix);
+    const prefix = `${String(wbCopy().rtAsk || "Ask {label}...").replace("{label}", label).replace(/\.+$/, "")}: `;
+    const cur = String(state.draftBySession.get(sid) || "");
+    state.draftBySession.set(sid, cur.trim() ? `${prefix}\n${cur}` : prefix);
     if (isDrawerRightViewport()) {
       state.rightPanelOpen = false;
       applyRightPanelBodyClass();
@@ -36470,14 +36231,9 @@ document.addEventListener("change", async (e) => {
 
 let contactPreviewTimer;
 document.addEventListener("input", async (e) => {
-  if (e.target.id === "rt-ask-input") {
+  if (e.target.id === "rt-ask-input" || e.target.id === "rt-peer-url-input") {
     const tid = String(e.target.dataset.ticketId || "").trim();
-    if (tid) state.replyTicketDraftById.set(tid, e.target.value);
-    return;
-  }
-  if (e.target.id === "rt-peer-url-input") {
-    const tid = String(e.target.dataset.ticketId || "").trim();
-    if (tid) state.replyTicketPeerUrlDraftById.set(tid, e.target.value);
+    if (tid) (e.target.id === "rt-ask-input" ? state.rt.ask : state.rt.url).set(tid, e.target.value);
     return;
   }
   if (e.target.id === "temp-file-path-input") {
@@ -36837,13 +36593,14 @@ document.addEventListener("keydown", (e) => {
   if (e.target.id === "rt-ask-input" && e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
     const tid = String(e.target.dataset.ticketId || "").trim();
-    if (tid) void sendReplyTicketOutboundFromUi(tid);
+    const message = String(state.rt.ask.get(tid) || "").trim();
+    if (tid && message) void mutateReplyTicket(tid, "/send", { method: "POST", body: JSON.stringify({ message }) }, () => state.rt.ask.set(tid, ""));
     return;
   }
   if (e.target.id === "rt-peer-url-input" && e.key === "Enter") {
     e.preventDefault();
     const tid = String(e.target.dataset.ticketId || "").trim();
-    if (tid) void bindReplyTicketPeerUrlFromUi(tid, e.target.value);
+    if (tid) void mutateReplyTicket(tid, "", { method: "PATCH", body: JSON.stringify({ peerReplyUrl: String(e.target.value || "").trim() }) }, () => { state.rt.edit = ""; state.rt.url.delete(tid); });
     return;
   }
   if (e.target.id === "wb-file-jump-input" && e.key === "Enter") {
