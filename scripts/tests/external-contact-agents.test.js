@@ -206,6 +206,7 @@ test("Contacts tab and room picker separate own devices from external contacts",
   });
 
   assert.ok(html.includes("open-add-external-contact-modal"));
+  assert.ok(html.includes("external-contact-share-invite"));
   assert.ok(html.includes("Carol Agent"));
   assert.ok(html.includes("contact-direct-chat"));
   assert.ok(!html.includes("contact-add-to-room"));

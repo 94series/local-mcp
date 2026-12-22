@@ -740,7 +740,8 @@ export function renderDesktopContactDetailMarkup({
           <div class="contact-detail-name">${esc(c.tabContacts || "Contacts")}</div>
           <div class="contact-detail-sub">${esc(c.noInstalledEnginesHint || "No installed AI engines available")}</div>
           <div class="contact-detail-actions">
-            <button type="button" class="btn btn-gold" data-action="open-add-external-contact-modal">${icons.plus || "+"}<span>${esc(c.addExternalContactBtn || "Add")}</span></button>
+            <button type="button" class="btn btn-gold contact-detail-share-btn" data-action="external-contact-share-invite">${icons.share || icons.link || ""}<span>${esc(c.externalContactShareInviteBtn || "Share Invite Link")}</span></button>
+            <button type="button" class="btn" data-action="open-add-external-contact-modal">${icons.plus || "+"}<span>${esc(c.addExternalContactBtn || "Add")}</span></button>
           </div>
         </div>
       </div>
@@ -1091,6 +1092,7 @@ export function renderMobileContactsTabMarkup({
           <button type="button" class="btn btn-gold btn-compact" data-action="open-add-external-contact-modal" title="${esc(c.addExternalContactBtn || "Add")}" aria-label="${esc(c.addExternalContactBtn || "Add")}">${icons.plus || "+"}<span>${esc(c.addExternalContactBtn || "Add")}</span></button>
         </div>
         <div class="mobile-tab-cards">
+          <button type="button" class="btn btn-gold external-contact-share-cta" data-action="external-contact-share-invite">${icons.share || icons.link || ""}<span>${esc(c.externalContactShareInviteBtn || "Share Invite Link")}</span></button>
           ${
             externalContacts.length === 0
               ? `<div class="mobile-tab-empty">${esc(c.emptyExternalContacts || "No external agents yet")}</div>`

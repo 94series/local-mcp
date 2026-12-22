@@ -111,6 +111,7 @@ test("renderDesktopContactDetailMarkup renders clean profile cards for each cont
     pcSidebarCollapsed: true,
   });
   assert.match(emptyHtml, /is-empty/);
+  assert.match(emptyHtml, /data-action="external-contact-share-invite"/);
   assert.match(emptyHtml, /data-action="toggle-pc-sidebar"/);
 
   const mobileBackHtml = renderDesktopContactDetailMarkup({

@@ -1092,6 +1092,9 @@ const state = {
   externalContactDraft: "",
   externalContactPreview: null,
   externalContactEditDraft: null,
+  externalContactInvite: null,
+  externalContactInviteCreating: false,
+  externalContactInviteCopied: false,
   botManagerOpen: false,
   botEditor: null,
   botCreateView: "form",
@@ -6332,6 +6335,10 @@ function closeActiveModal({ patch = true } = {}) {
   state.externalContactDraft = "";
   state.externalContactPreview = null;
   state.externalContactEditDraft = null;
+  state.externalContactInvite = null;
+  state.externalContactInviteCreating = false;
+  state.externalContactInviteCopied = false;
+  clearTimeout(externalContactInviteCopyTimer);
   state.addingExternalContact = false;
   state.showAppInstallModal = false;
   state.roomModal = "";
@@ -25438,6 +25445,71 @@ async function copyWebPeerInvite() {
   }
 }
 
+let externalContactInviteCopyTimer = 0;
+
+function formatExternalContactInviteExpiry(expiresAt) {
+  const ts = Number(expiresAt || 0);
+  if (!ts || !Number.isFinite(ts)) return "";
+  try {
+    return new Date(ts).toLocaleString(undefined, {
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  } catch {
+    return "";
+  }
+}
+
+async function generateExternalContactInvite() {
+  const rc = roomCopy();
+  const pCopy = wbCopy().peers || {};
+  if (state.externalContactInviteCreating) return;
+  state.externalContactInviteCreating = true;
+  state.externalContactInviteCopied = false;
+  clearTimeout(externalContactInviteCopyTimer);
+  if (state.showAddExternalContactModal) render({ skipHistorySync: true });
+  try {
+    const permission = state.peersInvitePerm === "readonly" ? "readonly" : "full";
+    const res = await unifiedFetch("/api/peers/invite", {
+      method: "POST",
+      body: JSON.stringify({ permission }),
+    });
+    const data = await res.json().catch(() => null);
+    const uri = String(data?.uri || data?.pairingCode || "").trim();
+    const shortCode = String(data?.shortCode || "").trim();
+    if (!res.ok || !data?.ok || (!uri && !shortCode)) {
+      pushToast(data?.error || pCopy.pairError || "Failed", true);
+      return;
+    }
+    state.externalContactInvite = {
+      uri: uri || shortCode,
+      shortCode,
+      pairingCode: String(data?.pairingCode || "").trim(),
+      permission: data?.permission === "readonly" ? "readonly" : "full",
+      expiresAt: Number(data?.expiresAt || 0) || 0,
+      isTemporaryTunnel: Boolean(data?.isTemporaryTunnel),
+    };
+    const copied = await copyPlainText(uri || shortCode);
+    if (copied) {
+      state.externalContactInviteCopied = true;
+      pushToast(rc.externalContactInviteCopiedBtn || pCopy.copiedInviteBtn || "Copied");
+      externalContactInviteCopyTimer = setTimeout(() => {
+        if (state.externalContactInviteCopied) {
+          state.externalContactInviteCopied = false;
+          if (state.showAddExternalContactModal) render({ skipHistorySync: true });
+        }
+      }, 1800);
+    }
+  } catch (err) {
+    pushToast(err?.message || pCopy.pairError || "Failed", true);
+  } finally {
+    state.externalContactInviteCreating = false;
+    if (state.showAddExternalContactModal) render({ skipHistorySync: true });
+  }
+}
+
 async function submitWebPeerJoin() {
   const pCopy = wbCopy().peers || {};
   const inputEl = document.getElementById("web-peer-join-input");
@@ -27270,6 +27342,21 @@ function renderModalsMarkup() {
     const previewValid = Boolean(preview && preview.uri === state.externalContactDraft.trim());
     const enginesList = (state.engines || []).filter((e) => e && e.engine).map((e) => e.engine);
     const engineOpts = Array.from(new Set(["codex", "claude", "antigravity", "dsh", "opencode", "mimo", ...enginesList, profile.defaultEngine].filter(Boolean)));
+    const pCopy = wbCopy().peers || {};
+    const generatedInvite = state.externalContactInvite;
+    const invitePermLabel = generatedInvite?.permission === "readonly"
+      ? pCopy.permReadonly || "Read-only"
+      : pCopy.permFull || "Full Control";
+    const inviteExpiryText = generatedInvite?.expiresAt
+      ? formatExternalContactInviteExpiry(generatedInvite.expiresAt)
+      : "";
+    const inviteBtnLabel = state.externalContactInviteCreating
+      ? rc.externalContactInviteGenerating || "Generating..."
+      : state.externalContactInviteCopied
+        ? rc.externalContactInviteCopiedBtn || "Invite Link Copied"
+        : generatedInvite
+          ? rc.externalContactInviteRegenerateBtn || "Regenerate & Copy"
+          : rc.externalContactShareInviteBtn || "Share Invite Link";
     return `
       <div class="modal-backdrop" data-action="close-modals">
         <div class="modal-card" id="external-contact-modal" data-stop-prop="1" role="dialog" aria-modal="true">
@@ -27281,8 +27368,43 @@ function renderModalsMarkup() {
             <button type="button" class="btn btn-icon btn-compact" data-action="close-modals" aria-label="${esc(rc.cancelBtn || "Cancel")}" ${state.addingExternalContact ? "disabled" : ""}>${ICONS.close}</button>
           </div>
           <form id="external-contact-form" class="modal-form">
-            <div class="modal-body"><fieldset style="border:0;padding:0;margin:0;min-width:0" ${state.addingExternalContact ? "disabled" : ""}>
-              ${!contact ? `<div class="field-group">
+            <div class="modal-body"><fieldset style="border:0;padding:0;margin:0;min-width:0;display:flex;flex-direction:column;gap:14px" ${state.addingExternalContact ? "disabled" : ""}>
+              ${!contact ? `<div class="ext-invite-card" id="ext-contact-invite-section">
+                <div class="ext-invite-head">
+                  <span class="field-label">${esc(rc.externalContactInviteTitle || "Generate My Invite Link")}</span>
+                  <div class="peer-perm-seg">
+                    <button type="button" class="peer-perm-btn${state.peersInvitePerm !== "readonly" ? " is-active" : ""}" data-action="peer-set-invite-perm" data-perm="full">${esc(pCopy.permFull || "Full Control")}</button>
+                    <button type="button" class="peer-perm-btn${state.peersInvitePerm === "readonly" ? " is-active" : ""}" data-action="peer-set-invite-perm" data-perm="readonly">${esc(pCopy.permReadonly || "Read-only")}</button>
+                  </div>
+                </div>
+                <button type="button" class="btn btn-gold ext-invite-cta" id="ext-contact-generate-invite-btn" data-action="ext-contact-generate-invite" ${state.externalContactInviteCreating ? "disabled" : ""}>
+                  ${state.externalContactInviteCopied ? ICONS.check : ICONS.share}
+                  <span>${esc(inviteBtnLabel)}</span>
+                </button>
+                ${generatedInvite ? `<div class="share-active-box ext-invite-result" id="ext-contact-invite-result">
+                  <div class="share-meta-chips">
+                    <span class="share-active-pill" id="ext-contact-invite-perm-badge">${esc(invitePermLabel)}</span>
+                    ${inviteExpiryText ? `<span id="ext-contact-invite-expiry">${esc((rc.externalContactInviteExpires || "Expires {time}").replace("{time}", inviteExpiryText))}</span>` : ""}
+                  </div>
+                  <div class="ext-invite-field">
+                    <span class="ext-invite-field-label">${esc(rc.externalContactInviteUriLabel || "Invite Link")}</span>
+                    <div class="share-link-row">
+                      <input id="ext-contact-invite-uri" type="text" class="share-link-input" data-protocol-paste-ignore="1" readonly value="${esc(generatedInvite.uri || "")}" />
+                      <button type="button" class="btn btn-compact" data-action="ext-contact-copy-invite-uri">${ICONS.copy}<span>${esc(rc.externalContactInviteCopyBtn || "Copy")}</span></button>
+                    </div>
+                  </div>
+                  ${generatedInvite.shortCode ? `<div class="ext-invite-field">
+                    <span class="ext-invite-field-label">${esc(rc.externalContactInviteCodeLabel || "8-char Code")}</span>
+                    <div class="share-link-row">
+                      <input id="ext-contact-invite-code" type="text" class="share-link-input ext-invite-code-input" data-protocol-paste-ignore="1" readonly value="${esc(generatedInvite.shortCode)}" />
+                      <button type="button" class="btn btn-compact" data-action="ext-contact-copy-invite-code">${ICONS.copy}<span>${esc(rc.externalContactInviteCopyBtn || "Copy")}</span></button>
+                    </div>
+                  </div>` : ""}
+                  ${generatedInvite.isTemporaryTunnel ? `<p class="peer-temp-hint">${esc(pCopy.tempDomainHint || "")}</p>` : ""}
+                </div>` : ""}
+              </div>
+              <div class="ext-invite-divider"><span>${esc(rc.externalContactInviteDivider || "Or paste their link")}</span></div>
+              <div class="field-group">
                 <label class="field-label" for="ext-contact-uri">${esc(rc.externalContactUriLabel || "Invite Link or Code")}</label>
                 <input id="ext-contact-uri" name="uri" type="text" class="field-input" data-protocol-paste-ignore="1" value="${esc(state.externalContactDraft)}" placeholder="${esc(rc.externalContactUriPlaceholder || "Paste localmcp:// invite link or 8-char code")}" ${state.addingExternalContact ? "disabled" : ""} required />
                 ${isEmbeddedAndroidShell() || canScanExternalContactInBrowser() ? `<button type="button" class="btn btn-compact" data-action="${state.externalContactCameraActive ? "stop-contact-camera" : "scan-external-contact"}">${ICONS.qrCode}<span>${esc(state.externalContactCameraActive ? rc.cancelBtn || "Cancel" : rc.connectScanBtn || "Scan QR")}</span></button>` : ""}
@@ -28589,7 +28711,7 @@ document.addEventListener("click", async (e) => {
   const clickedContactAction = String(clickTarget?.closest?.("[data-action]")?.dataset?.action || "");
   if (
     contactRowInSidebar &&
-    !clickTarget?.closest?.('.mobile-contact-actions, [data-action="open-add-external-contact-modal"], [data-action="room-open-create-modal"], [data-action="open-bot-manager"], [data-action="room-open-templates-modal"]') &&
+    !clickTarget?.closest?.('.mobile-contact-actions, [data-action="open-add-external-contact-modal"], [data-action="external-contact-share-invite"], [data-action="room-open-create-modal"], [data-action="open-bot-manager"], [data-action="room-open-templates-modal"]') &&
     (isContactsMasterDetailActive() || !clickedContactAction || clickedContactAction === "select-contact")
   ) {
     const nextKey = String(contactRowInSidebar.dataset.contactKey || "").trim();
@@ -29988,13 +30110,54 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
-  if (action === "open-add-external-contact-modal") {
+  if (action === "open-add-external-contact-modal" || action === "external-contact-share-invite") {
     state.externalContactEditingId = "";
     state.externalContactDraft = "";
     state.externalContactPreview = null;
     state.externalContactEditDraft = null;
+    state.externalContactInvite = null;
+    state.externalContactInviteCreating = false;
+    state.externalContactInviteCopied = false;
+    clearTimeout(externalContactInviteCopyTimer);
     state.showAddExternalContactModal = true;
     render({ skipHistorySync: true });
+    if (action === "external-contact-share-invite") {
+      await generateExternalContactInvite();
+    }
+    return;
+  }
+
+  if (action === "ext-contact-generate-invite") {
+    await generateExternalContactInvite();
+    return;
+  }
+
+  if (action === "ext-contact-copy-invite-uri") {
+    const uri = String(state.externalContactInvite?.uri || "").trim();
+    if (!uri) return;
+    const copied = await copyPlainText(uri);
+    if (copied) {
+      state.externalContactInviteCopied = true;
+      pushToast(roomCopy().externalContactInviteCopiedBtn || wbCopy().peers?.copiedInviteBtn || "Copied");
+      render({ skipHistorySync: true });
+      clearTimeout(externalContactInviteCopyTimer);
+      externalContactInviteCopyTimer = setTimeout(() => {
+        if (state.externalContactInviteCopied) {
+          state.externalContactInviteCopied = false;
+          if (state.showAddExternalContactModal) render({ skipHistorySync: true });
+        }
+      }, 1800);
+    }
+    return;
+  }
+
+  if (action === "ext-contact-copy-invite-code") {
+    const code = String(state.externalContactInvite?.shortCode || "").trim();
+    if (!code) return;
+    const copied = await copyPlainText(code);
+    if (copied) {
+      pushToast(roomCopy().externalContactInviteCopiedCodeToast || wbCopy().peers?.copiedInviteBtn || "Copied");
+    }
     return;
   }
 
@@ -30654,8 +30817,14 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "peer-set-invite-perm") {
-    state.peersInvitePerm = actionEl.dataset.perm === "readonly" ? "readonly" : "full";
-    render();
+    const nextPerm = actionEl.dataset.perm === "readonly" ? "readonly" : "full";
+    state.peersInvitePerm = nextPerm;
+    if (state.externalContactInvite && state.externalContactInvite.permission !== nextPerm) {
+      state.externalContactInvite = null;
+      state.externalContactInviteCopied = false;
+      clearTimeout(externalContactInviteCopyTimer);
+    }
+    render({ skipHistorySync: true });
     return;
   }
 

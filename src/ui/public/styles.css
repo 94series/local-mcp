@@ -12340,6 +12340,75 @@ html.dark .toast-item.is-error {
   color: var(--muted);
 }
 
+.external-contact-share-cta {
+  width: 100%;
+  min-height: 38px;
+  justify-content: center;
+  gap: 8px;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.ext-invite-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ext-invite-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ext-invite-cta {
+  width: 100%;
+  min-height: 38px;
+  justify-content: center;
+  gap: 8px;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.ext-invite-result {
+  gap: 8px;
+  padding: 10px 12px;
+}
+
+.ext-invite-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ext-invite-field-label {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.ext-invite-code-input {
+  letter-spacing: 0.08em;
+  font-weight: 600;
+}
+
+.ext-invite-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.ext-invite-divider::before,
+.ext-invite-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
 .peer-incoming-bar {
   display: flex;
   align-items: center;
@@ -18780,6 +18849,12 @@ html[data-embed-shell="desktop"] .filter-bar {
   min-width: var(--btn-icon-mod-w);
   width: var(--btn-icon-mod-w);
   padding: 0;
+}
+
+.contact-detail-actions .btn.contact-detail-share-btn {
+  width: auto;
+  min-width: var(--btn-mod-w);
+  padding: 0 14px;
 }
 
 .contact-detail-danger-btn {
