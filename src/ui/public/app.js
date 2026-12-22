@@ -7897,6 +7897,8 @@ function patchMobileAppUpdateSlot() {
 
 const HOST_UPDATE_DISMISSED_STORAGE_KEY = "lmcp_host_upd_dismissed_v1";
 const hostUpdateAutoCheckedDevices = new Map();
+let hostUpdateAutoCheckTimer = null;
+let hostUpdateAutoCheckIdleId = null;
 let hostUpdatePollTimer = null;
 let hostUpdateCompleteTimer = null;
 let hostUpdateFlowSeq = 0;
@@ -7919,6 +7921,7 @@ function getHostUpdateTimings() {
     downloadMaxTimeoutMs: num("downloadMaxTimeoutMs", 10 * 60 * 1000, 500),
     reconnectTimeoutMs: num("reconnectTimeoutMs", 180_000, 300),
     completeHoldMs: num("completeHoldMs", 1200, 50),
+    autoCheckDelayMs: num("autoCheckDelayMs", 3000, 100),
     checkFreshMs: num("checkFreshMs", 15 * 60 * 1000, 1000),
     unchangedThreshold: Math.max(1, Math.min(10, Math.round(Number(custom.unchangedThreshold) || 3))),
   };
@@ -8004,6 +8007,9 @@ function clearHostUpdatePromptDismissed(deviceKey = getCurrentHostUpdateDeviceKe
 }
 
 function renderCurrentHostUpdateBannerMarkup() {
+  if (IS_DESKTOP_EMBED_SHELL || state.hostUpdateFlow?.active || !hasHostUpdateAvailable(state.updateStatus, state.serverVersion)) {
+    return "";
+  }
   const deviceKey = getCurrentHostUpdateDeviceKey();
   return renderHostUpdateBannerMarkup({
     updateStatus: state.updateStatus,
@@ -8018,7 +8024,8 @@ function renderCurrentHostUpdateBannerMarkup() {
 }
 
 function renderCurrentHostUpdatePromptMarkup() {
-  if (IS_DESKTOP_EMBED_SHELL || state.hostUpdateFlow?.active) return "";
+  if (IS_DESKTOP_EMBED_SHELL || !state.hostUpdatePromptOpen || state.hostUpdateFlow?.active) return "";
+  if (!hasHostUpdateAvailable(state.updateStatus, state.serverVersion)) return "";
   return renderHostUpdatePromptModalMarkup({
     open: Boolean(state.hostUpdatePromptOpen),
     updateStatus: state.updateStatus,
@@ -8031,7 +8038,7 @@ function renderCurrentHostUpdatePromptMarkup() {
 }
 
 function renderCurrentHostUpdateOverlayMarkup() {
-  if (IS_DESKTOP_EMBED_SHELL) return "";
+  if (IS_DESKTOP_EMBED_SHELL || !state.hostUpdateFlow?.active) return "";
   return renderHostUpdateLoadingOverlayMarkup({
     flow: state.hostUpdateFlow,
     copy: wbCopy(),
@@ -8041,25 +8048,58 @@ function renderCurrentHostUpdateOverlayMarkup() {
 
 function patchHostUpdateUi({ refreshSettingsList = false } = {}) {
   if (typeof document === "undefined") return;
+  let changed = false;
   const bannerSlot = document.getElementById("host-update-banner-slot");
   if (bannerSlot) {
-    bannerSlot.innerHTML = renderCurrentHostUpdateBannerMarkup();
+    const nextBanner = renderCurrentHostUpdateBannerMarkup();
+    if (bannerSlot.innerHTML !== nextBanner) {
+      bannerSlot.innerHTML = nextBanner;
+      changed = true;
+    }
   }
   const promptSlot = document.getElementById("host-update-prompt-slot");
   if (promptSlot) {
-    promptSlot.innerHTML = renderCurrentHostUpdatePromptMarkup();
+    const nextPrompt = renderCurrentHostUpdatePromptMarkup();
+    if (promptSlot.innerHTML !== nextPrompt) {
+      promptSlot.innerHTML = nextPrompt;
+      changed = true;
+    }
   }
   const overlaySlot = document.getElementById("host-update-overlay-slot");
   if (overlaySlot) {
-    overlaySlot.innerHTML = renderCurrentHostUpdateOverlayMarkup();
+    const nextOverlay = renderCurrentHostUpdateOverlayMarkup();
+    if (overlaySlot.innerHTML !== nextOverlay) {
+      overlaySlot.innerHTML = nextOverlay;
+      changed = true;
+    }
   }
-  patchMobileBottomNavOnly();
+  if (changed || refreshSettingsList) {
+    patchMobileBottomNavOnly();
+  }
   if (refreshSettingsList && state.mobileTab === "me") {
     patchSessionListOnly({ force: true });
   }
 }
 
+function clearHostUpdateAutoCheckSchedule() {
+  if (hostUpdateAutoCheckTimer) {
+    clearTimeout(hostUpdateAutoCheckTimer);
+    hostUpdateAutoCheckTimer = null;
+  }
+  if (hostUpdateAutoCheckIdleId !== null) {
+    if (typeof window !== "undefined" && typeof window.cancelIdleCallback === "function") {
+      try {
+        window.cancelIdleCallback(hostUpdateAutoCheckIdleId);
+      } catch {}
+    } else {
+      clearTimeout(hostUpdateAutoCheckIdleId);
+    }
+    hostUpdateAutoCheckIdleId = null;
+  }
+}
+
 function clearHostUpdateTimers() {
+  clearHostUpdateAutoCheckSchedule();
   if (hostUpdatePollTimer) {
     clearTimeout(hostUpdatePollTimer);
     hostUpdatePollTimer = null;
@@ -8131,19 +8171,43 @@ function attachInProgressHostUpdateFlow(updateStatus) {
   scheduleHostUpdatePoll(flowSeq, getHostUpdateTimings().pollIntervalMs);
 }
 
+function scheduleHostUpdateAutoCheck(deviceKey, delayMs) {
+  clearHostUpdateAutoCheckSchedule();
+  const waitMs = Math.max(100, Number(delayMs) || 3000);
+  hostUpdateAutoCheckTimer = setTimeout(() => {
+    hostUpdateAutoCheckTimer = null;
+    const runProbe = () => {
+      hostUpdateAutoCheckIdleId = null;
+      if (IS_DESKTOP_EMBED_SHELL || !state.authenticated) return;
+      if (state.hostUpdateFlow?.active || state.hostUpdateChecking) return;
+      if (getCurrentHostUpdateDeviceKey() !== deviceKey) return;
+      if (hasHostUpdateAvailable(state.updateStatus, state.serverVersion)) return;
+      void checkHostUpdate({ silent: true, force: false, expectedDeviceKey: deviceKey });
+    };
+    if (typeof window !== "undefined" && typeof window.requestIdleCallback === "function") {
+      hostUpdateAutoCheckIdleId = window.requestIdleCallback(runProbe, { timeout: 2000 });
+    } else {
+      runProbe();
+    }
+  }, waitMs);
+}
+
 function syncHostUpdateAfterBootstrap({ initial = false } = {}) {
   if (IS_DESKTOP_EMBED_SHELL || !state.authenticated) return;
   const deviceKey = getCurrentHostUpdateDeviceKey();
   if (state.hostUpdateFlow?.active) {
+    clearHostUpdateAutoCheckSchedule();
     patchHostUpdateUi();
     return;
   }
   const upd = state.updateStatus;
   if (isHostUpdateInProgress(upd)) {
+    clearHostUpdateAutoCheckSchedule();
     attachInProgressHostUpdateFlow(upd);
     return;
   }
   if (hasHostUpdateAvailable(upd, state.serverVersion)) {
+    clearHostUpdateAutoCheckSchedule();
     state.hostUpdatePromptOpen = !isHostUpdatePromptDismissed(deviceKey, upd);
     patchHostUpdateUi();
     return;
@@ -8158,21 +8222,27 @@ function syncHostUpdateAfterBootstrap({ initial = false } = {}) {
   const now = Date.now();
   if (isUpdateCheckStale(upd, now, timings.checkFreshMs) && now - lastAutoAt > timings.checkFreshMs) {
     hostUpdateAutoCheckedDevices.set(deviceKey, now);
-    void checkHostUpdate({ silent: true, force: false, expectedDeviceKey: deviceKey });
+    scheduleHostUpdateAutoCheck(deviceKey, timings.autoCheckDelayMs);
   }
 }
 
 async function checkHostUpdate({ silent = false, force = false, expectedDeviceKey = "" } = {}) {
   if (state.hostUpdateChecking || state.hostUpdateFlow?.active) return null;
+  if (!silent) clearHostUpdateAutoCheckSchedule();
   const deviceAtStart = expectedDeviceKey || getCurrentHostUpdateDeviceKey();
   state.hostUpdateChecking = !silent;
   if (!silent) patchHostUpdateUi({ refreshSettingsList: true });
   try {
-    const res = await apiFetch("/api/ui/update/check", {
-      method: "POST",
-      ...buildHostUpdateFetchOptions(deviceAtStart),
-      body: JSON.stringify({ silent: Boolean(silent), force: Boolean(force) }),
-    });
+    const res = silent
+      ? await apiFetch(`/api/ui/update-status?check=1&t=${Date.now()}`, {
+          method: "GET",
+          ...buildHostUpdateFetchOptions(deviceAtStart),
+        })
+      : await apiFetch("/api/ui/update/check", {
+          method: "POST",
+          ...buildHostUpdateFetchOptions(deviceAtStart),
+          body: JSON.stringify({ silent: false, force: Boolean(force) }),
+        });
     if (getCurrentHostUpdateDeviceKey() !== deviceAtStart) return null;
     if (res.ok && res.data && typeof res.data === "object") {
       if (res.data.updateInfo || res.data.state) {

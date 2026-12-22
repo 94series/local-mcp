@@ -3933,7 +3933,60 @@ export function createUiRouter({
       return true;
     }
 
+    const runUiUpdateCheck = async ({ force = false, silent = false } = {}) => {
+      try {
+        let checkRes;
+        if (updateController && typeof updateController.checkUpdate === "function") {
+          checkRes = await updateController.checkUpdate({
+            config,
+            agentHub,
+            req,
+            force: Boolean(force),
+            silent: Boolean(silent),
+          });
+        } else if (
+          Boolean(silent) &&
+          typeof process.send !== "function" &&
+          (process.env.NODE_TEST_CONTEXT || process.env.LOCAL_MCP_DISABLE_AUTO_UPDATE_CHECK === "1")
+        ) {
+          const cached = await resolveUiUpdateStatus({ live: false, req });
+          return { ...cached, ok: true, checked: false, skippedInTest: true };
+        } else {
+          checkRes = await invokeSelfUpdate("check", {
+            config,
+            agentHub,
+            force: Boolean(force),
+            timeoutMs: 25000,
+          });
+        }
+        const normalized = normalizeUiUpdatePayload(
+          checkRes,
+          updateController ? typeof updateController.applyUpdate === "function" : typeof process.send === "function"
+        );
+        return {
+          ...normalized,
+          ok: checkRes?.ok !== false && !checkRes?.error,
+          checked: true,
+          ...(checkRes?.error ? { error: String(checkRes.error) } : {}),
+        };
+      } catch (err) {
+        const fallbackStatus = await resolveUiUpdateStatus({ live: false, req });
+        return {
+          ...fallbackStatus,
+          ok: false,
+          checked: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    };
+
     if (req.method === "GET" && pathname === "/api/ui/update-status") {
+      const checkParam = String(url.searchParams.get("check") || "").trim().toLowerCase();
+      if (checkParam === "1" || checkParam === "true") {
+        const checkedPayload = await runUiUpdateCheck({ force: false, silent: true });
+        sendJson(res, 200, checkedPayload, { ...SECURITY_HEADERS, "Cache-Control": "no-store" });
+        return true;
+      }
       const updateStatus = await resolveUiUpdateStatus({ live: true, req });
       sendJson(
         res,
@@ -3951,66 +4004,11 @@ export function createUiRouter({
       } catch {
         body = {};
       }
-      try {
-        let checkRes;
-        if (updateController && typeof updateController.checkUpdate === "function") {
-          checkRes = await updateController.checkUpdate({
-            config,
-            agentHub,
-            req,
-            force: Boolean(body?.force),
-            silent: Boolean(body?.silent),
-          });
-        } else if (
-          Boolean(body?.silent) &&
-          typeof process.send !== "function" &&
-          (process.env.NODE_TEST_CONTEXT || process.env.LOCAL_MCP_DISABLE_AUTO_UPDATE_CHECK === "1")
-        ) {
-          const cached = await resolveUiUpdateStatus({ live: false, req });
-          sendJson(
-            res,
-            200,
-            { ...cached, ok: true, checked: false, skippedInTest: true },
-            { ...SECURITY_HEADERS, "Cache-Control": "no-store" }
-          );
-          return true;
-        } else {
-          checkRes = await invokeSelfUpdate("check", {
-            config,
-            agentHub,
-            force: Boolean(body?.force),
-            timeoutMs: 25000,
-          });
-        }
-        const normalized = normalizeUiUpdatePayload(
-          checkRes,
-          updateController ? typeof updateController.applyUpdate === "function" : typeof process.send === "function"
-        );
-        sendJson(
-          res,
-          200,
-          {
-            ...normalized,
-            ok: checkRes?.ok !== false && !checkRes?.error,
-            checked: true,
-            ...(checkRes?.error ? { error: String(checkRes.error) } : {}),
-          },
-          { ...SECURITY_HEADERS, "Cache-Control": "no-store" }
-        );
-      } catch (err) {
-        const fallbackStatus = await resolveUiUpdateStatus({ live: false, req });
-        sendJson(
-          res,
-          200,
-          {
-            ...fallbackStatus,
-            ok: false,
-            checked: false,
-            error: err instanceof Error ? err.message : String(err),
-          },
-          { ...SECURITY_HEADERS, "Cache-Control": "no-store" }
-        );
-      }
+      const checkedPayload = await runUiUpdateCheck({
+        force: Boolean(body?.force),
+        silent: Boolean(body?.silent),
+      });
+      sendJson(res, 200, checkedPayload, { ...SECURITY_HEADERS, "Cache-Control": "no-store" });
       return true;
     }
 

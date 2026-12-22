@@ -250,10 +250,16 @@ test("remote controller UI update endpoints allow authorized owner directly and 
 
   let applyCalls = 0;
   let lastApplyArgs = null;
+  let checkCalls = 0;
+  let lastCheckArgs = null;
   let currentPayload = makeUpdatePayload({ currentVersion: "0.3.0", latestVersion: "0.3.1", state: "available" });
   const updateController = {
     getStatus: async () => currentPayload,
-    checkUpdate: async () => currentPayload,
+    checkUpdate: async (opts) => {
+      checkCalls += 1;
+      lastCheckArgs = opts;
+      return currentPayload;
+    },
     applyUpdate: async (opts) => {
       applyCalls += 1;
       lastApplyArgs = opts;
@@ -313,6 +319,10 @@ test("remote controller UI update endpoints allow authorized owner directly and 
   assert.equal(unauthApply.status, 401);
   assert.equal(applyCalls, 0);
 
+  const unauthGetCheck = await fetch(`${origin}/api/ui/update-status?check=1`);
+  assert.equal(unauthGetCheck.status, 401);
+  assert.equal(checkCalls, 0);
+
   // 2. Authorized remote owner logs in via /api/ui/login and triggers check + apply directly without extra confirmation
   const loginRes = await fetch(`${origin}/api/ui/login`, {
     method: "POST",
@@ -324,6 +334,20 @@ test("remote controller UI update endpoints allow authorized owner directly and 
   const cookiePair = setCookie.split(";")[0];
   assert.ok(cookiePair.includes("lmcp_ui_sess="));
 
+  // Read-only silent probe via GET ?check=1 succeeds even behind a cross-port reverse proxy (Origin != Host)
+  const silentGetCheckRes = await fetch(`${origin}/api/ui/update-status?check=1`, {
+    method: "GET",
+    headers: { cookie: cookiePair, origin: "http://127.0.0.1:65432" },
+  });
+  assert.equal(silentGetCheckRes.status, 200);
+  const silentGetCheckJson = await silentGetCheckRes.json();
+  assert.equal(silentGetCheckJson.ok, true);
+  assert.equal(silentGetCheckJson.checked, true);
+  assert.equal(silentGetCheckJson.updateInfo.latestVersion, "0.3.1");
+  assert.equal(checkCalls, 1);
+  assert.equal(lastCheckArgs.silent, true);
+  assert.equal(lastCheckArgs.force, false);
+
   const checkRes = await fetch(`${origin}/api/ui/update/check`, {
     method: "POST",
     headers: { "content-type": "application/json", cookie: cookiePair, origin },
@@ -333,6 +357,7 @@ test("remote controller UI update endpoints allow authorized owner directly and 
   const checkJson = await checkRes.json();
   assert.equal(checkJson.ok, true);
   assert.equal(checkJson.updateInfo.latestVersion, "0.3.1");
+  assert.equal(checkCalls, 2);
 
   const applyRes = await fetch(`${origin}/api/ui/update/apply`, {
     method: "POST",
@@ -356,7 +381,7 @@ test("remote controller UI update endpoints allow authorized owner directly and 
   assert.equal(statusJson.updateInfo.downloadProgress, 25);
 
   // 3. Readonly peer context and external contacts (contactType=contact) remain blocked by existing user-segmented boundaries (403)
-  const invokePeerUpdateReq = async (pathname, peerContext) => {
+  const invokePeerUpdateReq = async (pathname, peerContext, method = "POST") => {
     let status = 0;
     let bodyText = "";
     const mockRes = {
@@ -375,7 +400,7 @@ test("remote controller UI update endpoints allow authorized owner directly and 
     };
     await uiRouter.handle(
       {
-        method: "POST",
+        method,
         url: pathname,
         headers: { host: `127.0.0.1:${srv.address().port}` },
         socket: { remoteAddress: "127.0.0.1" },
@@ -424,6 +449,19 @@ test("remote controller UI update endpoints allow authorized owner directly and 
   });
   assert.equal(externalContactCheck.status, 403);
   assert.equal(externalContactCheck.json?.code, "CONTACT_SCOPE_DENIED");
+
+  const externalContactGetCheck = await invokePeerUpdateReq(
+    "/api/ui/update-status?check=1",
+    {
+      deviceId: "ext-contact-rw",
+      permission: "readwrite",
+      localRecord: { deviceId: "ext-contact-rw", contactType: "contact" },
+    },
+    "GET"
+  );
+  assert.equal(externalContactGetCheck.status, 403);
+  assert.equal(externalContactGetCheck.json?.code, "CONTACT_SCOPE_DENIED");
+  assert.equal(checkCalls, 2);
 });
 
 test("real Desktop RuntimeManager IPC asyncStart updates non-blockingly, reports live stages, and surfaces errors cleanly", async (t) => {
