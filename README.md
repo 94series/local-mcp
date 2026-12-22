@@ -50,6 +50,20 @@
 Read https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md to auto-install, configure (including fixed domain), and start LocalMCP on this machine
 ```
 
+- **One-Command CLI Start** (auto-checks Node >= 24, downloads verified portable Node into `~/.local-mcp/node/` if missing or outdated, no admin needed):
+
+```powershell
+# Windows (PowerShell)
+irm https://localmcp.net/cli.ps1 | iex
+```
+
+```sh
+# macOS / Linux
+curl -fsSL https://localmcp.net/cli.sh | sh
+```
+
+  <sub>CN mirror fallback: <code>irm https://dl-cn.localmcp.quietphoenix.top/scripts/cli.ps1 | iex</code> · <code>curl -fsSL https://dl-cn.localmcp.quietphoenix.top/scripts/cli.sh | sh</code> · GitHub Raw: <code>https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/cli.{ps1,sh}</code></sub>
+
 - **Headless CLI (Node >= 24)**: `npx localmcp-cli` ([CLI.md](docs/CLI.md)) · [AI Docs (`llms.txt`)](https://localmcp.net/llms.txt) · [GitHub Releases & SHA-256](https://github.com/ssesweb/local-mcp/releases/latest)
 
 ## Quick Start

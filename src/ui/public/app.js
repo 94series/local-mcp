@@ -20477,6 +20477,60 @@ function findSurfacedQuotaProvider(item) {
   return null;
 }
 
+function collapseQuotaGroupBuckets(buckets) {
+  const list = Array.isArray(buckets) ? buckets : [];
+  if (list.length <= 1) return list;
+
+  const isSummaryWindowBucket = (b) => {
+    const win = String(b?.window || "").trim().toLowerCase();
+    return Boolean(win && win !== "quota");
+  };
+  const bucketPctNum = (b) => {
+    const frac = resolveQuotaBucketFraction(b);
+    return frac === null ? null : frac * 100;
+  };
+  const bucketResetKey = (b) => String(b?.resetAt || b?.resetTime || b?.reset_time || "").trim();
+
+  const summaryBuckets = list.filter(isSummaryWindowBucket);
+  const summaryKeys = summaryBuckets
+    .map((b) => ({
+      pct: bucketPctNum(b),
+      resetKey: bucketResetKey(b),
+    }))
+    .filter((s) => s.pct !== null);
+
+  const out = [];
+  const seenModelKeys = new Set();
+  for (const b of list) {
+    if (!b || typeof b !== "object") continue;
+    if (isSummaryWindowBucket(b)) {
+      out.push(b);
+      continue;
+    }
+    const pct = bucketPctNum(b);
+    const pctKey = pct === null ? "unknown" : String(Math.round(pct * 10));
+    const resetKey = bucketResetKey(b);
+    // Drop per-model buckets that simply echo a group-level summary window
+    // (allow <=1% sampling jitter when both share the exact same resetTime).
+    if (
+      pct !== null &&
+      summaryKeys.some((s) =>
+        s.resetKey && resetKey
+          ? s.resetKey === resetKey && Math.abs(s.pct - pct) <= 1
+          : Math.round(s.pct) === Math.round(pct)
+      )
+    ) {
+      continue;
+    }
+    const labelKey = localizeQuotaBucketLabel(b, UI_COPY).trim().toLowerCase();
+    const dedupKey = `${labelKey}|${pctKey}|${resetKey}`;
+    if (seenModelKeys.has(dedupKey)) continue;
+    seenModelKeys.add(dedupKey);
+    out.push(b);
+  }
+  return out.length > 0 ? out : list;
+}
+
 function resolveEngineQuotaSummary(engine, detail) {
   const wb = wbCopy();
   const s = UI_COPY.session || {};
@@ -20490,7 +20544,7 @@ function resolveEngineQuotaSummary(engine, detail) {
     if (Array.isArray(item.groups) && item.groups.length > 0) {
       for (const grp of item.groups) {
         const grpTitle = String(grp.name || grp.label || grp.id || "").trim();
-        for (const b of Array.isArray(grp.buckets) ? grp.buckets : []) {
+        for (const b of collapseQuotaGroupBuckets(grp.buckets)) {
           const frac = resolveQuotaBucketFraction(b);
           const pct = frac !== null ? Math.round(frac * 100) : null;
           if (pct !== null && (primaryPct === null || pct < primaryPct)) primaryPct = pct;
@@ -26406,7 +26460,7 @@ function renderQuotaModalMarkup() {
           const groupHtml = item.groups
             .map((grp) => {
               const grpTitle = localizeQuotaGroupName(grp.name || grp.label || grp.id || "", UI_COPY);
-              const buckets = Array.isArray(grp.buckets) ? grp.buckets : [];
+              const buckets = collapseQuotaGroupBuckets(grp.buckets);
               const bars = buckets
                 .map((b) =>
                   renderQuotaBucketBar(

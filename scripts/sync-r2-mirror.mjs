@@ -1018,7 +1018,7 @@ async function collectLocalStableEntries({ tag, assetsDir, versionJsonPath, scri
     }
   }
   if (scriptsDir) {
-    for (const scriptName of ["install.ps1", "install.sh"]) {
+    for (const scriptName of ["install.ps1", "install.sh", "cli.ps1", "cli.sh"]) {
       const fp = path.join(scriptsDir, scriptName);
       if (!fs.existsSync(fp)) continue;
       const buf = await fsp.readFile(fp);
@@ -1144,7 +1144,7 @@ async function collectGitHubReleaseEntries({
       }
     }
     if (scriptsDir) {
-      for (const scriptName of ["install.ps1", "install.sh", "install-linux.sh"]) {
+      for (const scriptName of ["install.ps1", "install.sh", "install-linux.sh", "cli.ps1", "cli.sh"]) {
         const fp = path.join(scriptsDir, scriptName);
         if (!fs.existsSync(fp)) continue;
         const buf = await fsp.readFile(fp);
