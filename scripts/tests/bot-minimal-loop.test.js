@@ -303,6 +303,19 @@ test("minimal bot UI, engine config copy, top pinning, agent bot_create/dispatch
   assert.equal(await page.locator("#bot-manager-modal").count(), 0);
   assert.equal(await page.locator("#bot-chat-form").count(), 0);
   await page.waitForFunction(() => document.activeElement?.id === "composer-input", { timeout: 5000 });
+  const firstRunChips = await page.locator('[data-bot-first-run="1"] [data-action="bot-first-run-suggest"]').evaluateAll((els) =>
+    els.map((el) => ({ text: (el.textContent || "").trim(), prompt: String(el.dataset.prompt || "") }))
+  );
+  assert.equal(firstRunChips.length, 2);
+  assert.equal(firstRunChips[0].text, "总结近期变更");
+  assert.equal(firstRunChips[1].text, "排查风险与失败测试");
+  for (const chip of firstRunChips) {
+    assert.doesNotMatch(chip.text, /Summarize recent changes|Check risky areas/i);
+    assert.doesNotMatch(chip.prompt, /Summarize recent changes|Check failing tests/i);
+  }
+  await page.locator('[data-bot-first-run="1"] [data-action="bot-first-run-suggest"]').first().click();
+  assert.equal(await page.locator("#composer-input").inputValue(), firstRunChips[0].prompt);
+  assert.equal(await page.locator('#composer-form button[type="submit"]').isDisabled(), false);
   if (evidenceDir) await page.screenshot({ path: path.join(evidenceDir, "02-direct-bot-chat-focused.png") });
 
   // Send a message right in the main chat pane and verify reply lands in #timeline-region

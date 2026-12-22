@@ -1264,7 +1264,13 @@ const state = {
   pendingRoute: null,
   enteredDetailFromList: false,
   mobileDetailOpen: false,
-  tabletDrawerOpen: false,
+  tabletDrawerOpen: (() => {
+    try {
+      const qTab = String(new URLSearchParams(window.location.search).get("tab") || "").trim().toLowerCase();
+      return isTabletViewport() && ["contacts", "me", "automation"].includes(qTab);
+    } catch {}
+    return false;
+  })(),
   pcSidebarCollapsed: false,
   leftWidth: readStoredWidth(LEFT_W_STORAGE_KEY),
   rightWidth: readStoredWidth(RIGHT_W_STORAGE_KEY),
@@ -10323,9 +10329,15 @@ function bindDesktopEmbedBridge() {
         state.mobileTab = msg.tab;
         state.meSubView = "";
         state.mobileQuickAddOpen = false;
+        if (isTabletViewport()) {
+          state.tabletDrawerOpen = msg.tab !== "messages";
+          if (msg.tab === "contacts") state.mobileDetailOpen = false;
+        }
         lastPostedDesktopEmbedTab = msg.tab;
         needsRender = true;
-        if (msg.tab === "me" && !state.globalPolicy) {
+        if (msg.tab === "contacts") {
+          void refreshBotList();
+        } else if (msg.tab === "me" && !state.globalPolicy) {
           void apiFetch("/api/ui/policy")
             .then((pRes) => {
               if (pRes.ok && pRes.data?.policy) {
@@ -12501,7 +12513,7 @@ function patchDetailPaneOnly({ skipHistorySync = false } = {}) {
       const targetRoomBtn = listEl.querySelector(`.room-item[data-room-id="${escapeAttrSelectorValue(state.activeRoomId)}"]`);
       if (targetRoomBtn) targetRoomBtn.classList.add("is-selected");
     }
-    if (isContactsMasterDetailActive()) {
+    if (state.mobileTab === "contacts") {
       const selectedKey = ensureSelectedContactKey();
       for (const cRow of listEl.querySelectorAll("[data-contact-key].is-selected")) {
         if (cRow.dataset.contactKey !== selectedKey) cRow.classList.remove("is-selected");
@@ -12512,7 +12524,7 @@ function patchDetailPaneOnly({ skipHistorySync = false } = {}) {
       }
     }
   }
-  if (state.mobileTab === "contacts" && (isContactsMasterDetailActive() || state.mobileDetailOpen)) {
+  if (isContactsDetailPaneActive()) {
     syncMobileVisibilityClasses();
     detailPane.innerHTML = renderDesktopContactDetailMarkup({
       ...buildContactsRenderProps(),
@@ -20147,12 +20159,38 @@ function renderTimelineMarkup(detail) {
       detail.engine ? engineLabel(detail.engine) : "",
       detail.cwd ? shortPath(detail.cwd) : "",
     ].filter(Boolean);
+    const firstRunBotName = detail.title || detail.botName || detail.botId || "Bot";
+    const firstRunChips = detail.templateId
+      ? [
+          {
+            label: (c.botFirstRunSuggestTemplateLabel || 'Try "{name}" once').replace("{name}", firstRunBotName),
+            prompt: (
+              c.botFirstRunSuggestTemplatePrompt ||
+              'Run one small first step for the "{name}" role, show me the result, then save my role to SOUL.md.'
+            ).replace("{name}", firstRunBotName),
+          },
+          {
+            label: c.botFirstRunSuggestChangesLabel || "Summarize recent changes",
+            prompt: c.botFirstRunSuggestChangesPrompt || "Summarize recent changes in this project and list what needs review.",
+          },
+        ]
+      : [
+          {
+            label: c.botFirstRunSuggestChangesLabel || "Summarize recent changes",
+            prompt: c.botFirstRunSuggestChangesPrompt || "Summarize recent changes in this project and list what needs review.",
+          },
+          {
+            label: c.botFirstRunSuggestRisksLabel || "Check risky areas",
+            prompt: c.botFirstRunSuggestRisksPrompt || "Check failing tests or risky areas in this workspace.",
+          },
+        ];
     const firstRunCard = detail.firstRun ? `<div class="bot-first-run-card" data-bot-first-run="1">
-      <strong>${esc(roomCopy().botFirstRunTitle || "What should I work on first?")}</strong>
-      <p>${esc(roomCopy().botFirstRunHint || "Give me one real task. I will do a small piece first, show you the result, then write down my role in SOUL.md.")}</p>
+      <strong>${esc(c.botFirstRunTitle || "What should I work on first?")}</strong>
+      <p>${esc(c.botFirstRunHint || "Give me one real task. I will do a small piece first, show you the result, then write down my role in SOUL.md.")}</p>
       <div class="bot-first-run-chips">
-        <button type="button" class="btn btn-compact" data-action="bot-first-run-suggest" data-prompt="Summarize recent changes in this project and list what needs review.">Summarize recent changes</button>
-        <button type="button" class="btn btn-compact" data-action="bot-first-run-suggest" data-prompt="Check failing tests or risky areas in this workspace.">Check risky areas</button>
+        ${firstRunChips
+          .map((chip) => `<button type="button" class="btn btn-compact" data-action="bot-first-run-suggest" data-prompt="${esc(chip.prompt)}">${esc(chip.label)}</button>`)
+          .join("")}
       </div>
     </div>` : "";
     return `
@@ -22214,6 +22252,10 @@ function isContactsMasterDetailActive() {
   return state.mobileTab === "contacts" && !isPhoneViewport() && !isTabletViewport();
 }
 
+function isContactsDetailPaneActive() {
+  return state.mobileTab === "contacts" && (!isPhoneViewport() || state.mobileDetailOpen);
+}
+
 function buildContactsRenderProps() {
   const base = {
     devices: state.peersDevices || [],
@@ -22245,7 +22287,7 @@ function ensureSelectedContactKey() {
 }
 
 function renderDetailPaneMarkup() {
-  if (state.mobileTab === "contacts" && (isContactsMasterDetailActive() || state.mobileDetailOpen)) {
+  if (isContactsDetailPaneActive()) {
     return renderDesktopContactDetailMarkup({
       ...buildContactsRenderProps(),
       showBackButton: !isContactsMasterDetailActive(),
@@ -25436,10 +25478,13 @@ function patchSessionListOnly({ force = false } = {}) {
   if (batchEl && state.batchMode) {
     batchEl.outerHTML = renderBatchBarMarkup();
   }
-  if (isContactsMasterDetailActive()) {
+  if (isContactsDetailPaneActive()) {
     const detailPane = document.getElementById("detail-pane-region");
     if (detailPane) {
-      detailPane.innerHTML = renderDesktopContactDetailMarkup(buildContactsRenderProps());
+      detailPane.innerHTML = renderDesktopContactDetailMarkup({
+        ...buildContactsRenderProps(),
+        showBackButton: !isContactsMasterDetailActive(),
+      });
       detailPane.dataset.sessionId = "";
       detailPane.dataset.roomId = "";
       syncBotAvatarHosts(detailPane);
@@ -28096,7 +28141,7 @@ async function refreshBotList() {
   }
   if (state.mobileTab === "contacts" || state.mobileTab === "messages" || state.botList.some((b) => b?.runtime?.sessionId)) {
     patchSessionListOnly({ force: true });
-    if (state.mobileTab === "contacts" && (isContactsMasterDetailActive() || state.mobileDetailOpen)) {
+    if (isContactsDetailPaneActive()) {
       const detailEl = document.getElementById("detail-pane-region");
       if (detailEl) {
         detailEl.innerHTML = renderDesktopContactDetailMarkup({
@@ -29775,7 +29820,7 @@ function render({ skipHistorySync = false } = {}) {
 
         <div class="pane-resizer pane-resizer-left" data-resizer="left" role="separator" aria-orientation="vertical"></div>
 
-        <main class="detail-pane hg-stage${state.loadingDetailFor || state.loadingOlderFor ? " is-top-loading" : ""}" id="detail-pane-region" data-session-id="${esc(isContactsMasterDetailActive() || state.activeRoomId ? "" : state.activeDetail?.id || "")}" data-device-id="${esc(isContactsMasterDetailActive() || state.activeRoomId || !state.activeDetail ? "" : resolveSessionDeviceId(state.activeDetail))}" data-room-id="${esc(isContactsMasterDetailActive() ? "" : state.activeRoomId || "")}">
+        <main class="detail-pane hg-stage${state.loadingDetailFor || state.loadingOlderFor ? " is-top-loading" : ""}" id="detail-pane-region" data-session-id="${esc(isContactsDetailPaneActive() || state.activeRoomId ? "" : state.activeDetail?.id || "")}" data-device-id="${esc(isContactsDetailPaneActive() || state.activeRoomId || !state.activeDetail ? "" : resolveSessionDeviceId(state.activeDetail))}" data-room-id="${esc(isContactsDetailPaneActive() ? "" : state.activeRoomId || "")}">
           ${renderDetailPaneMarkup()}
         </main>
 
@@ -30407,6 +30452,9 @@ document.addEventListener("click", async (e) => {
       state.selectedContactKey = nextKey;
       if (!isContactsMasterDetailActive()) {
         state.mobileDetailOpen = true;
+        if (isTabletViewport()) {
+          state.tabletDrawerOpen = false;
+        }
       }
       patchDetailPaneOnly({ skipHistorySync: true });
       return;
@@ -30565,6 +30613,9 @@ document.addEventListener("click", async (e) => {
     }
     if ((isPhoneViewport() || isTabletViewport()) && state.mobileDetailOpen) {
       enterBackToListState({ useRender: false });
+    }
+    if (isTabletViewport()) {
+      state.tabletDrawerOpen = nextTab !== "messages";
     }
     syncConnectLanDiscoveryLifecycle();
     render();
@@ -32448,7 +32499,11 @@ document.addEventListener("click", async (e) => {
     const inp = document.getElementById("composer-input");
     if (inp && promptText) {
       inp.value = promptText;
+      if (state.activeDetail?.id) {
+        state.draftBySession.set(state.activeDetail.id, promptText);
+      }
       autoResizeComposer(inp);
+      patchComposerSendButton();
       inp.focus({ preventScroll: true });
     }
     return;
@@ -35168,6 +35223,12 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "back-list") {
+    if (state.mobileTab === "contacts" && isTabletViewport()) {
+      state.mobileDetailOpen = false;
+      state.tabletDrawerOpen = true;
+      patchDetailPaneOnly({ skipHistorySync: true });
+      return;
+    }
     if (state.mobileTab === "contacts" && state.mobileDetailOpen) {
       enterBackToListState({ useRender: true });
       return;
@@ -36599,6 +36660,9 @@ document.addEventListener("keydown", (e) => {
       state.selectedContactKey = nextKey;
       if (!isContactsMasterDetailActive()) {
         state.mobileDetailOpen = true;
+        if (isTabletViewport()) {
+          state.tabletDrawerOpen = false;
+        }
       }
       patchDetailPaneOnly({ skipHistorySync: true });
       return;
@@ -39856,7 +39920,34 @@ async function commitRenameSession() {
 }
 
 document.addEventListener("dblclick", (e) => {
-  const titleEl = e.target instanceof Element ? e.target.closest(".detail-title[data-rename-id]") : null;
+  const target = e.target instanceof Element ? e.target : null;
+  if (!target) return;
+  const contactRow = target.closest('[data-tab-panel="contacts"] [data-contact-key]');
+  if (contactRow && !target.closest(".mobile-contact-actions")) {
+    const key = String(contactRow.dataset.contactKey || "").trim();
+    if (key.startsWith("bot:")) {
+      const botId = key.slice(4).trim();
+      if (botId) {
+        e.preventDefault();
+        void openBotDirectChat(botId);
+      }
+      return;
+    }
+    if (key.startsWith("engine:")) {
+      const eng = key.slice(7).trim();
+      if (eng) {
+        e.preventDefault();
+        const meta = (state.engines || []).find((item) => item && item.engine === eng) || null;
+        if (meta && !meta.available && meta.canLaunch) {
+          void launchEngineFromUi(eng);
+        } else {
+          enterDraftNewSession({ engine: eng });
+        }
+      }
+      return;
+    }
+  }
+  const titleEl = target.closest(".detail-title[data-rename-id]");
   if (!titleEl) return;
   const id = titleEl.dataset.renameId || "";
   if (id) {

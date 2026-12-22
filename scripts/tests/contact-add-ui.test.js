@@ -421,6 +421,19 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
       await page.locator('.contact-detail-back-btn[data-action="back-list"]').click();
       await page.locator('[data-tab-panel="contacts"] [data-contact-key="bot:saved-bot"]').waitFor({ timeout: 5000 });
     }
+    if (width === 768) {
+      await page.locator('[data-action="mobile-switch-tab"][data-mobile-tab="contacts"]').first().evaluate((button) => button.click());
+      await page.waitForFunction(() => document.getElementById("cockpit-body")?.classList.contains("tablet-drawer-open"), { timeout: 5000 });
+      await page.locator('[data-tab-panel="contacts"] [data-contact-key="bot:saved-bot"] .mobile-contact-title').click();
+      await page.waitForFunction(() => !document.getElementById("cockpit-body")?.classList.contains("tablet-drawer-open"), { timeout: 5000 });
+      await page.locator('[data-contact-detail-key="bot:saved-bot"]').waitFor({ state: "visible", timeout: 5000 });
+      assert.equal(
+        await page.locator('[data-tab-panel="contacts"] [data-contact-key="bot:saved-bot"]').evaluate((el) => el.classList.contains("is-selected")),
+        true
+      );
+      await page.locator('.contact-detail-back-btn[data-action="back-list"]').click();
+      await page.waitForFunction(() => document.getElementById("cockpit-body")?.classList.contains("tablet-drawer-open"), { timeout: 5000 });
+    }
     assert.equal(expectedPermissionErrors, width === 375 ? 1 : 0);
     assert.deepEqual(errors, []);
     await page.close();
