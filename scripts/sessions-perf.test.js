@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { appendFile, mkdir, mkdtemp, realpath, rm, utimes, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -3200,7 +3200,161 @@ test("project groups sort by weighted session count and recency identically acro
   const db = openUiDb(path.join(dir, "ui-cache.sqlite"));
   t.after(() => db.close());
   db.upsertSessions(sessions);
-  const dbPage = db.querySessions({ view: "projects", projects, nowMs: now });
+  const dbPage = db.querySessions(projects, { view: "projects", nowMs: now });
   const dbOrder = dbPage.stats.projectGroups.map((g) => (g.isUngrouped ? "__ungrouped__" : g.name));
   assert.deepEqual(dbOrder, expected);
+
+  // Per-session decay parity between memory and sqlite
+  for (const memGrp of memPage.stats.projectGroups) {
+    const label = memGrp.isUngrouped ? "__ungrouped__" : memGrp.name;
+    const dbGrp = dbPage.stats.projectGroups.find((g) => (g.isUngrouped ? "__ungrouped__" : g.name) === label);
+    assert.ok(dbGrp, `missing sqlite group ${label}`);
+    assert.ok(
+      Math.abs(dbGrp.decayedCount - memGrp.decayedCount) < 1e-3,
+      `decayedCount mismatch for ${label}: db=${dbGrp.decayedCount} mem=${memGrp.decayedCount}`
+    );
+  }
+});
+
+test("project group per-session decay prevents stale archive from beating actively used repo", async (t) => {
+  const { paginateSessionsIndex } = await import("../src/ui/session-index.js");
+  const { openUiDb } = await import("../src/ui/ui-db.js");
+
+  const DAY_MS = 86_400_000;
+  const now = Date.parse("2026-12-22T05:00:00.000Z");
+  let seq = 0;
+  const makeBatch = (projKey, projName, count, ageDays) => {
+    const mtimeMs = now - ageDays * DAY_MS;
+    return Array.from({ length: count }, () => {
+      seq += 1;
+      return {
+        id: `codex:${projName}-${seq}`,
+        engine: "codex",
+        sessionId: `${projName}-${seq}`,
+        title: `${projName} ${seq}`,
+        cwd: projKey,
+        projectKey: projKey,
+        projectName: projName,
+        projectPath: projKey,
+        status: "ready",
+        mtimeMs,
+        updatedAt: new Date(mtimeMs).toISOString(),
+      };
+    });
+  };
+
+  const projects = [
+    { key: "/repo/home-dump", name: "home-dump", path: "/repo/home-dump" },
+    { key: "/repo/hot-mid", name: "hot-mid", path: "/repo/hot-mid" },
+    { key: "/repo/hot-main", name: "hot-main", path: "/repo/hot-main" },
+    { key: "/repo/older-mid", name: "older-mid", path: "/repo/older-mid" },
+  ];
+
+  // home-dump mimics quietphoenix: 600 old sessions + 9 fresh probe sessions from 0.6d ago
+  // hot-mid mimics chen_amz: 107 sessions with 36 today + 61 in last 7d
+  // hot-main mimics local-mcp: 240 sessions in last 7d (60 today)
+  // older-mid mimics creatorOS: 255 sessions, only 4 today and 24 in last 7d
+  const sessions = [
+    ...makeBatch("/repo/home-dump", "home-dump", 9, 0.6),
+    ...makeBatch("/repo/home-dump", "home-dump", 599, 25),
+    ...makeBatch("/repo/hot-mid", "hot-mid", 36, 0.2),
+    ...makeBatch("/repo/hot-mid", "hot-mid", 61, 3),
+    ...makeBatch("/repo/hot-mid", "hot-mid", 10, 14),
+    ...makeBatch("/repo/hot-main", "hot-main", 60, 0.1),
+    ...makeBatch("/repo/hot-main", "hot-main", 180, 3),
+    ...makeBatch("/repo/hot-main", "hot-main", 94, 15),
+    ...makeBatch("/repo/older-mid", "older-mid", 4, 0.1),
+    ...makeBatch("/repo/older-mid", "older-mid", 24, 4),
+    ...makeBatch("/repo/older-mid", "older-mid", 227, 25),
+  ];
+
+  const expected = ["hot-main", "hot-mid", "older-mid", "home-dump"];
+  const memOrder = paginateSessionsIndex(sessions, projects, { view: "projects", nowMs: now }).stats.projectGroups.map(
+    (g) => g.name
+  );
+  assert.deepEqual(memOrder, expected);
+
+  const dir = await realpath(await temporary(t));
+  const db = openUiDb(path.join(dir, "ui-cache.sqlite"));
+  t.after(() => db.close());
+  db.upsertSessions(sessions);
+  const dbOrder = db.querySessions(projects, { view: "projects", nowMs: now }).stats.projectGroups.map((g) => g.name);
+  assert.deepEqual(dbOrder, expected);
+});
+
+test("anchorOrderedProjectGroups keeps ungrouped at bottom, active on top, and resets stale anchors", async () => {
+  const vm = await import("node:vm");
+  const appSrc = await readFile(path.join(process.cwd(), "src/ui/public/app.js"), "utf8");
+  const m = appSrc.match(/function anchorOrderedProjectGroups\(rawGroups\) \{[\s\S]*?\n\}/);
+  assert.ok(m, "anchorOrderedProjectGroups function must exist in src/ui/public/app.js");
+
+  const state = { anchoredProjectOrder: [], anchoredSessionOrder: [] };
+  let anchorActive = false;
+  const ctx = vm.createContext({ state, isListOrderAnchorActive: () => anchorActive });
+  const anchorOrderedProjectGroups = vm.runInContext(`(${m[0]})`, ctx);
+
+  // Case 1: Initial anchor only contains __ungrouped__, then named groups arrive
+  state.anchoredProjectOrder = ["__ungrouped__"];
+  const afterFirstNamed = anchorOrderedProjectGroups([
+    { key: "local-mcp", isUngrouped: false, activeCount: 1 },
+    { key: "chen_amz", isUngrouped: false, activeCount: 0 },
+    { key: "__ungrouped__", isUngrouped: true, activeCount: 0 },
+  ]);
+  assert.deepEqual(
+    Array.from(afterFirstNamed.map((g) => g.key)),
+    ["local-mcp", "chen_amz", "__ungrouped__"]
+  );
+
+  // Case 2: Device prefix migration drops old named keys while __ungrouped__ stays identical
+  state.anchoredProjectOrder = ["c:/repo/local-mcp", "c:/repo/home", "__ungrouped__"];
+  const afterPrefixChange = anchorOrderedProjectGroups([
+    { key: "tongli::c:/repo/local-mcp", isUngrouped: false, activeCount: 1 },
+    { key: "tongli::c:/repo/chen_amz", isUngrouped: false, activeCount: 0 },
+    { key: "tongli::c:/repo/home", isUngrouped: false, activeCount: 0 },
+    { key: "__ungrouped__", isUngrouped: true, activeCount: 0 },
+  ]);
+  assert.deepEqual(
+    Array.from(afterPrefixChange.map((g) => g.key)),
+    ["tongli::c:/repo/local-mcp", "tongli::c:/repo/chen_amz", "tongli::c:/repo/home", "__ungrouped__"]
+  );
+
+  // Case 3: Stale anchor with __ungrouped__ first and idle named before active named still enforces tiers
+  state.anchoredProjectOrder = ["__ungrouped__", "tongli::c:/repo/home", "tongli::c:/repo/local-mcp"];
+  const reTiered = anchorOrderedProjectGroups([
+    { key: "tongli::c:/repo/local-mcp", isUngrouped: false, activeCount: 2 },
+    { key: "tongli::c:/repo/home", isUngrouped: false, activeCount: 0 },
+    { key: "__ungrouped__", isUngrouped: true, activeCount: 0 },
+  ]);
+  assert.deepEqual(
+    Array.from(reTiered.map((g) => g.key)),
+    ["tongli::c:/repo/local-mcp", "tongli::c:/repo/home", "__ungrouped__"]
+  );
+
+  // Case 4: Same tier order stays anchored to avoid jumping mid-scroll
+  state.anchoredProjectOrder = ["a", "b", "__ungrouped__"];
+  const stable = anchorOrderedProjectGroups([
+    { key: "b", isUngrouped: false, activeCount: 0 },
+    { key: "a", isUngrouped: false, activeCount: 0 },
+    { key: "c", isUngrouped: false, activeCount: 0 },
+    { key: "__ungrouped__", isUngrouped: true, activeCount: 0 },
+  ]);
+  assert.deepEqual(
+    Array.from(stable.map((g) => g.key)),
+    ["a", "b", "c", "__ungrouped__"]
+  );
+
+  // Case 5: When mobile list session anchor is active, new unanchored groups are held back while tiers stay enforced
+  anchorActive = true;
+  state.anchoredSessionOrder = ["s1"];
+  state.anchoredProjectOrder = ["__ungrouped__", "a", "b"];
+  const locked = anchorOrderedProjectGroups([
+    { key: "b", isUngrouped: false, activeCount: 1 },
+    { key: "a", isUngrouped: false, activeCount: 0 },
+    { key: "new-unanchored", isUngrouped: false, activeCount: 0 },
+    { key: "__ungrouped__", isUngrouped: true, activeCount: 0 },
+  ]);
+  assert.deepEqual(
+    Array.from(locked.map((g) => g.key)),
+    ["b", "a", "__ungrouped__"]
+  );
 });

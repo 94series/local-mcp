@@ -60,9 +60,13 @@ function getSqliteSync() {
   return cachedSqliteModule;
 }
 
-export const PROJECT_GROUP_SORT_HALF_LIFE_DAYS = 7;
+export const PROJECT_GROUP_SORT_HALF_LIFE_DAYS = 3;
 
 export function computeProjectGroupScore(group, nowMs = Date.now()) {
+  const decayedCount = Number(group?.decayedCount);
+  if (Number.isFinite(decayedCount) && decayedCount >= 0) {
+    return decayedCount > 0 ? Math.log2(1 + decayedCount) : 0;
+  }
   const totalCount = Math.max(0, Number(group?.totalCount) || 0);
   const lastActiveMs = Number(group?.lastActiveMs) || 0;
   if (totalCount <= 0 || lastActiveMs <= 0) return 0;
@@ -2027,12 +2031,13 @@ export function openUiDb(dbPath) {
           SUM(CASE WHEN status = 'waiting' THEN 1 ELSE 0 END) AS waiting_count,
           SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) AS error_count,
           SUM(CASE WHEN status NOT IN ('running', 'waiting', 'error') THEN 1 ELSE 0 END) AS ready_count,
-          MAX(mtime_ms) AS last_active_ms
+          MAX(mtime_ms) AS last_active_ms,
+          SUM(CASE WHEN mtime_ms > 0 THEN POWER(0.5, MAX(0.0, (? - mtime_ms) / 86400000.0) / ?) ELSE 0 END) AS decayed_count
         FROM sessions
         WHERE ${afterQueryWhere}
         GROUP BY grp_key`
       )
-      .all(recentCutoffMs, ...params);
+      .all(recentCutoffMs, nowMs, PROJECT_GROUP_SORT_HALF_LIFE_DAYS, ...params);
 
     const sortedGroups = grpRows
       .map((g) => {
@@ -2060,6 +2065,7 @@ export function openUiDb(dbPath) {
           readyCount,
           errorCount,
           lastActiveMs: Number(g.last_active_ms || 0),
+          decayedCount: Math.round(Math.max(0, Number(g.decayed_count || 0)) * 10000) / 10000,
         };
       })
       .sort((a, b) => compareProjectGroups(a, b, nowMs));
