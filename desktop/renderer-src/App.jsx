@@ -3068,6 +3068,7 @@ export default function App() {
             lang: state?.settings?.language || "auto",
             backendReady: Boolean(workbenchState.ready || state?.desktopWorkbench?.ready),
             backendPort: Number(workbenchState.port || state?.desktopWorkbench?.port || 0),
+            browserNativeReady: Boolean(typeof api?.onBrowserState === "function"),
             ...(!isLocalAppProtocol && workbenchState.uiToken ? { uiToken: workbenchState.uiToken } : {}),
             routePref: extraPayload.routePref ?? collabPrefs.routePref,
             ...(extraPayload.runningSendMode !== undefined ? { runningSendMode: extraPayload.runningSendMode } : {}),
@@ -3529,11 +3530,111 @@ export default function App() {
       if (msg.type === "lmcp-desktop-nav") {
         const nextView = String(msg.view || "settings");
         setView(nextView);
+        return;
+      }
+      if (msg.type === "lmcp-open-external" && typeof msg.url === "string") {
+        try {
+          const u = new URL(msg.url);
+          if (u.protocol === "http:" || u.protocol === "https:") {
+            void api?.invoke?.("openExternalUrl", { url: u.href }).catch(() => {});
+          }
+        } catch {}
+        return;
+      }
+      if (msg.type === "lmcp-browser-view" && typeof api?.invoke === "function") {
+        const action = String(msg.action || "");
+        const overlayOpen = Boolean(
+          themeDrawerOpen ||
+            peerModalOpen ||
+            peerTelemetryOpen ||
+            groupMeshModalOpen ||
+            remoteQrOpen ||
+            resetConfirmOpen ||
+            uninstallConfirmOpen ||
+            restartConfirmModal ||
+            tsDownloadModalOpen
+        );
+        if (action === "sync") {
+          const frameRect = workbenchFrameRef.current?.getBoundingClientRect?.();
+          const allowShow = Boolean(msg.visible && view === "messages" && !overlayOpen && frameRect && msg.rect);
+          if (!allowShow) {
+            void api.invoke("browserView", { action: "hide" }).catch(() => {});
+            return;
+          }
+          void api
+            .invoke("browserView", {
+              action: "sync",
+              visible: true,
+              tabId: msg.tabId,
+              url: msg.url,
+              rect: {
+                x: Math.round(frameRect.left + Number(msg.rect.x || 0)),
+                y: Math.round(frameRect.top + Number(msg.rect.y || 0)),
+                width: Math.round(Number(msg.rect.width || 0)),
+                height: Math.round(Number(msg.rect.height || 0)),
+              },
+            })
+            .catch(() => {});
+          return;
+        }
+        void api.invoke("browserView", { action, tabId: msg.tabId, url: msg.url }).catch(() => {});
       }
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [view, syncEmbeddedWorkbench]);
+  }, [
+    view,
+    syncEmbeddedWorkbench,
+    themeDrawerOpen,
+    peerModalOpen,
+    peerTelemetryOpen,
+    groupMeshModalOpen,
+    remoteQrOpen,
+    resetConfirmOpen,
+    uninstallConfirmOpen,
+    restartConfirmModal,
+    tsDownloadModalOpen,
+  ]);
+
+  useEffect(() => {
+    if (!api?.onBrowserState) return;
+    return api.onBrowserState((payload) => {
+      try {
+        workbenchFrameRef.current?.contentWindow?.postMessage(
+          { type: "lmcp-browser-state", ...payload },
+          isLocalAppProtocol ? window.location.origin : "*"
+        );
+      } catch {}
+    });
+  }, [isLocalAppProtocol]);
+
+  useEffect(() => {
+    const blocked =
+      view !== "messages" ||
+      themeDrawerOpen ||
+      peerModalOpen ||
+      peerTelemetryOpen ||
+      groupMeshModalOpen ||
+      remoteQrOpen ||
+      resetConfirmOpen ||
+      uninstallConfirmOpen ||
+      restartConfirmModal ||
+      tsDownloadModalOpen;
+    if (blocked) {
+      void api?.invoke?.("browserView", { action: "hide" }).catch(() => {});
+    }
+  }, [
+    view,
+    themeDrawerOpen,
+    peerModalOpen,
+    peerTelemetryOpen,
+    groupMeshModalOpen,
+    remoteQrOpen,
+    resetConfirmOpen,
+    uninstallConfirmOpen,
+    restartConfirmModal,
+    tsDownloadModalOpen,
+  ]);
 
   useEffect(() => {
     if (view === "policy") {

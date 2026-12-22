@@ -519,6 +519,7 @@ async function buildBaseUnpacked(targetDir, { portable, icoPath }) {
     "desktop/preload.cjs",
     "desktop/protocol-handler.cjs",
     "desktop/local-protocol.cjs",
+    "desktop/browser-view.cjs",
     "desktop/runtime-manager.cjs",
     "desktop/tunnel-subdomain.cjs",
     "desktop/frp-helper.cjs",

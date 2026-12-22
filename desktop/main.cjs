@@ -22,6 +22,7 @@ const {
   session,
   shell,
   Tray,
+  WebContentsView,
 } = IS_ELECTRON_MAIN ? electronMod : {};
 const { execFile, spawn } = require("node:child_process");
 const crypto = require("node:crypto");
@@ -2052,6 +2053,7 @@ let createProtocolRouter;
 let forwardProtocolJoinToBackend;
 let registerProtocolClient;
 let RuntimeManager;
+let createDesktopBrowserViewHost;
 let countActiveAgentTasks;
 let normalizeUpdatePolicy;
 let allocateAutoInstanceSlot;
@@ -2143,6 +2145,7 @@ if (IS_ELECTRON_MAIN) {
       registerLocalAppScheme,
     } = require("./local-protocol.cjs"));
     ({ RuntimeManager } = require("./runtime-manager.cjs"));
+    ({ createDesktopBrowserViewHost } = require("./browser-view.cjs"));
     ({
       countActiveAgentTasks,
       normalizeUpdatePolicy,
@@ -3531,10 +3534,12 @@ class McpDesktopApplication {
     });
 
     win.on("hide", () => {
+      this.browserViewHost?.hide?.();
       this.emitWindowActivity({ visible: false, focused: false, dragging: false });
     });
 
     win.on("minimize", () => {
+      this.browserViewHost?.hide?.();
       if (this._winActivating) return;
       this.emitWindowActivity({ visible: false, focused: false, dragging: false });
     });
@@ -3552,6 +3557,8 @@ class McpDesktopApplication {
     });
 
     win.on("closed", () => {
+      this.browserViewHost?.dispose?.();
+      this.browserViewHost = null;
       clearTimeout(this.winDragEndTimer);
       this.winDragEndTimer = null;
       if (this.win === win) {
@@ -5865,6 +5872,23 @@ async function doOpenDir(){
           await shell.openExternal(rawUrl);
           return { ok: true };
         }
+        case "browserView": {
+          if (!this.browserViewHost) {
+            this.browserViewHost = createDesktopBrowserViewHost({
+              WebContentsView,
+              session,
+              getWindow: () => this.win,
+              onState: (browserState) => {
+                if (this.win && !this.win.isDestroyed()) {
+                  try {
+                    this.win.webContents.send("mcp-desktop:browser-state", browserState);
+                  } catch {}
+                }
+              },
+            });
+          }
+          return this.browserViewHost.handleAction(payload || {});
+        }
         case "getLogs": {
           const src = payload.source || "audit";
           const lim = payload.limit || 300;
@@ -6013,6 +6037,7 @@ if (IS_ELECTRON_MAIN && localModulesLoaded && gotSingleInstanceLock) {
       clearTimeout(desktopApp.gpuHealthyTimer);
       clearTimeout(desktopApp.winDragEndTimer);
       desktopApp.closeCfAuthOverlay?.();
+      desktopApp.browserViewHost?.dispose?.();
       desktopApp.rendererWatcher?.close?.();
       desktopApp._localAppProtocolHandle?.close?.();
       void desktopApp.runtime.dispose().finally(() => {
