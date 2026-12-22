@@ -9098,6 +9098,7 @@ html.dark .toast-item.is-error {
   color: var(--muted);
   font-size: 13px;
   font-weight: 500;
+  line-height: 1;
   display: flex;
   align-items: center;
   gap: 5px;
@@ -9108,10 +9109,15 @@ html.dark .toast-item.is-error {
 
 .project-section-chevron {
   display: inline-flex;
+  align-items: center;
   color: var(--muted);
   opacity: 0.72;
   flex-shrink: 0;
   transition: transform 110ms linear, color 110ms linear, opacity 110ms linear;
+}
+
+.project-section-chevron svg {
+  display: block;
 }
 
 .project-section.is-open .project-section-chevron {
@@ -9129,6 +9135,7 @@ html.dark .toast-item.is-error {
 }
 
 .project-section-folder svg {
+  display: block;
   width: 13px;
   height: 13px;
 }
@@ -9138,6 +9145,7 @@ html.dark .toast-item.is-error {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  line-height: 1.2;
 }
 
 .project-status-badges {
@@ -9265,6 +9273,7 @@ html.dark .toast-item.is-error {
   font-family: var(--font-mono);
   font-size: 13px;
   font-weight: 400;
+  line-height: 1;
   color: var(--muted);
   opacity: 0.7;
   font-variant-numeric: tabular-nums;

@@ -5960,7 +5960,7 @@ export default function App() {
                                               }
                                               void updateSetting({ tunnelProvider: p.id });
                                             }}
-                                            className={`relative flex cursor-pointer flex-col gap-1.5 px-3.5 py-3 text-left transition-colors outline-none ${
+                                            className={`relative flex cursor-pointer flex-col gap-1.5 px-2.5 py-3 text-left transition-colors outline-none ${
                                               idx > 0 ? "border-l border-border" : ""
                                             } ${
                                               selected
@@ -5971,8 +5971,8 @@ export default function App() {
                                             {selected && (
                                               <span className="absolute inset-x-0 top-0 h-[3px] bg-[var(--hg-accent)]" />
                                             )}
-                                            <div className="flex items-center justify-between gap-1.5">
-                                              <span className="truncate text-[14px] font-semibold">
+                                            <div className="flex items-center justify-between gap-1">
+                                              <span className="truncate text-[13px] font-semibold">
                                                 {p.name}
                                               </span>
                                               {selected && (
