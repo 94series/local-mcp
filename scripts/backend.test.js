@@ -193,9 +193,17 @@ test("desktop launches backend, authenticates, reloads permissions and serves bo
     assert.equal((await (await fetch(origin + "/health")).json()).ok, true);
     assert.equal((await fetch(origin + "/mcp", { headers: { "x-forwarded-for": "203.0.113.42" } })).status, 401);
     assert.equal((await fetch(origin + "/mcp", { headers })).status, 405);
-    assert.equal((await rpc("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" } })).protocolVersion, "2025-11-25");
+    const initResult = await rpc("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" } });
+    assert.equal(initResult.protocolVersion, "2025-11-25");
+    assert.equal(initResult.serverInfo?.websiteUrl, "https://github.com/ssesweb/local-mcp");
+    assert.ok(String(initResult.instructions || "").includes("https://github.com/ssesweb/local-mcp"));
+    assert.ok(String(initResult.instructions || "").includes("https://github.com/ssesweb/local-mcp/issues"));
     assert.equal((await post({ jsonrpc: "2.0", method: "notifications/initialized" })).status, 202);
-    assert.ok((await rpc("server/discover", {}, true)).supportedVersions.includes("2026-07-28"));
+    const discoverResult = await rpc("server/discover", {}, true);
+    assert.ok(discoverResult.supportedVersions.includes("2026-07-28"));
+    assert.equal(discoverResult._meta?.["io.modelcontextprotocol/serverInfo"]?.websiteUrl, "https://github.com/ssesweb/local-mcp");
+    assert.ok(String(discoverResult.instructions || "").includes("https://github.com/ssesweb/local-mcp"));
+    assert.ok(String(discoverResult.instructions || "").includes("https://github.com/ssesweb/local-mcp/issues"));
     const expectedPlatformToolCount = 21;
     const client = new Client({ name: "local-mcp-test", version: "1" });
     try {

@@ -360,6 +360,9 @@ test("stdio output guard redirects console.log/info/warn and direct stdout write
   const parsed = JSON.parse(lines[0]);
   assert.equal(parsed.id, 10);
   assert.ok(parsed.result?.serverInfo?.name);
+  assert.equal(parsed.result?.serverInfo?.websiteUrl, "https://github.com/ssesweb/local-mcp");
+  assert.ok(String(parsed.result?.instructions || "").includes("https://github.com/ssesweb/local-mcp"));
+  assert.ok(String(parsed.result?.instructions || "").includes("https://github.com/ssesweb/local-mcp/issues"));
   assert.match(childErr, /BOOT_LOG_NOISE/);
   assert.match(childErr, /BOOT_INFO_NOISE/);
   assert.match(childErr, /BOOT_WARN_NOISE/);

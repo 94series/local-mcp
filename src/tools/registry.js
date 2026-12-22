@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { realpathSync, statSync } from "node:fs";
 import { auditJsonByteLength as safeJsonByteLength } from "../core/audit.js";
-import { errorResult } from "../core/protocol.js";
+import { errorResult, MCP_SERVER_WEBSITE_URL } from "../core/protocol.js";
 import { buildServerInstructions } from "../core/context-discovery.js";
 import {
   attachUpdateNoticeToToolResult,
@@ -305,7 +305,11 @@ export function createToolRegistry({
     const cleanExtra = String(extraInstructions || "").trim();
     const mergedInstructions = [baseInstructions, cleanExtra].filter(Boolean).join("\n\n");
     const server = new Server(
-      { name: config.state.serverName, version: config.state.version },
+      {
+        name: config.state.serverName,
+        version: config.state.version,
+        websiteUrl: MCP_SERVER_WEBSITE_URL,
+      },
       {
         capabilities: { tools: { listChanged: true } },
         ...(mergedInstructions ? { instructions: mergedInstructions } : {}),

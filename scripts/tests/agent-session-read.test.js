@@ -360,16 +360,22 @@ test("instructions, localmcp-mesh skill, and mesh.mjs read shortcut use soft gui
     assert.match(zhInstr, /session_read/);
     assert.match(zhInstr, /不建议/);
     assert.doesNotMatch(zhInstr, /禁止.*jsonl|严禁.*jsonl/i);
+    assert.ok(zhInstr.includes("https://github.com/ssesweb/local-mcp"));
+    assert.ok(zhInstr.includes("https://github.com/ssesweb/local-mcp/issues"));
 
     config.state.uiLanguage = "en";
     const enInstr = buildServerInstructions({ config });
     assert.match(enInstr, /session_read/);
     assert.match(enInstr, /not recommended/i);
+    assert.ok(enInstr.includes("https://github.com/ssesweb/local-mcp"));
+    assert.ok(enInstr.includes("https://github.com/ssesweb/local-mcp/issues"));
 
     config.state.uiLanguage = "ja";
     const jaInstr = buildServerInstructions({ config });
     assert.match(jaInstr, /session_read/);
     assert.match(jaInstr, /非推奨/);
+    assert.ok(jaInstr.includes("https://github.com/ssesweb/local-mcp"));
+    assert.ok(jaInstr.includes("https://github.com/ssesweb/local-mcp/issues"));
 
     const zhFiles = buildMeshSkillFiles("zh", { skillDir: tmpDir });
     const zhSkill = zhFiles["SKILL.md"] || "";

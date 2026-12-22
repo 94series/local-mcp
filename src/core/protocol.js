@@ -2,6 +2,8 @@ import { gzip as gzipAsync, gzipSync } from "node:zlib";
 import { buildServerIcons } from "./favicon.js";
 
 const PROTOCOL_GZIP_MIN_BYTES = 4096;
+export const MCP_SERVER_WEBSITE_URL = "https://github.com/ssesweb/local-mcp";
+export const MCP_SERVER_ISSUES_URL = `${MCP_SERVER_WEBSITE_URL}/issues`;
 
 export function corsHeaders() {
   return {
@@ -195,6 +197,7 @@ export async function handleModernRpc(req, res, body, registry, authContext, sta
     "io.modelcontextprotocol/serverInfo": {
       name: state.serverName,
       version: state.version,
+      websiteUrl: MCP_SERVER_WEBSITE_URL,
       icons: buildServerIcons(state),
     },
   };
@@ -241,6 +244,7 @@ export async function handleClassicStatelessRpc(req, res, body, registry, authCo
             serverInfo: {
               name: state.serverName,
               version: state.version,
+              websiteUrl: MCP_SERVER_WEBSITE_URL,
               icons: buildServerIcons(state),
             },
             instructions: registry.getInstructions(authContext),

@@ -2377,7 +2377,7 @@ test("root portal (/), /remote/chat zero-redirect routing, and full deviceId pas
 
 test("root favicon routes, custom icon override, and MCP serverInfo.icons", async (t) => {
   const { resolveFaviconPayload, buildServerIcons } = await import("../../src/core/favicon.js");
-  const { handleClassicStatelessRpc } = await import("../../src/core/protocol.js");
+  const { handleClassicStatelessRpc, handleModernRpc } = await import("../../src/core/protocol.js");
 
   // 1. The default web and desktop assets share the Android gold mark.
   const defIco = resolveFaviconPayload("/favicon.ico", {});
@@ -2447,6 +2447,44 @@ test("root favicon routes, custom icon override, and MCP serverInfo.icons", asyn
   );
   assert.equal(handled, true);
   assert.equal(initPayload.result.serverInfo.icons[0].src, "https://mcp-win.example.com/favicon.png");
+  assert.equal(initPayload.result.serverInfo.websiteUrl, "https://github.com/ssesweb/local-mcp");
+
+  let discoverPayload = null;
+  const mockModernRes = {
+    writeHead() {},
+    end(body) {
+      discoverPayload = JSON.parse(String(body));
+    },
+  };
+  const modernHandled = await handleModernRpc(
+    {
+      headers: {
+        accept: "application/json",
+        "mcp-protocol-version": "2026-07-28",
+        "mcp-method": "server/discover",
+      },
+    },
+    mockModernRes,
+    {
+      jsonrpc: "2.0",
+      id: 2,
+      method: "server/discover",
+      params: {
+        _meta: {
+          "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+          "io.modelcontextprotocol/clientCapabilities": {},
+        },
+      },
+    },
+    { getInstructions: () => "" },
+    { kind: "secret-key" },
+    { serverName: "LocalMCP-Test", version: "0.2.7", publicMcpUrl: "https://mcp-win.example.com/mcp" }
+  );
+  assert.equal(modernHandled, true);
+  assert.equal(
+    discoverPayload.result._meta["io.modelcontextprotocol/serverInfo"].websiteUrl,
+    "https://github.com/ssesweb/local-mcp"
+  );
 
   // 4. End-to-end HTTP check against live src/server.js
   const secretKey = randomUUID();

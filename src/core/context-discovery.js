@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { platformLabel } from "./config.js";
 import { resolveRuntimeLocale } from "./locale.js";
+import { MCP_SERVER_ISSUES_URL, MCP_SERVER_WEBSITE_URL } from "./protocol.js";
 import { resolveActiveShellInfo } from "./shell-resolve.js";
 import { TOOL_CATALOG, resolveCatalogSkillDir } from "./tool-catalog.js";
 import { scanAgentEcosystem } from "../agents/ecosystem-discovery.js";
@@ -891,7 +892,13 @@ export function buildServerInstructions({ config, guideRawOverride, peerGateway 
       : instrLocale === "ja"
       ? "セッションIDやリモートワークベンチのセッションURLを受け取った場合は、agent_notify(action=\"session_read\", to_agent=\"<session_or_url>\") で直近のクリーンな会話履歴を優先取得してください（ディスク上の生 .jsonl を手作業で探して解析することは非推奨です）。"
       : "拿到会话 ID 或远程工作台会话链接时，优先调用 agent_notify(action=\"session_read\", to_agent=\"<会话或链接>\") 快速读取近期干净对话，不建议直接去磁盘翻找解析原始 .jsonl 文件。";
-  lines.push("", "Default working practices:", ...defaults.map((d) => `- ${d}`), `- ${sessionPreviewHint}`, `- ${sessionReadHint}`);
+  const feedbackRepoHint =
+    instrLocale === "en"
+      ? `LocalMCP bugs or feature requests: repo ${MCP_SERVER_WEBSITE_URL}, issues ${MCP_SERVER_ISSUES_URL}, PRs in the same repo; confirm with the user first, include version, repro steps, expected vs actual, and omit secrets or private data.`
+      : instrLocale === "ja"
+      ? `LocalMCP 自体の不具合や機能要望：リポジトリ ${MCP_SERVER_WEBSITE_URL}、Issue ${MCP_SERVER_ISSUES_URL}、PR も同リポジトリ。起票前にユーザー確認を取り、バージョン・再現手順・期待と実際の結果を添え、鍵や機密情報は含めないこと。`
+      : `LocalMCP 本身的 bug 或功能需求：仓库 ${MCP_SERVER_WEBSITE_URL}，issue 提 ${MCP_SERVER_ISSUES_URL}，PR 同仓库；提 issue 前先经用户确认，附版本、复现步骤、期望与实际，不要带密钥和隐私信息。`;
+  lines.push("", "Default working practices:", ...defaults.map((d) => `- ${d}`), `- ${sessionPreviewHint}`, `- ${sessionReadHint}`, `- ${feedbackRepoHint}`);
 
   const peers = peerGateway?.listPeers?.() || [];
   if (peers.length > 0) {
