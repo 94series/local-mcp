@@ -1226,6 +1226,7 @@ const state = {
   anchoredSessionOrder: [],
   anchoredGroupOpenState: new Map(),
   anchoredWaitingBannerHtml: null,
+  listFromBootSnapshot: false,
   listRefreshPaused: false,
   listHovering: false,
   listPointerDown: false,
@@ -10377,6 +10378,7 @@ async function bootstrap() {
   state.authenticated = true;
   state.booting = false;
   state.listLoading = !hydratedFromSnapshot;
+  state.listFromBootSnapshot = Boolean(hydratedFromSnapshot);
   render();
   if (IS_DESKTOP_EMBED_SHELL) {
     let sentReady = false;
@@ -11198,6 +11200,8 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
       modelsByEngine: boot.data.modelsByEngine || {},
       permission: "",
     });
+    state.listFromBootSnapshot = false;
+    resetProjectOrderAnchor();
     recomputeAggregatedSessions();
   }
   if (state.peersLoaded) {
@@ -11442,7 +11446,7 @@ function anchorOrderedSessionsForView(items) {
 
 function commitVisibleSessionOrderAnchor(items) {
   if (!isListOrderAnchorActive()) return;
-  if (state.listLoading || state.listFetching) return;
+  if (state.listLoading || state.listFetching || state.listFromBootSnapshot) return;
   if (Array.isArray(state.anchoredSessionOrder) && state.anchoredSessionOrder.length > 0) return;
   const keys = [];
   const seen = new Set();
@@ -19374,7 +19378,7 @@ function renderSessionListMarkup() {
         const projCap = Math.max(defaultCap, projectPinnedCount, Number(state.projectItemWindow?.get(g.key) || defaultCap));
         const visibleItems = items.slice(0, projCap);
         if (anchorActive && !hasExistingSessionAnchor) {
-          anchorCollectList.push(...visibleItems);
+          anchorCollectList.push(...items);
         }
         const grpRunningCount = Number(g.runningCount || 0);
         const grpWaitingCount = Number(g.waitingCount || 0);
@@ -19497,7 +19501,7 @@ function renderSessionListMarkup() {
   const recentLimit = Math.max(40, Number(state.visibleRecentLimit || 40));
   const visibleSlice = filtered.slice(0, recentLimit);
   if (isListOrderAnchorActive() && (!Array.isArray(state.anchoredSessionOrder) || state.anchoredSessionOrder.length === 0)) {
-    commitVisibleSessionOrderAnchor(visibleSlice);
+    commitVisibleSessionOrderAnchor(filtered);
   }
   const windowTruncated = filtered.length > visibleSlice.length;
   const filteredTotal = state.stats?.filteredTotal ?? filtered.length;
