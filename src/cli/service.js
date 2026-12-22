@@ -281,6 +281,32 @@ function isManagedWindowsScript(scriptPath, fsMod) {
   return content.includes(WIN_MARKER);
 }
 
+function decodeWinStderr(raw) {
+  if (typeof raw === "string") return raw;
+  if (!raw) return "";
+  const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(buf);
+  } catch {}
+  try {
+    return new TextDecoder("gb18030").decode(buf);
+  } catch {}
+  return buf.toString("utf8");
+}
+
+function isWinAccessDenied(error) {
+  if (error?.code === "EACCES" || error?.code === "EPERM" || Number(error?.status) === 5) return true;
+  const msg = `${decodeWinStderr(error?.stderr)}\n${decodeWinStderr(error?.stdout)}\n${error?.message || ""}`;
+  return /access is denied|拒绝访问|拒絕存取|アクセスが拒否|acceso denegado|액세스가 거부|accès refusé|zugriff verweigert|acesso negado|elevation|requires administrator|error 5\b|0x80070005/i.test(msg);
+}
+
+function isWinTaskNotFound(error) {
+  if (isWinAccessDenied(error)) return false;
+  if (Number(error?.status) === 1060) return true;
+  const msg = `${decodeWinStderr(error?.stderr)}\n${decodeWinStderr(error?.stdout)}\n${error?.message || ""}`;
+  return /cannot find|not found|does not exist|找不到|見つかりません|no se encuentra|찾을 수 없|introuvable|nicht gefunden|não encontrado|1060/i.test(msg);
+}
+
 function manageWindowsService(command, t, opts = {}) {
   const fsMod = opts.fs || fs;
   const exec = opts.exec || execFileSync;
@@ -298,10 +324,18 @@ function manageWindowsService(command, t, opts = {}) {
 
   if (command === "service uninstall") {
     try {
-      exec("schtasks", ["/Delete", "/TN", taskName, "/F"], { stdio: "inherit", windowsHide: true });
+      exec("schtasks", ["/Delete", "/TN", taskName, "/F"], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     } catch (error) {
-      const msg = String(error?.stderr || error?.message || "");
-      if (!/cannot find|not found|找不到/i.test(msg) && error?.status !== 1) throw error;
+      if (isWinAccessDenied(error)) {
+        throw Error(
+          t(
+            `Administrator privileges required to remove ${taskName}. Re-run in elevated PowerShell or use scripts/windows-prelogin-service.ps1.`,
+            `删除 ${taskName} 需要管理员权限，请在管理员 PowerShell 中重跑或使用 scripts/windows-prelogin-service.ps1。`,
+            `${taskName} の削除には管理者権限が必要です。管理者 PowerShell で再実行してください。`
+          )
+        );
+      }
+      if (!isWinTaskNotFound(error)) throw error;
     }
     if (fsMod.existsSync(scriptPath)) fsMod.unlinkSync(scriptPath);
     if (fsMod.existsSync(xmlPath)) fsMod.unlinkSync(xmlPath);
@@ -320,10 +354,9 @@ function manageWindowsService(command, t, opts = {}) {
   fsMod.writeFileSync(xmlPath, encodeUtf16LeBom(xmlContent));
 
   try {
-    exec("schtasks", ["/Create", "/TN", taskName, "/XML", xmlPath, "/F"], { stdio: "inherit", windowsHide: true });
+    exec("schtasks", ["/Create", "/TN", taskName, "/XML", xmlPath, "/F"], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
   } catch (error) {
-    const msg = String(error?.stderr || error?.message || "");
-    if (/access is denied|拒绝访问|elevation|requires administrator/i.test(msg)) {
+    if (isWinAccessDenied(error)) {
       throw Error(
         t(
           `Administrator privileges required to register ${taskName}. Re-run in elevated PowerShell or use scripts/windows-prelogin-service.ps1.`,

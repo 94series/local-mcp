@@ -35,14 +35,19 @@ const {
   DESKTOP_PRELOGIN_PROFILE,
   DESKTOP_PRELOGIN_TASK_NAME,
   RESERVED_PRELOGIN_NAMES,
+  buildElevatedLauncherCommand,
   buildElevatedPowerShellScript,
   buildPreloginCliConfig,
+  decodeWindowsBuffer,
   findAttachableHeadlessCandidate,
   installWindowsPreloginTunnel,
+  isAccessDeniedError,
+  isNotFoundError,
   isReservedHeadlessCandidate,
   queryWindowsPreloginStatus,
   tightenWindowsFileAcl,
   uninstallWindowsPreloginTunnel,
+  uninstallWindowsPreloginTunnelAsync,
   writePreloginCliConfigFile,
 } = require("../../src/core/prelogin-helper.cjs");
 const { RuntimeManager } = require("../../desktop/runtime-manager.cjs");
@@ -701,9 +706,9 @@ test("findAttachableHeadlessCandidate prioritizes desktop-prelogin and RuntimeMa
 test("Issue #95 startup copy parity, non-optimistic 3-state UI, and master-slave IPC wiring", () => {
   assert.equal(UI_LOCALES.zh.desktop.settings.launchAtStartupLabel, "开机自动启动");
   assert.equal(UI_LOCALES.zh.desktop.settings.autoConnectLabel, "启动时自动连接");
-  assert.equal(UI_LOCALES.zh.desktop.settings.preloginStatusReady, "预登录隧道已就绪");
-  assert.equal(UI_LOCALES.zh.desktop.settings.preloginStatusConfiguring, "正在配置系统服务…");
-  assert.equal(UI_LOCALES.zh.desktop.settings.preloginStatusLoginOnly, "仅登录后生效 · 提权启用");
+  assert.equal(UI_LOCALES.zh.desktop.settings.preloginStatusReady, "开机启动已生效");
+  assert.equal(UI_LOCALES.zh.desktop.settings.preloginStatusConfiguring, "正在授权…");
+  assert.equal(UI_LOCALES.zh.desktop.settings.preloginStatusLoginOnly, "授权开机启动");
 
   for (const loc of SUPPORTED_UI_LOCALES) {
     const s = UI_LOCALES[loc].desktop.settings;
@@ -714,6 +719,7 @@ test("Issue #95 startup copy parity, non-optimistic 3-state UI, and master-slave
       "preloginStatusConfiguring",
       "preloginStatusLoginOnly",
       "preloginElevateFailedToast",
+      "preloginUninstallFailedToast",
     ]) {
       assert.equal(typeof s[key], "string", `${loc}.${key} missing`);
       assert.ok(s[key].trim().length > 0, `${loc}.${key} empty`);
@@ -721,18 +727,154 @@ test("Issue #95 startup copy parity, non-optimistic 3-state UI, and master-slave
   }
 
   const appSrc = fs.readFileSync(path.resolve("desktop/renderer-src/App.jsx"), "utf8");
-  assert.match(appSrc, /api\.invoke\("setLaunchAtStartup", \{ enabled: Boolean\(checked\) \}\)/);
+  assert.match(appSrc, /api\.invoke\("setLaunchAtStartup",\s*\{\s*enabled:\s*Boolean\(checked\),\s*elevate:\s*true,\s*\}\)/);
   assert.match(appSrc, /api\.invoke\("elevatePreloginStartup"\)/);
   assert.match(appSrc, /data-prelogin-status="configuring"/);
   assert.match(appSrc, /data-prelogin-status="ready"/);
-  assert.match(appSrc, /data-prelogin-status="login-only"/);
+  assert.match(appSrc, /<Button[\s\S]{0,240}data-prelogin-status="login-only"/);
   assert.match(appSrc, /disabled=\{preloginBusy\}/);
 
   const mainSrc = fs.readFileSync(path.resolve("desktop/main.cjs"), "utf8");
   assert.match(mainSrc, /case "setLaunchAtStartup":/);
   assert.match(mainSrc, /case "elevatePreloginStartup":/);
   assert.match(mainSrc, /launchAtStartup: true,\s*autoConnect: true,/);
+  assert.match(mainSrc, /await uninstallWindowsPreloginTunnelAsync\(/);
+  assert.match(mainSrc, /if \(!unRes\.ok\)/);
   assert.match(mainSrc, /await this\.runtime\.tryAttachHeadlessInstance\(\)/);
+});
+
+test("Issue #95 Windows GBK stderr decoding, elevation path quoting, and safe uninstall guards", async () => {
+  const gbkAccessDenied = Buffer.from("b4edcef33a20bedcbef8b7c3cecacaa1a30d0a", "hex");
+  const gbkNotFound = Buffer.from("b4edcef33a20cfb5cdb3d5d2b2bbb5bdd6b8b6a8b5c4cec4bcfea1a30d0a", "hex");
+  assert.match(decodeWindowsBuffer(gbkAccessDenied), /拒绝访问/);
+  assert.match(decodeWindowsBuffer(gbkNotFound), /找不到指定的文件/);
+
+  const accessDeniedErr = { status: 1, stderr: gbkAccessDenied, stdout: Buffer.alloc(0), message: "failed" };
+  assert.equal(isAccessDeniedError(accessDeniedErr), true);
+  assert.equal(isNotFoundError(accessDeniedErr), false);
+
+  const notFoundErr = { status: 1, stderr: gbkNotFound, stdout: Buffer.alloc(0), message: "failed" };
+  assert.equal(isAccessDeniedError(notFoundErr), false);
+  assert.equal(isNotFoundError(notFoundErr), true);
+
+  // Unelevated query of a registered SYSTEM task returns GBK Access Denied; must report ready (not login-only).
+  const statusProtected = queryWindowsPreloginStatus({
+    profile: DESKTOP_PRELOGIN_PROFILE,
+    launchAtStartup: true,
+    platform: "win32",
+    execFn: (bin, args) => {
+      if (bin === "sc.exe" && args[0] === "query") throw Object.assign(new Error("1060"), { status: 1060 });
+      if (bin === "schtasks" && args[0] === "/Query") throw accessDeniedErr;
+      return "";
+    },
+  });
+  assert.equal(statusProtected.state, "ready");
+  assert.equal(statusProtected.backend, "task");
+  assert.equal(statusProtected.needsElevation, false);
+
+  const launcherWithSpaces = buildElevatedLauncherCommand("C:\\Users\\John Doe\\.local-mcp\\run.ps1");
+  assert.match(launcherWithSpaces, /'-File','\"C:\\Users\\John Doe\\\.local-mcp\\run\.ps1\"'/);
+  assert.match(launcherWithSpaces, /InnerException\.NativeErrorCode/);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "localmcp-elev-guard-"));
+  try {
+    // 1. Direct elevation when process is known Medium IL (isElevated=false) and elevate=true
+    const elevCalls = [];
+    const directElevExec = (bin, args) => {
+      elevCalls.push([bin, ...args]);
+      if (bin === "sc.exe" && args[0] === "query") throw Object.assign(new Error("1060"), { status: 1060 });
+      if (bin === "powershell.exe") return "";
+      throw new Error(`Unexpected direct call: ${bin} ${args.join(" ")}`);
+    };
+    const directElevRes = await installWindowsPreloginTunnel({
+      profile: DESKTOP_PRELOGIN_PROFILE,
+      profileHome: tmp,
+      userHome: tmp,
+      platform: "win32",
+      elevate: true,
+      isElevated: false,
+      execFn: directElevExec,
+    });
+    assert.equal(directElevRes.ok, true);
+    assert.equal(directElevRes.backend, "task");
+    assert.equal(elevCalls.some((c) => c[0] === "powershell.exe"), true);
+    assert.equal(elevCalls.some((c) => c[0] === "schtasks"), false);
+
+    // 2. Uninstall with Access Denied and elevate=false keeps script/xml intact and returns ok=false
+    const scriptPath = path.join(tmp, "run-service.cmd");
+    const xmlPath = path.join(tmp, "localmcp-service-task.xml");
+    assert.equal(fs.existsSync(scriptPath), true);
+    assert.equal(fs.existsSync(xmlPath), true);
+
+    const deniedUninstallExec = (bin, args) => {
+      if (bin === "sc.exe" && args[0] === "query") throw Object.assign(new Error("1060"), { status: 1060 });
+      if (bin === "schtasks" && args[0] === "/Delete") {
+        throw Object.assign(new Error("failed"), { status: 1, stderr: gbkAccessDenied });
+      }
+      return "";
+    };
+    const noElevUn = uninstallWindowsPreloginTunnel({
+      profile: DESKTOP_PRELOGIN_PROFILE,
+      profileHome: tmp,
+      platform: "win32",
+      elevate: false,
+      isElevated: null,
+      execFn: deniedUninstallExec,
+    });
+    assert.equal(noElevUn.ok, false);
+    assert.equal(noElevUn.needsElevation, true);
+    assert.equal(noElevUn.state, "ready");
+    assert.equal(fs.existsSync(scriptPath), true);
+    assert.equal(fs.existsSync(xmlPath), true);
+
+    // 3. Uninstall async with UAC cancel keeps script/xml intact and marks canceled=true
+    const cancelUn = await uninstallWindowsPreloginTunnelAsync({
+      profile: DESKTOP_PRELOGIN_PROFILE,
+      profileHome: tmp,
+      platform: "win32",
+      elevate: true,
+      isElevated: false,
+      execFn: (bin, args) => {
+        if (bin === "sc.exe" && args[0] === "query") throw Object.assign(new Error("1060"), { status: 1060 });
+        if (bin === "schtasks" && args[0] === "/Query") return "SUCCESS";
+        if (bin === "powershell.exe") throw Object.assign(new Error("canceled"), { status: 1223 });
+        return "";
+      },
+    });
+    assert.equal(cancelUn.ok, false);
+    assert.equal(cancelUn.canceled, true);
+    assert.equal(cancelUn.needsElevation, true);
+    assert.equal(cancelUn.state, "ready");
+    assert.equal(fs.existsSync(scriptPath), true);
+    assert.equal(fs.existsSync(xmlPath), true);
+
+    // 4. Uninstall when task is truly absent skips elevation and cleans local files
+    let psCalled = false;
+    const absentUn = await uninstallWindowsPreloginTunnelAsync({
+      profile: DESKTOP_PRELOGIN_PROFILE,
+      profileHome: tmp,
+      platform: "win32",
+      elevate: true,
+      isElevated: false,
+      execFn: (bin, args) => {
+        if (bin === "sc.exe" && args[0] === "query") throw Object.assign(new Error("1060"), { status: 1060 });
+        if (bin === "schtasks" && args[0] === "/Query") {
+          throw Object.assign(new Error("not found"), { status: 1, stderr: gbkNotFound });
+        }
+        if (bin === "powershell.exe") {
+          psCalled = true;
+          return "";
+        }
+        return "";
+      },
+    });
+    assert.equal(absentUn.ok, true);
+    assert.equal(psCalled, false);
+    assert.equal(fs.existsSync(scriptPath), false);
+    assert.equal(fs.existsSync(xmlPath), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 test("findAttachableHeadlessCandidate and RuntimeManager strictly exclude reserved hot-standby instances", async () => {

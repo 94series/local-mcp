@@ -2063,6 +2063,7 @@ let installWindowsPreloginTunnel;
 let queryWindowsPreloginStatus;
 let resolvePreloginProfileHome;
 let uninstallWindowsPreloginTunnel;
+let uninstallWindowsPreloginTunnelAsync;
 
 let localModulesLoaded = false;
 if (IS_ELECTRON_MAIN) {
@@ -2150,6 +2151,7 @@ if (IS_ELECTRON_MAIN) {
       queryWindowsPreloginStatus,
       resolvePreloginProfileHome,
       uninstallWindowsPreloginTunnel,
+      uninstallWindowsPreloginTunnelAsync,
     } = require("../src/core/prelogin-helper.cjs"));
     localModulesLoaded = true;
   } catch (bootLoadErr) {
@@ -4419,12 +4421,28 @@ async function doOpenDir(){
 
       const canManageSystem = process.platform === "win32" && this.runtimePaths?.mode !== "dev" && !IS_SMOKE_TEST;
       if (canManageSystem) {
-        uninstallWindowsPreloginTunnel({
+        const unRes = await uninstallWindowsPreloginTunnelAsync({
           profile: DESKTOP_PRELOGIN_PROFILE,
           profileHome,
           userHome: os.homedir(),
           elevate,
         });
+        if (!unRes.ok) {
+          this.runtime.setPreloginStatus({
+            supported: true,
+            profile: DESKTOP_PRELOGIN_PROFILE,
+            backend: unRes.backend || prevStatus.backend || "task",
+            state: unRes.state === "idle" ? prevStatus.state : (unRes.state || "ready"),
+            needsElevation: Boolean(unRes.needsElevation),
+            lastError: String(unRes.error || ""),
+          });
+          return {
+            ok: false,
+            canceled: Boolean(unRes.canceled),
+            error: String(unRes.error || ""),
+            state: this.runtime.getSnapshot(),
+          };
+        }
       }
       const updated = this.runtime.saveSettings({
         launchAtStartup: false,

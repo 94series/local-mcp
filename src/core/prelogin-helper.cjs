@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { execFileSync } = require("node:child_process");
+const { execFile, execFileSync } = require("node:child_process");
 const {
   listLiveInstances,
   probeLocalMcpHealth,
@@ -305,34 +305,120 @@ function writePreloginCliConfigFile({
   return { path: target, acl };
 }
 
+function decodeWindowsBuffer(raw) {
+  if (typeof raw === "string") return raw;
+  if (!raw) return "";
+  const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
+  if (buf.length === 0) return "";
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(buf);
+  } catch {}
+  try {
+    return new TextDecoder("gb18030").decode(buf);
+  } catch {}
+  return buf.toString("utf8");
+}
+
+function normalizeCommandError(err, bin, args) {
+  if (!err || typeof err !== "object") return err;
+  const stdout = decodeWindowsBuffer(err.stdout);
+  const stderr = decodeWindowsBuffer(err.stderr);
+  const hasRawBytes = Buffer.isBuffer(err.stdout) || Buffer.isBuffer(err.stderr);
+  if (!hasRawBytes) return err;
+  const msg = stderr.trim() || stdout.trim() || `Command failed: ${bin} ${(args || []).join(" ")}`;
+  const normalized = new Error(msg);
+  normalized.status = err.status ?? err.code;
+  normalized.code = err.code;
+  normalized.stdout = stdout;
+  normalized.stderr = stderr;
+  normalized.signal = err.signal;
+  return normalized;
+}
+
 function isAccessDeniedError(err) {
-  const text = `${err?.stderr || ""}\n${err?.stdout || ""}\n${err?.message || ""}`;
-  return /access is denied|拒绝访问|elevation|requires administrator|error 5\b/i.test(text);
+  if (err?.code === "EACCES" || err?.code === "EPERM" || Number(err?.status) === 5) return true;
+  const text = `${decodeWindowsBuffer(err?.stderr)}\n${decodeWindowsBuffer(err?.stdout)}\n${err?.message || ""}`;
+  return /access is denied|拒绝访问|拒絕存取|アクセスが拒否|acceso denegado|액세스가 거부|accès refusé|zugriff verweigert|acesso negado|elevation|requires administrator|error 5\b|0x80070005/i.test(text);
 }
 
 function isElevationCanceledError(err) {
-  const text = `${err?.stderr || ""}\n${err?.stdout || ""}\n${err?.message || ""}`;
-  return Number(err?.status) === 1223 || /canceled by the user|cancelled by the user|操作已被用户取消|1223/i.test(text);
+  const text = `${decodeWindowsBuffer(err?.stderr)}\n${decodeWindowsBuffer(err?.stdout)}\n${err?.message || ""}`;
+  return Number(err?.status) === 1223 || /canceled by the user|cancelled by the user|操作已被用户取消|操作已由使用者取消|ユーザーによって取り消されました|1223/i.test(text);
 }
 
 function isNotFoundError(err) {
-  const text = `${err?.stderr || ""}\n${err?.stdout || ""}\n${err?.message || ""}`;
-  return Number(err?.status) === 1 || Number(err?.status) === 1060 || /cannot find|not found|does not exist|找不到|1060/i.test(text);
+  if (isAccessDeniedError(err)) return false;
+  if (Number(err?.status) === 1060) return true;
+  const text = `${decodeWindowsBuffer(err?.stderr)}\n${decodeWindowsBuffer(err?.stdout)}\n${err?.message || ""}`;
+  return /cannot find|not found|does not exist|找不到|見つかりません|no se encuentra|찾을 수 없|introuvable|nicht gefunden|não encontrado|1060/i.test(text);
+}
+
+function detectWindowsElevation({ execFn = execFileSync, platform = process.platform } = {}) {
+  if (platform !== "win32") return null;
+  try {
+    const out = execFn("whoami", ["/groups"], {
+      encoding: "buffer",
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+      timeout: 5000,
+    });
+    const text = decodeWindowsBuffer(out);
+    if (/S-1-16-12288\b|S-1-16-16384\b/i.test(text)) return true;
+    if (/S-1-16-(?:4096|8192|0)\b/i.test(text)) return false;
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 function runCommandSafe(execFn, bin, args, opts = {}) {
+  const useBuffer = process.platform === "win32" && execFn === execFileSync && opts.encoding === undefined;
   try {
     const out = execFn(bin, args, {
-      encoding: "utf8",
+      encoding: useBuffer ? "buffer" : "utf8",
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
       timeout: 15000,
       ...opts,
     });
-    return { ok: true, stdout: String(out || ""), error: null };
+    return { ok: true, stdout: decodeWindowsBuffer(out), error: null };
   } catch (error) {
-    return { ok: false, stdout: String(error?.stdout || ""), error };
+    const normErr = useBuffer ? normalizeCommandError(error, bin, args) : error;
+    return { ok: false, stdout: decodeWindowsBuffer(normErr?.stdout), error: normErr };
   }
+}
+
+function runCommandSafeAsync(bin, args, opts = {}) {
+  return new Promise((resolve) => {
+    const useBuffer = process.platform === "win32" && opts.encoding === undefined;
+    execFile(
+      bin,
+      args,
+      {
+        encoding: useBuffer ? "buffer" : "utf8",
+        windowsHide: true,
+        timeout: 15000,
+        maxBuffer: 4 * 1024 * 1024,
+        ...opts,
+      },
+      (error, stdout, stderr) => {
+        if (!error) {
+          resolve({ ok: true, stdout: decodeWindowsBuffer(stdout), error: null });
+          return;
+        }
+        const status = typeof error.code === "number" ? error.code : error.status;
+        const wrapped = Object.assign(new Error(error.message || "Command failed"), {
+          status,
+          code: error.code,
+          signal: error.signal,
+          stdout: decodeWindowsBuffer(stdout),
+          stderr: decodeWindowsBuffer(stderr),
+        });
+        const normErr = useBuffer ? normalizeCommandError(wrapped, bin, args) : wrapped;
+        resolve({ ok: false, stdout: decodeWindowsBuffer(normErr?.stdout), error: normErr });
+      }
+    );
+  });
 }
 
 function buildElevatedPowerShellScript(commands = []) {
@@ -347,25 +433,53 @@ function buildElevatedPowerShellScript(commands = []) {
   return lines.join("\r\n");
 }
 
+function buildElevatedLauncherCommand(psPath) {
+  const escapedPs = String(psPath).replace(/'/g, "''");
+  // Wrap -File path in double quotes so Start-Process -ArgumentList preserves spaces on PowerShell 5.1.
+  return [
+    "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8",
+    "try {",
+    `  $p = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File','"${escapedPs}"') -Verb RunAs -Wait -PassThru -WindowStyle Hidden`,
+    "  if ($null -eq $p) { exit 1223 }",
+    "  exit $p.ExitCode",
+    "} catch {",
+    "  $ex = $_.Exception",
+    "  $nativeCode = if ($ex -and $null -ne $ex.NativeErrorCode) { $ex.NativeErrorCode } elseif ($ex -and $ex.InnerException -and $null -ne $ex.InnerException.NativeErrorCode) { $ex.InnerException.NativeErrorCode } else { 0 }",
+    "  [Console]::Error.WriteLine($ex.Message)",
+    "  if ($nativeCode -eq 1223 -or $ex.Message -match 'canceled|cancelled|取消|1223') { exit 1223 }",
+    "  exit 1",
+    "}",
+  ].join("; ");
+}
+
 function runElevatedCommands(execFn, commands, { tmpDir = os.tmpdir(), fsMod = fs } = {}) {
   const psPath = path.join(tmpDir, `localmcp-elevate-${crypto.randomUUID()}.ps1`);
   const script = buildElevatedPowerShellScript(commands);
+  fsMod.mkdirSync(tmpDir, { recursive: true });
   fsMod.writeFileSync(psPath, "\ufeff" + script, "utf8");
   try {
-    const escapedPs = psPath.replace(/'/g, "''");
-    const launcher = [
-      "try {",
-      `  $p = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File','${escapedPs}') -Verb RunAs -Wait -PassThru -WindowStyle Hidden`,
-      "  if ($null -eq $p) { exit 1223 }",
-      "  exit $p.ExitCode",
-      "} catch {",
-      "  Write-Error $_.Exception.Message",
-      "  if ($_.Exception.NativeErrorCode -eq 1223 -or $_.Exception.Message -match 'canceled|cancelled|取消') { exit 1223 }",
-      "  exit 1",
-      "}",
-    ].join("; ");
+    const launcher = buildElevatedLauncherCommand(psPath);
     return runCommandSafe(
       execFn,
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", launcher],
+      { timeout: 120000 }
+    );
+  } finally {
+    try {
+      fsMod.rmSync(psPath, { force: true });
+    } catch {}
+  }
+}
+
+async function runElevatedCommandsAsync(commands, { tmpDir = os.tmpdir(), fsMod = fs } = {}) {
+  const psPath = path.join(tmpDir, `localmcp-elevate-${crypto.randomUUID()}.ps1`);
+  const script = buildElevatedPowerShellScript(commands);
+  fsMod.mkdirSync(tmpDir, { recursive: true });
+  fsMod.writeFileSync(psPath, "\ufeff" + script, "utf8");
+  try {
+    const launcher = buildElevatedLauncherCommand(psPath);
+    return await runCommandSafeAsync(
       "powershell.exe",
       ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", launcher],
       { timeout: 120000 }
@@ -420,7 +534,7 @@ function queryWindowsPreloginStatus({
     return { ...base, backend: "service", state: "ready", needsElevation: false };
   }
   const taskRes = runCommandSafe(execFn, "schtasks", ["/Query", "/TN", resolvedTask]);
-  if (taskRes.ok) {
+  if (taskRes.ok || isAccessDeniedError(taskRes.error)) {
     return { ...base, backend: "task", state: "ready", needsElevation: false };
   }
   return base;
@@ -451,6 +565,7 @@ async function installWindowsPreloginTunnel({
   userInfoFn = os.userInfo,
   warnFn = null,
   serviceMod = null,
+  isElevated = undefined,
 } = {}) {
   const taskName = resolvePreloginTaskName(profile);
   const svcName = serviceName || taskName;
@@ -526,6 +641,19 @@ async function installWindowsPreloginTunnel({
   fsMod.writeFileSync(scriptPath, scriptContent, "utf8");
   fsMod.writeFileSync(xmlPath, encodeUtf16LeBom(xmlContent));
 
+  const useAsyncRealExec = execFn === execFileSync;
+  const resolvedElevated = typeof isElevated === "boolean"
+    ? isElevated
+    : useAsyncRealExec
+      ? detectWindowsElevation({ execFn, platform })
+      : null;
+  const execElevated = async (cmds) => {
+    if (useAsyncRealExec) {
+      return await runElevatedCommandsAsync(cmds, { tmpDir: resolvedProfileHome, fsMod });
+    }
+    return runElevatedCommands(execFn, cmds, { tmpDir: resolvedProfileHome, fsMod });
+  };
+
   // Step 1: prefer Windows Service when service already exists or a wrapper binary (winsw/nssm) is bundled.
   const existingSvc = runCommandSafe(execFn, "sc.exe", ["query", svcName]);
   const wrapper = findServiceWrapperBinary({ binDir, profileHome: resolvedProfileHome, fsMod });
@@ -541,34 +669,8 @@ async function installWindowsPreloginTunnel({
     svcCommands.push(["sc.exe", ["start", svcName]]);
 
     if (existingSvc.ok || (wrapper?.kind === "nssm")) {
-      let ok = true;
-      let lastRes = null;
-      for (const [bin, args] of svcCommands) {
-        const res = runCommandSafe(execFn, bin, args);
-        if (!res.ok && !(bin === "sc.exe" && args[0] === "start" && /already running|1056/i.test(String(res.error?.message || res.error?.stderr || "")))) {
-          ok = false;
-          lastRes = res;
-          break;
-        }
-      }
-      if (ok) {
-        return {
-          ok: true,
-          supported: true,
-          profile: sanitizeProfileSlug(profile),
-          taskName,
-          serviceName: svcName,
-          backend: "service",
-          state: "ready",
-          needsElevation: false,
-          canceled: false,
-          lastError: "",
-          cliConfig: effectiveCliConfig,
-          cliConfigAcl,
-        };
-      }
-      if (elevate && isAccessDeniedError(lastRes?.error)) {
-        const elevSvcRes = runElevatedCommands(execFn, svcCommands, { tmpDir: resolvedProfileHome, fsMod });
+      if (elevate && resolvedElevated === false) {
+        const elevSvcRes = await execElevated(svcCommands);
         if (elevSvcRes.ok) {
           return {
             ok: true,
@@ -585,7 +687,8 @@ async function installWindowsPreloginTunnel({
             cliConfigAcl,
           };
         }
-        if (isElevationCanceledError(elevSvcRes.error)) {
+        const canceled = isElevationCanceledError(elevSvcRes.error);
+        if (canceled) {
           return {
             ok: false,
             supported: true,
@@ -601,32 +704,76 @@ async function installWindowsPreloginTunnel({
             cliConfigAcl,
           };
         }
+      } else {
+        let ok = true;
+        let lastRes = null;
+        for (const [bin, args] of svcCommands) {
+          const res = runCommandSafe(execFn, bin, args);
+          if (!res.ok && !(bin === "sc.exe" && args[0] === "start" && /already running|1056/i.test(String(res.error?.message || res.error?.stderr || "")))) {
+            ok = false;
+            lastRes = res;
+            break;
+          }
+        }
+        if (ok) {
+          return {
+            ok: true,
+            supported: true,
+            profile: sanitizeProfileSlug(profile),
+            taskName,
+            serviceName: svcName,
+            backend: "service",
+            state: "ready",
+            needsElevation: false,
+            canceled: false,
+            lastError: "",
+            cliConfig: effectiveCliConfig,
+            cliConfigAcl,
+          };
+        }
+        if (elevate && (isAccessDeniedError(lastRes?.error) || resolvedElevated === false)) {
+          const elevSvcRes = await execElevated(svcCommands);
+          if (elevSvcRes.ok) {
+            return {
+              ok: true,
+              supported: true,
+              profile: sanitizeProfileSlug(profile),
+              taskName,
+              serviceName: svcName,
+              backend: "service",
+              state: "ready",
+              needsElevation: false,
+              canceled: false,
+              lastError: "",
+              cliConfig: effectiveCliConfig,
+              cliConfigAcl,
+            };
+          }
+          if (isElevationCanceledError(elevSvcRes.error)) {
+            return {
+              ok: false,
+              supported: true,
+              profile: sanitizeProfileSlug(profile),
+              taskName,
+              serviceName: svcName,
+              backend: "none",
+              state: "login-only",
+              needsElevation: true,
+              canceled: true,
+              error: "Elevation canceled",
+              cliConfig: effectiveCliConfig,
+              cliConfigAcl,
+            };
+          }
+        }
       }
     }
   }
 
   // Step 2: fallback to SYSTEM-level ONSTART (BootTrigger PT5S, S-1-5-18) scheduled task.
   const createArgs = ["/Create", "/TN", taskName, "/XML", xmlPath, "/F"];
-  const directRes = runCommandSafe(execFn, "schtasks", createArgs);
-  if (directRes.ok) {
-    return {
-      ok: true,
-      supported: true,
-      profile: sanitizeProfileSlug(profile),
-      taskName,
-      serviceName: svcName,
-      backend: "task",
-      state: "ready",
-      needsElevation: false,
-      canceled: false,
-      lastError: "",
-      cliConfig: effectiveCliConfig,
-      cliConfigAcl,
-    };
-  }
-
-  if (elevate && isAccessDeniedError(directRes.error)) {
-    const elevRes = runElevatedCommands(execFn, [["schtasks", createArgs]], { tmpDir: resolvedProfileHome, fsMod });
+  if (elevate && resolvedElevated === false) {
+    const elevRes = await execElevated([["schtasks", createArgs]]);
     if (elevRes.ok) {
       return {
         ok: true,
@@ -660,7 +807,60 @@ async function installWindowsPreloginTunnel({
     };
   }
 
-  const needsElevation = isAccessDeniedError(directRes.error);
+  const directRes = runCommandSafe(execFn, "schtasks", createArgs);
+  if (directRes.ok) {
+    return {
+      ok: true,
+      supported: true,
+      profile: sanitizeProfileSlug(profile),
+      taskName,
+      serviceName: svcName,
+      backend: "task",
+      state: "ready",
+      needsElevation: false,
+      canceled: false,
+      lastError: "",
+      cliConfig: effectiveCliConfig,
+      cliConfigAcl,
+    };
+  }
+
+  if (elevate && (isAccessDeniedError(directRes.error) || resolvedElevated === false)) {
+    const elevRes = await execElevated([["schtasks", createArgs]]);
+    if (elevRes.ok) {
+      return {
+        ok: true,
+        supported: true,
+        profile: sanitizeProfileSlug(profile),
+        taskName,
+        serviceName: svcName,
+        backend: "task",
+        state: "ready",
+        needsElevation: false,
+        canceled: false,
+        lastError: "",
+        cliConfig: effectiveCliConfig,
+        cliConfigAcl,
+      };
+    }
+    const canceled = isElevationCanceledError(elevRes.error);
+    return {
+      ok: false,
+      supported: true,
+      profile: sanitizeProfileSlug(profile),
+      taskName,
+      serviceName: svcName,
+      backend: "none",
+      state: "login-only",
+      needsElevation: true,
+      canceled,
+      error: canceled ? "Elevation canceled" : String(elevRes.error?.message || "Elevation failed"),
+      cliConfig: effectiveCliConfig,
+      cliConfigAcl,
+    };
+  }
+
+  const needsElevation = isAccessDeniedError(directRes.error) || resolvedElevated === false;
   return {
     ok: false,
     supported: true,
@@ -677,6 +877,105 @@ async function installWindowsPreloginTunnel({
   };
 }
 
+function collectUninstallCommands({
+  taskName,
+  svcName,
+  profile,
+  execFn,
+  isElevated,
+}) {
+  const elevCmds = [];
+  let activeBackend = "none";
+  const svcQuery = runCommandSafe(execFn, "sc.exe", ["query", svcName]);
+  if (svcQuery.ok) {
+    activeBackend = "service";
+    if (isElevated === false) {
+      elevCmds.push(["sc.exe", ["stop", svcName]]);
+      elevCmds.push(["sc.exe", ["delete", svcName]]);
+    } else {
+      const stopRes = runCommandSafe(execFn, "sc.exe", ["stop", svcName]);
+      const delRes = runCommandSafe(execFn, "sc.exe", ["delete", svcName]);
+      if ((!stopRes.ok && isAccessDeniedError(stopRes.error)) || (!delRes.ok && isAccessDeniedError(delRes.error))) {
+        elevCmds.push(["sc.exe", ["stop", svcName]]);
+        elevCmds.push(["sc.exe", ["delete", svcName]]);
+      }
+    }
+  }
+  const shouldProbeTaskFirst = isElevated === false;
+  if (shouldProbeTaskFirst) {
+    const taskQuery = runCommandSafe(execFn, "schtasks", ["/Query", "/TN", taskName]);
+    if (taskQuery.ok || isAccessDeniedError(taskQuery.error)) {
+      if (activeBackend === "none") activeBackend = "task";
+      elevCmds.push(["schtasks", ["/Delete", "/TN", taskName, "/F"]]);
+    } else if (!isNotFoundError(taskQuery.error)) {
+      return {
+        elevCmds,
+        activeBackend,
+        fatalResult: {
+          ok: false,
+          supported: true,
+          profile: sanitizeProfileSlug(profile),
+          taskName,
+          serviceName: svcName,
+          backend: activeBackend,
+          state: activeBackend === "none" ? "idle" : "ready",
+          needsElevation: false,
+          canceled: false,
+          error: String(taskQuery.error?.message || "Failed to query pre-login task"),
+        },
+      };
+    }
+  } else {
+    const taskDel = runCommandSafe(execFn, "schtasks", ["/Delete", "/TN", taskName, "/F"]);
+    if (!taskDel.ok) {
+      if (isAccessDeniedError(taskDel.error)) {
+        if (activeBackend === "none") activeBackend = "task";
+        elevCmds.push(["schtasks", ["/Delete", "/TN", taskName, "/F"]]);
+      } else if (!isNotFoundError(taskDel.error)) {
+        return {
+          elevCmds,
+          activeBackend,
+          fatalResult: {
+            ok: false,
+            supported: true,
+            profile: sanitizeProfileSlug(profile),
+            taskName,
+            serviceName: svcName,
+            backend: activeBackend,
+            state: activeBackend === "none" ? "idle" : "ready",
+            needsElevation: false,
+            canceled: false,
+            error: String(taskDel.error?.message || "Failed to uninstall task"),
+          },
+        };
+      }
+    }
+  }
+  return { elevCmds, activeBackend, fatalResult: null };
+}
+
+function finalizeUninstallFiles({ scriptPath, xmlPath, profile, taskName, svcName, platform, fsMod }) {
+  try {
+    if (fsMod.existsSync(scriptPath)) fsMod.unlinkSync(scriptPath);
+  } catch {}
+  try {
+    if (fsMod.existsSync(xmlPath)) fsMod.unlinkSync(xmlPath);
+  } catch {}
+
+  return {
+    ok: true,
+    supported: platform === "win32",
+    profile: sanitizeProfileSlug(profile),
+    taskName,
+    serviceName: svcName,
+    backend: "none",
+    state: "idle",
+    needsElevation: false,
+    canceled: false,
+    lastError: "",
+  };
+}
+
 function uninstallWindowsPreloginTunnel({
   profile = DESKTOP_PRELOGIN_PROFILE,
   profileHome = "",
@@ -686,6 +985,7 @@ function uninstallWindowsPreloginTunnel({
   execFn = execFileSync,
   fsMod = fs,
   platform = process.platform,
+  isElevated = undefined,
 } = {}) {
   const taskName = resolvePreloginTaskName(profile);
   const svcName = serviceName || taskName;
@@ -705,76 +1005,148 @@ function uninstallWindowsPreloginTunnel({
       backend: "none",
       state: "idle",
       needsElevation: false,
+      canceled: false,
       error: `Refusing to remove unmanaged script: ${scriptPath}`,
     };
   }
 
   if (platform === "win32") {
-    const elevCmds = [];
-    const svcQuery = runCommandSafe(execFn, "sc.exe", ["query", svcName]);
-    if (svcQuery.ok) {
-      const stopRes = runCommandSafe(execFn, "sc.exe", ["stop", svcName]);
-      const delRes = runCommandSafe(execFn, "sc.exe", ["delete", svcName]);
-      if ((!stopRes.ok && isAccessDeniedError(stopRes.error)) || (!delRes.ok && isAccessDeniedError(delRes.error))) {
-        elevCmds.push(["sc.exe", ["stop", svcName]]);
-        elevCmds.push(["sc.exe", ["delete", svcName]]);
-      }
-    }
-    const taskDel = runCommandSafe(execFn, "schtasks", ["/Delete", "/TN", taskName, "/F"]);
-    if (!taskDel.ok && !isNotFoundError(taskDel.error)) {
-      if (isAccessDeniedError(taskDel.error)) {
-        elevCmds.push(["schtasks", ["/Delete", "/TN", taskName, "/F"]]);
-      } else {
+    const resolvedElevated = typeof isElevated === "boolean"
+      ? isElevated
+      : execFn === execFileSync
+        ? detectWindowsElevation({ execFn, platform })
+        : null;
+    const plan = collectUninstallCommands({
+      taskName,
+      svcName,
+      profile,
+      execFn,
+      isElevated: resolvedElevated,
+    });
+    if (plan.fatalResult) return plan.fatalResult;
+    if (plan.elevCmds.length > 0) {
+      if (!elevate) {
         return {
           ok: false,
           supported: true,
           profile: sanitizeProfileSlug(profile),
           taskName,
           serviceName: svcName,
-          backend: "none",
-          state: "idle",
-          needsElevation: false,
-          error: String(taskDel.error?.message || "Failed to uninstall task"),
+          backend: plan.activeBackend,
+          state: "ready",
+          needsElevation: true,
+          canceled: false,
+          error: "Administrator privileges required to uninstall pre-login task",
         };
       }
-    }
-    if (elevCmds.length > 0 && elevate) {
-      const elevRes = runElevatedCommands(execFn, elevCmds, { tmpDir: resolvedProfileHome, fsMod });
+      const elevRes = runElevatedCommands(execFn, plan.elevCmds, { tmpDir: resolvedProfileHome, fsMod });
       if (!elevRes.ok) {
+        const canceled = isElevationCanceledError(elevRes.error);
         return {
           ok: false,
           supported: true,
           profile: sanitizeProfileSlug(profile),
           taskName,
           serviceName: svcName,
-          backend: "none",
-          state: "idle",
+          backend: plan.activeBackend,
+          state: "ready",
           needsElevation: true,
-          canceled: isElevationCanceledError(elevRes.error),
-          error: String(elevRes.error?.message || "Elevation failed"),
+          canceled,
+          error: canceled ? "Elevation canceled" : String(elevRes.error?.message || "Elevation failed"),
         };
       }
     }
   }
 
-  try {
-    if (fsMod.existsSync(scriptPath)) fsMod.unlinkSync(scriptPath);
-  } catch {}
-  try {
-    if (fsMod.existsSync(xmlPath)) fsMod.unlinkSync(xmlPath);
-  } catch {}
+  return finalizeUninstallFiles({ scriptPath, xmlPath, profile, taskName, svcName, platform, fsMod });
+}
 
-  return {
-    ok: true,
-    supported: platform === "win32",
-    profile: sanitizeProfileSlug(profile),
-    taskName,
-    serviceName: svcName,
-    backend: "none",
-    state: "idle",
-    needsElevation: false,
-    lastError: "",
-  };
+async function uninstallWindowsPreloginTunnelAsync({
+  profile = DESKTOP_PRELOGIN_PROFILE,
+  profileHome = "",
+  userHome = os.homedir(),
+  serviceName = "",
+  elevate = false,
+  execFn = execFileSync,
+  fsMod = fs,
+  platform = process.platform,
+  isElevated = undefined,
+} = {}) {
+  const taskName = resolvePreloginTaskName(profile);
+  const svcName = serviceName || taskName;
+  assertSafePreloginName(taskName, "task");
+  assertSafePreloginName(svcName, "service");
+  const resolvedProfileHome = profileHome || resolvePreloginProfileHome(userHome, profile);
+  const scriptPath = path.join(resolvedProfileHome, "run-service.cmd");
+  const xmlPath = path.join(resolvedProfileHome, "localmcp-service-task.xml");
+
+  if (!isManagedWindowsScript(scriptPath, fsMod)) {
+    return {
+      ok: false,
+      supported: platform === "win32",
+      profile: sanitizeProfileSlug(profile),
+      taskName,
+      serviceName: svcName,
+      backend: "none",
+      state: "idle",
+      needsElevation: false,
+      canceled: false,
+      error: `Refusing to remove unmanaged script: ${scriptPath}`,
+    };
+  }
+
+  if (platform === "win32") {
+    const useAsyncRealExec = execFn === execFileSync;
+    const resolvedElevated = typeof isElevated === "boolean"
+      ? isElevated
+      : useAsyncRealExec
+        ? detectWindowsElevation({ execFn, platform })
+        : null;
+    const plan = collectUninstallCommands({
+      taskName,
+      svcName,
+      profile,
+      execFn,
+      isElevated: resolvedElevated,
+    });
+    if (plan.fatalResult) return plan.fatalResult;
+    if (plan.elevCmds.length > 0) {
+      if (!elevate) {
+        return {
+          ok: false,
+          supported: true,
+          profile: sanitizeProfileSlug(profile),
+          taskName,
+          serviceName: svcName,
+          backend: plan.activeBackend,
+          state: "ready",
+          needsElevation: true,
+          canceled: false,
+          error: "Administrator privileges required to uninstall pre-login task",
+        };
+      }
+      const elevRes = useAsyncRealExec
+        ? await runElevatedCommandsAsync(plan.elevCmds, { tmpDir: resolvedProfileHome, fsMod })
+        : runElevatedCommands(execFn, plan.elevCmds, { tmpDir: resolvedProfileHome, fsMod });
+      if (!elevRes.ok) {
+        const canceled = isElevationCanceledError(elevRes.error);
+        return {
+          ok: false,
+          supported: true,
+          profile: sanitizeProfileSlug(profile),
+          taskName,
+          serviceName: svcName,
+          backend: plan.activeBackend,
+          state: "ready",
+          needsElevation: true,
+          canceled,
+          error: canceled ? "Elevation canceled" : String(elevRes.error?.message || "Elevation failed"),
+        };
+      }
+    }
+  }
+
+  return finalizeUninstallFiles({ scriptPath, xmlPath, profile, taskName, svcName, platform, fsMod });
 }
 
 async function defaultProbeAdminState(port, secret) {
@@ -909,10 +1281,16 @@ module.exports = {
   RESERVED_HOT_STANDBY_PORTS,
   RESERVED_PRELOGIN_NAMES,
   assertSafePreloginName,
+  buildElevatedLauncherCommand,
   buildElevatedPowerShellScript,
   buildPreloginCliConfig,
+  decodeWindowsBuffer,
+  detectWindowsElevation,
   findAttachableHeadlessCandidate,
   installWindowsPreloginTunnel,
+  isAccessDeniedError,
+  isElevationCanceledError,
+  isNotFoundError,
   isReservedHeadlessCandidate,
   isReservedHotStandbyDataDir,
   isReservedHotStandbyIdentity,
@@ -922,5 +1300,6 @@ module.exports = {
   resolvePreloginTaskName,
   tightenWindowsFileAcl,
   uninstallWindowsPreloginTunnel,
+  uninstallWindowsPreloginTunnelAsync,
   writePreloginCliConfigFile,
 };
