@@ -12568,6 +12568,15 @@ function patchDetailPaneOnly({ skipHistorySync = false } = {}) {
     syncBotAvatarHosts(detailPane);
     return;
   }
+  if (isBlankNonMessagesStageActive()) {
+    syncMobileVisibilityClasses();
+    detailPane.innerHTML =
+      '<div class="lmcp-top-progress" aria-hidden="true"></div><div class="detail-pane-blank-stage" aria-hidden="true"></div>';
+    detailPane.dataset.sessionId = "";
+    detailPane.dataset.deviceId = "";
+    detailPane.dataset.roomId = "";
+    return;
+  }
   const existingHeader = document.getElementById("detail-header-region");
   const existingTimeline = document.getElementById("timeline-region");
   const sameRenderedRoom = Boolean(
@@ -22361,6 +22370,10 @@ function isContactsDetailPaneActive() {
   return state.mobileTab === "contacts" && (!isPhoneViewport() || state.mobileDetailOpen);
 }
 
+function isBlankNonMessagesStageActive() {
+  return (state.mobileTab === "me" || state.mobileTab === "connect") && !isPhoneViewport() && !isTabletViewport();
+}
+
 function buildContactsRenderProps() {
   const base = {
     devices: state.peersDevices || [],
@@ -22397,6 +22410,9 @@ function renderDetailPaneMarkup() {
       ...buildContactsRenderProps(),
       showBackButton: !isContactsMasterDetailActive(),
     });
+  }
+  if (isBlankNonMessagesStageActive()) {
+    return '<div class="lmcp-top-progress" aria-hidden="true"></div><div class="detail-pane-blank-stage" aria-hidden="true"></div>';
   }
   const topProgressHtml = '<div class="lmcp-top-progress" aria-hidden="true"></div>';
   if (state.activeRoomId && state.activeRoomDetail) {
@@ -29961,7 +29977,7 @@ function render({ skipHistorySync = false } = {}) {
 
         <div class="pane-resizer pane-resizer-left" data-resizer="left" role="separator" aria-orientation="vertical"></div>
 
-        <main class="detail-pane hg-stage${state.loadingDetailFor || state.loadingOlderFor ? " is-top-loading" : ""}" id="detail-pane-region" data-session-id="${esc(isContactsDetailPaneActive() || state.activeRoomId ? "" : state.activeDetail?.id || "")}" data-device-id="${esc(isContactsDetailPaneActive() || state.activeRoomId || !state.activeDetail ? "" : resolveSessionDeviceId(state.activeDetail))}" data-room-id="${esc(isContactsDetailPaneActive() ? "" : state.activeRoomId || "")}">
+        <main class="detail-pane hg-stage${state.loadingDetailFor || state.loadingOlderFor ? " is-top-loading" : ""}" id="detail-pane-region" data-session-id="${esc(isContactsDetailPaneActive() || isBlankNonMessagesStageActive() || state.activeRoomId ? "" : state.activeDetail?.id || "")}" data-device-id="${esc(isContactsDetailPaneActive() || isBlankNonMessagesStageActive() || state.activeRoomId || !state.activeDetail ? "" : resolveSessionDeviceId(state.activeDetail))}" data-room-id="${esc(isContactsDetailPaneActive() || isBlankNonMessagesStageActive() ? "" : state.activeRoomId || "")}">
           ${renderDetailPaneMarkup()}
         </main>
 
