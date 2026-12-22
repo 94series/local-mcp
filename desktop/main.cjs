@@ -2414,6 +2414,15 @@ function activateWindowsForegroundWindow(win, { maximize = false } = {}) {
   return { activated: true, usedRestoreCycle: true };
 }
 
+function isAbortedLoadError(err) {
+  if (!err) return false;
+  if (err.errno === -3 || err.errorCode === -3) return true;
+  const code = String(err.code || "").trim().toUpperCase();
+  if (code === "ERR_ABORTED") return true;
+  const msg = String(err.message || err || "");
+  return /\bERR_ABORTED\b/i.test(msg);
+}
+
 class McpDesktopApplication {
   constructor({ protocolRouter = null } = {}) {
     this.protocolRouter = protocolRouter;
@@ -3256,7 +3265,7 @@ class McpDesktopApplication {
     const appUrl = this.resolveRendererUrl();
     const loadPromise = appUrl ? win.loadURL(appUrl) : win.loadFile(indexPath);
     void loadPromise.catch((err) => {
-      if (this.quitting || win.isDestroyed()) return;
+      if (this.quitting || win.isDestroyed() || isAbortedLoadError(err)) return;
       this.loadRecoveryPage(win, `${appUrl ? "loadURL" : "loadFile"} failed: ${err?.message || err}`);
     });
   }
@@ -6034,5 +6043,6 @@ if (!IS_ELECTRON_MAIN) {
     buildZeroDepBootRecoveryHtml,
     performZeroDepForceReinstall,
     resolveSafeAppDataDir,
+    isAbortedLoadError,
   };
 }

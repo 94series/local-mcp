@@ -820,3 +820,17 @@ test("RuntimeManager.resolveNodeBinary reuses active Node >= 24 execPath and avo
     }
   }
 });
+
+test("isAbortedLoadError ignores ERR_ABORTED (-3) navigation interruptions in loadMainWindowEntry", async () => {
+  const { isAbortedLoadError } = require("../../desktop/main.cjs");
+  assert.equal(isAbortedLoadError(Object.assign(new Error("aborted"), { code: "ERR_ABORTED" })), true);
+  assert.equal(isAbortedLoadError(Object.assign(new Error("aborted"), { errno: -3 })), true);
+  assert.equal(isAbortedLoadError(Object.assign(new Error("aborted"), { errorCode: -3 })), true);
+  assert.equal(isAbortedLoadError(new Error("ERR_ABORTED (-3) loading 'localmcp-app://app/'")), true);
+  assert.equal(isAbortedLoadError(new Error("ERR_FAILED (-2) loading 'localmcp-app://app/'")), false);
+  assert.equal(isAbortedLoadError(Object.assign(new Error("missing"), { code: "ERR_FILE_NOT_FOUND", errno: -6 })), false);
+  assert.equal(isAbortedLoadError(null), false);
+
+  const mainSrc = await readFile(path.join(REPO_ROOT, "desktop", "main.cjs"), "utf8");
+  assert.match(mainSrc, /loadPromise\.catch\(\(err\) => \{\s*if \(this\.quitting \|\| win\.isDestroyed\(\) \|\| isAbortedLoadError\(err\)\) return;/);
+});
