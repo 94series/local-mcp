@@ -73,6 +73,9 @@ import { createPeerStore } from "../peers/store.js";
 import { createRoomsHttpHandler } from "../rooms/router.js";
 import { createRoomService } from "../rooms/service.js";
 import { createBotsHttpHandler } from "../bots/router.js";
+
+// Preview hides group rooms; keep src/rooms intact and disconnect route exposure here.
+const ROOMS_FEATURE_ENABLED = false;
 import { createCodexMemorySummarizer } from "../bots/distill.js";
 import { resolveBotDataDir } from "../bots/catalog.js";
 import { renderShareShellHtml, renderShareUnavailableHtml, SHARE_PAGE_CSP } from "./share-page.js";
@@ -731,12 +734,14 @@ export function createUiRouter({
         const clean = String(w || "").trim();
         if (clean) dirs.add(path.resolve(clean));
       }
-      try {
-        for (const rm of roomService?.listRooms?.() || []) {
-          const clean = String(rm?.cwd || "").trim();
-          if (clean) dirs.add(path.resolve(clean));
-        }
-      } catch {}
+      if (ROOMS_FEATURE_ENABLED) {
+        try {
+          for (const rm of roomService?.listRooms?.() || []) {
+            const clean = String(rm?.cwd || "").trim();
+            if (clean) dirs.add(path.resolve(clean));
+          }
+        } catch {}
+      }
       return Array.from(dirs);
     },
     isWorkspaceAllowed: (wsDir) => {
@@ -785,7 +790,7 @@ export function createUiRouter({
     let session = null;
     let roomCwd = "";
     let isValidRoomUpload = false;
-    if (cleanSessionId.startsWith("room:")) {
+    if (ROOMS_FEATURE_ENABLED && cleanSessionId.startsWith("room:")) {
       const roomId = cleanSessionId.slice(5).trim();
       if (roomId) {
         try {
@@ -1992,9 +1997,9 @@ export function createUiRouter({
       getExternalBotAdapter: () => getExternalBotAdapter(),
       getExternalAuthority,
       onEvent: (ev) => broadcastLiveEvent(ev),
-      enableScheduleTimer: enableRoomScheduleTimer,
+      enableScheduleTimer: ROOMS_FEATURE_ENABLED && enableRoomScheduleTimer,
     });
-  if (agentHub && typeof agentHub.setRoomService === "function" && !agentHub.roomService) {
+  if (ROOMS_FEATURE_ENABLED && agentHub && typeof agentHub.setRoomService === "function" && !agentHub.roomService) {
     agentHub.setRoomService(roomService);
   }
   const handleRoomsRoute = createRoomsHttpHandler({
@@ -3090,6 +3095,7 @@ export function createUiRouter({
     const isLoginRoute = req.method === "POST" && pathname === "/api/ui/login";
     const isLogoutRoute = req.method === "POST" && pathname === "/api/ui/logout";
     const isInboundRoomWebhook =
+      ROOMS_FEATURE_ENABLED &&
       req.method === "POST" && /^\/api\/ui\/rooms\/[^/]+\/webhooks\/[^/]+$/.test(pathname);
     if (isInboundRoomWebhook) {
       return handleRoomsRoute(req, res, url, { isAuthenticated: false });
@@ -3376,7 +3382,7 @@ export function createUiRouter({
       );
       return true;
     }
-    const externalRoomMessageMatch = !isOwner && req.method === "POST" &&
+    const externalRoomMessageMatch = ROOMS_FEATURE_ENABLED && !isOwner && req.method === "POST" &&
       pathname.match(/^\/api\/ui\/rooms\/([^/]+)\/messages$/);
     const peerIdForRoom = String(peerAuth?.peerDeviceId || peerAuth?.deviceId || "").trim();
     const peerRecordForRoom = peerContext?.localRecord || (peerIdForRoom ? peerStore?.getPeer?.(peerIdForRoom) : null);
@@ -3457,8 +3463,13 @@ export function createUiRouter({
       return true;
     }
 
+    if (!ROOMS_FEATURE_ENABLED && pathname.startsWith("/api/ui/rooms")) {
+      sendJson(res, 404, { ok: false, error: "Not Found" }, SECURITY_HEADERS);
+      return true;
+    }
+
     if (
-      pathname.startsWith("/api/ui/rooms") ||
+      (ROOMS_FEATURE_ENABLED && pathname.startsWith("/api/ui/rooms")) ||
       pathname.startsWith("/api/ui/bot-templates") ||
       pathname.startsWith("/api/ui/questions") ||
       pathname.startsWith("/api/ui/policy")
@@ -3566,7 +3577,7 @@ export function createUiRouter({
       }
       const uiVersion = staticAssets.getVersion();
       const quota = sessionCtl.getQuotaCached?.() || null;
-      const rooms = roomService.listRooms();
+      const rooms = ROOMS_FEATURE_ENABLED ? roomService.listRooms() : [];
       const pendingQuestions = roomService.listPendingQuestions({ limit: 40 });
       const pendingQuestionCount = roomService.countPendingQuestions();
       const globalPolicy = roomService.getGlobalPolicy();

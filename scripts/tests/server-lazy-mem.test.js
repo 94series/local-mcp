@@ -105,6 +105,7 @@ test("createToolRegistry lazy-loads Ajv, MCP SDK, and getAgentHub on first use",
         fakeHub.roomService = {
           getRoomDetail: (id) => ({ room: { id }, messages: [] }),
           listRooms: () => [],
+          createPendingQuestion: async (payload) => ({ ok: true, questionId: "q-demo", ...payload }),
         };
         return fakeHub.roomService;
       },
@@ -138,12 +139,21 @@ test("createToolRegistry lazy-loads Ajv, MCP SDK, and getAgentHub on first use",
     assert.equal(hubLoadedCount, 1);
     assert.equal(roomServiceLoadedCount, 0);
 
-    // Calling agent_list with room_id triggers ensureRoomService lazily
+    // Preview disables group rooms on agent_list(room_id) without lazily loading roomService
     const roomRes = await registry.callTool(
       { params: { name: "agent_list", arguments: { room_id: "r-demo" } } },
       authCtx
     );
-    assert.equal(roomRes.isError, undefined);
+    assert.equal(roomRes.isError, true);
+    assert.match(roomRes.content?.[0]?.text || "", /disabled in this preview/i);
+    assert.equal(roomServiceLoadedCount, 0);
+
+    // Active ask_user flow still triggers ensureRoomService lazily on first use
+    const askRes = await registry.callTool(
+      { params: { name: "agent_notify", arguments: { action: "ask_user", message: "Proceed with release?" } } },
+      authCtx
+    );
+    assert.equal(askRes.isError, undefined);
     assert.equal(roomServiceLoadedCount, 1);
 
     // createStatelessMcpServer lazily loads @modelcontextprotocol/sdk

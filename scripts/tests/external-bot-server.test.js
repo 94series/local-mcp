@@ -115,10 +115,8 @@ test("isolated production server authenticates an external bot over MCP", { time
     console.log(`external-bot create-and-pair ms: ${Math.round(performance.now() - pairingStarted)}`);
     const botUi = await fetch(`${base}/api/ui/bots`, { headers: { authorization: `Bearer ${paired.callbackToken}` } });
     assert.equal(botUi.status, 403);
-    const room = (await request("/api/ui/rooms", { method: "POST", headers: owner, body: JSON.stringify({ title: "Server integration" }) })).room;
-    await request(`/api/ui/rooms/${room.id}/members`, { method: "POST", headers: owner, body: JSON.stringify({ botId: created.bot.botId, alias: "outside" }) });
-    await request(`/api/ui/rooms/${room.id}/messages`, { method: "POST", headers: owner, body: JSON.stringify({ content: "@outside isolated task" }) });
-    assert.deepEqual(await request(`/api/external-bots/signal/${signal}`), { count: 1 });
+    const roomDisabled = await fetch(`${base}/api/ui/rooms`, { method: "POST", headers: owner, body: JSON.stringify({ title: "Server integration" }) });
+    assert.equal(roomDisabled.status, 404, "room HTTP routes must stay disabled in preview");
     const rpc = async (name, args) => (await request("/mcp", { method: "POST", headers: { authorization: `Bearer ${paired.callbackToken}`, "content-type": "application/json", accept: "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) })).result;
     const wrongToken = await fetch(`${base}/mcp`, { method: "POST", headers: { authorization: `Bearer lmb_${"x".repeat(43)}`, "content-type": "application/json", accept: "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }) });
     assert.equal(wrongToken.status, 401);
@@ -130,48 +128,8 @@ test("isolated production server authenticates an external bot over MCP", { time
     assert.match(JSON.stringify(await rpc("read_file", { path: path.join(temporary, "allowed.txt") })), /server allowed/);
     assert.equal((await rpc("read_file", { path: path.join(temporary, "bots", created.bot.botId, "MEMORY.md") })).isError, true);
     assert.equal((await rpc("run_shell", { command: "whoami" })).isError, true);
-    const delivery = (await sdkClient.callTool({ name: "bot_inbox_claim", arguments: { claimId: "server-claim" } })).structuredContent.delivery;
-    assert.equal(delivery.content, "@outside isolated task");
-    assert.equal((await sdkClient.callTool({ name: "bot_heartbeat", arguments: { deliveryId: delivery.deliveryId } })).structuredContent.ok, true);
-    assert.equal((await sdkClient.callTool({ name: "bot_reply", arguments: { deliveryId: delivery.deliveryId, content: "server done", status: "done" } })).structuredContent.status, "done");
+    assert.equal((await sdkClient.callTool({ name: "bot_heartbeat", arguments: {} })).structuredContent.ok, true);
     assert.deepEqual(await request(`/api/external-bots/signal/${signal}`), { count: 0 });
-    const detail = await request(`/api/ui/rooms/${room.id}`, { headers: owner });
-    assert.ok(JSON.stringify(detail).includes("server done"));
-    const interrupted = await request(`/api/ui/rooms/${room.id}/messages`, { method: "POST", headers: owner, body: JSON.stringify({ content: "@outside restart task" }) });
-    const interruptedId = interrupted.dispatches[0].deliveryId;
-    assert.ok(interruptedId);
-    await sdkClient.close();
-    sdkClient = null;
-    const stopped = new Promise((resolve) => child.once("exit", resolve));
-    child.kill();
-    await stopped;
-    const sandbox = openPrivateBotAuthorityTestSandbox(namespace, { sandboxRoot: temporary });
-    try {
-      sandbox.verify();
-      assert.equal(sandbox.db.prepare("UPDATE ext_bot_inbox SET state='waking',updated_at=0 WHERE bot_id=? AND delivery_id=?").run(created.bot.botId, interruptedId).changes, 1);
-      assert.equal(sandbox.db.prepare("UPDATE ext_bot_wake_attempts SET status='started' WHERE bot_id=? AND delivery_id=?").run(created.bot.botId, interruptedId).changes, 1);
-      sandbox.verify();
-    } finally { sandbox.close(); }
-    child = launch();
-    let restarted = false;
-    for (let i = 0; i < 100; i += 1) {
-      if (child.exitCode !== null || child.signalCode !== null) break;
-      try { if ((await fetch(`${base}/health`)).ok) { restarted = true; break; } } catch {}
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-    assert.equal(restarted, true, "isolated server did not restart");
-    const monitor = new DatabaseSync(path.join(privateDir, "authority.sqlite"), { readOnly: true });
-    let wokeAfterRestart = false;
-    try {
-      for (let i = 0; i < 24; i += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 5000));
-        const last = monitor.prepare("SELECT status FROM ext_bot_wake_attempts WHERE bot_id=? AND delivery_id=? ORDER BY id DESC LIMIT 1").get(created.bot.botId, interruptedId);
-        if (last?.status === "available") { wokeAfterRestart = true; break; }
-      }
-    } finally { monitor.close(); }
-    assert.equal(wokeAfterRestart, true, "startup recovery did not wake the interrupted delivery");
-    const recoveredWake = await request(`/api/ui/bots/${created.bot.botId}/deliveries/${interruptedId}`, { headers: owner });
-    assert.deepEqual(recoveredWake.attempts.map((attempt) => attempt.status), ["started", "available"]);
     assert.equal(existsSync(path.join(temporary, "ui-cache.sqlite")), true);
     const realProfile = os.userInfo().homedir;
     const leakedAuthorityDir = process.platform === "win32"

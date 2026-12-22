@@ -547,7 +547,7 @@ with sync_playwright() as p:
     page.wait_for_timeout(1000)
     assert page.url == old_url, "pull refresh must not navigate"
     assert any(page.evaluate('window.ptrStates')), "pull indicator never appeared"
-    assert any('/api/ui/rooms' in url for url in requests), "pull did not refresh rooms"
+    assert any('/api/ui/sessions' in url for url in requests), "pull did not refresh sessions"
 
     # 1. Enter session detail -> open right panel -> open create modal -> strict 3-layer history.back()
     page.click(f'.session-item[data-id="{sid1_full}"]')

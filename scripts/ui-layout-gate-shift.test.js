@@ -360,24 +360,9 @@ with sync_playwright() as p:
         for idx in range(len(rail_0["tabs"])):
             assert_box_same(rail_0["tabs"][idx], rail_cur["tabs"][idx], f"web-rail-tab-{idx}-on-{mtab}")
 
-    # 2c. Room scope strip (all <-> groups <-> direct) zero #session-list-region Y shift
-    scope_0 = page.evaluate("""() => ({
-        strip: document.getElementById('room-scope-strip').getBoundingClientRect(),
-        list: document.getElementById('session-list-region').getBoundingClientRect(),
-        btns: Array.from(document.querySelectorAll('.room-scope-btn')).map(b => b.getBoundingClientRect()),
-    })""")
-    for sc in ("groups", "direct", "all"):
-        page.click(f'.room-scope-btn[data-scope="{sc}"]')
-        page.wait_for_timeout(50)
-        scope_cur = page.evaluate("""() => ({
-            strip: document.getElementById('room-scope-strip').getBoundingClientRect(),
-            list: document.getElementById('session-list-region').getBoundingClientRect(),
-            btns: Array.from(document.querySelectorAll('.room-scope-btn')).map(b => b.getBoundingClientRect()),
-        })""")
-        assert_box_same(scope_0["strip"], scope_cur["strip"], f"web-scope-strip-{sc}")
-        assert_box_same(scope_0["list"], scope_cur["list"], f"web-session-list-{sc}", ("y", "width"))
-        for idx in range(len(scope_0["btns"])):
-            assert_box_same(scope_0["btns"][idx], scope_cur["btns"][idx], f"web-scope-btn-{idx}-on-{sc}")
+    # 2c. Room scope strip stays hidden in preview
+    assert page.locator('#room-scope-strip').count() == 0, "room-scope-strip must stay hidden in preview"
+    assert page.locator('.room-scope-btn').count() == 0, "room-scope-btn must stay hidden in preview"
 
     # 2d. RTT popover & Probe button locked width + zero timeline teardown + real hit-test visibility
     page.evaluate("() => { window.__tlBeforeRttShift = document.getElementById('timeline-region'); }")

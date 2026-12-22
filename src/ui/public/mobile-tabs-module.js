@@ -50,7 +50,6 @@ export function renderAskUserQuestionCardMarkup(
         <div class="ask-durable-caller">
           <span class="status-dot ${isPending ? "status-running" : "status-ready"}" aria-hidden="true"></span>
           <span class="ask-durable-agent">@${esc(caller)}</span>
-          ${q.roomId ? `<span class="room-fui-badge">${esc(q.roomId)}</span>` : ""}
         </div>
         <div class="ask-durable-head-right">
           <span class="ask-durable-badge${isPending ? " is-gold" : ""}">${esc(statusLabel)}</span>
@@ -148,9 +147,6 @@ export function renderMobileQuickAddPopoverMarkup({
   const c = copy || {};
   return `
     <div class="combo-popover mobile-quick-add-popover" role="menu" data-combo-popover="mobile-quick-add">
-      <button type="button" class="topbar-more-item" data-action="room-open-create-modal">
-        <span class="topbar-more-item-main">${icons.layers || icons.plus || "+"}<span>${esc(c.quickNewRoom || "New Group Room")}</span></span>
-      </button>
       <button type="button" class="topbar-more-item" data-action="open-create">
         <span class="topbar-more-item-main">${icons.plus || "+"}<span>${esc(c.quickNewDirect || "New Direct Chat")}</span></span>
       </button>
@@ -631,7 +627,7 @@ function buildContactsCatalog({
         (e.installed && (e.desktopInstalled || e.issue === "not_running" || e.activationMode === "needs_desktop_open"))
     );
   const externalContacts = devList.filter((d) => d?.contactType === "contact");
-  const roomList = Array.isArray(rooms) ? rooms : [];
+  const roomList = [];
   const botList = sortBotsByRecent(bots);
   const readyEngines = allEngines.filter(isEngineReady);
   const stoppedEngines = allEngines.filter(isEngineStoppedInstalled);
@@ -646,11 +642,6 @@ function buildContactsCatalog({
     const id = String(contact?.deviceId || "").trim();
     if (!id) continue;
     entries.push({ key: `ext:${id}`, kind: "external", data: contact });
-  }
-  for (const room of roomList) {
-    const id = String(room?.id || "").trim();
-    if (!id) continue;
-    entries.push({ key: `room:${id}`, kind: "room", data: room });
   }
   for (const eng of readyEngines) {
     entries.push({ key: `engine:${eng.engine}`, kind: "engine-ready", data: eng });
@@ -750,7 +741,6 @@ export function renderDesktopContactDetailMarkup({
           <div class="contact-detail-sub">${esc(c.noInstalledEnginesHint || "No installed AI engines available")}</div>
           <div class="contact-detail-actions">
             <button type="button" class="btn btn-gold" data-action="open-add-external-contact-modal">${icons.plus || "+"}<span>${esc(c.addExternalContactBtn || "Add")}</span></button>
-            <button type="button" class="btn" data-action="room-open-create-modal">${icons.plus || "+"}<span>${esc(c.newRoomBtn || "Room")}</span></button>
           </div>
         </div>
       </div>
@@ -805,26 +795,8 @@ export function renderDesktopContactDetailMarkup({
     ];
     actionsHtml = `
       <button type="button" class="btn btn-gold" data-action="contact-direct-chat" data-device-id="${esc(contact.deviceId || "")}">${icons.messageSquare || ""}<span>${esc(c.startDirectBtn || "Chat")}</span></button>
-      <button type="button" class="btn" data-action="contact-add-to-room" data-device-id="${esc(contact.deviceId || "")}">${icons.plus || ""}<span>${esc(c.addToRoomBtn || "To Room")}</span></button>
       <button type="button" class="btn" data-action="edit-external-contact" data-device-id="${esc(contact.deviceId || "")}">${icons.settings || icons.sliders || ""}<span>${esc(c.externalContactEdit || "Edit")}</span></button>
       <button type="button" class="btn btn-ghost contact-detail-danger-btn" data-action="remove-external-contact" data-device-id="${esc(contact.deviceId || "")}">${icons.trash || ""}<span>${esc(c.deleteBtn || "Delete")}</span></button>
-    `;
-  } else if (entry.kind === "room") {
-    const r = entry.data;
-    const mCount = Number(r.memberCount || 0);
-    const mText = (c.memberCountLabel || "{n} members").replace("{n}", String(mCount));
-    const isExtRoom = r.roomOrigin === "external";
-    avatarHtml = `<div class="contact-detail-avatar is-room"><span class="room-avatar-grid" aria-hidden="true"><span></span><span></span><span></span><span></span></span></div>`;
-    titleText = r.title || r.id;
-    subtitleText = isExtRoom ? c.externalRoomTag || "External Group" : c.contactsRoomsTag || "Collab Rooms";
-    statusDotClass = "status-ready";
-    infoRows = [
-      { label: c.contactsRoomsTag || "Collab Rooms", value: mText },
-      { label: "ID", value: String(r.id || ""), mono: true },
-      { label: "CWD", value: String(r.cwd || ""), mono: true },
-    ];
-    actionsHtml = `
-      <button type="button" class="btn btn-gold" data-action="room-select" data-room-id="${esc(r.id)}">${icons.messageSquare || ""}<span>${esc(c.openRoomBtn || "Open")}</span></button>
     `;
   } else if (entry.kind === "bot") {
     const bot = entry.data;
@@ -1152,41 +1124,9 @@ export function renderMobileContactsTabMarkup({
                         <div class="mobile-contact-actions">
                           <button type="button" class="btn btn-ghost btn-icon btn-compact" data-action="edit-external-contact" data-device-id="${esc(contact.deviceId || "")}" title="${esc(c.externalContactEdit || "Edit contact")}" aria-label="${esc(c.externalContactEdit || "Edit contact")}">${icons.settings || icons.sliders || "..."}</button>
                           <button type="button" class="btn btn-gold btn-compact" data-action="contact-direct-chat" data-device-id="${esc(contact.deviceId || "")}">${esc(c.directChatBtn || "Chat")}</button>
-                          <button type="button" class="btn btn-ghost btn-compact" data-action="contact-add-to-room" data-device-id="${esc(contact.deviceId || "")}">${esc(c.addToRoomBtn || "To Room")}</button>
                           <button type="button" class="btn btn-ghost btn-icon btn-compact" data-action="remove-external-contact" data-device-id="${esc(contact.deviceId || "")}" title="${esc(c.deleteBtn || "Delete")}" aria-label="${esc(c.deleteBtn || "Delete")}">${icons.trash || "×"}</button>
                         </div>
                       </div>
-                    `;
-                  })
-                  .join("")
-          }
-        </div>
-      </section>
-
-      <section class="mobile-tab-section">
-        <div class="mobile-tab-sec-head">
-          <span class="room-section-tag">[ ${esc(c.contactsRoomsTag || "Collab Rooms")} · ${rooms.length} ]</span>
-          <button type="button" class="btn btn-gold btn-compact" data-action="room-open-create-modal" title="${esc(c.newRoomBtn || "Room")}" aria-label="${esc(c.newRoomBtn || "Room")}">${icons.plus || "+"}<span>${esc(c.newRoomBtn || "Room")}</span></button>
-        </div>
-        <div class="mobile-tab-cards">
-          ${
-            rooms.length === 0
-              ? `<div class="mobile-tab-empty">${esc(c.emptyRoomsTitle || "No rooms yet")}</div>`
-              : rooms
-                  .map((r) => {
-                    const mCount = Number(r.memberCount || 0);
-                    const mText = (c.memberCountLabel || "{n} members").replace("{n}", String(mCount));
-                    const isExtRoom = r.roomOrigin === "external";
-                    const roomKey = `room:${String(r.id || "").trim()}`;
-                    return `
-                      <button type="button" class="mobile-contact-row${isKeySelected(roomKey)}" data-contact-key="${esc(roomKey)}" data-action="room-select" data-room-id="${esc(r.id)}">
-                        <span class="room-avatar-grid" aria-hidden="true"><span></span><span></span><span></span><span></span></span>
-                        <span class="mobile-contact-body">
-                          <span class="mobile-contact-title">${esc(r.title || r.id)}</span>
-                          <span class="mobile-contact-meta">${isExtRoom ? `${esc(c.externalRoomTag || "External Group")} · ` : ""}${esc(mText)}</span>
-                        </span>
-                        <span class="btn btn-ghost btn-compact">${esc(c.openRoomBtn || "Open")}</span>
-                      </button>
                     `;
                   })
                   .join("")
@@ -1257,42 +1197,6 @@ export function renderMobileAutomationTabMarkup({
                       icons,
                       formatRelativeTime,
                     })
-                  )
-                  .join("")
-          }
-        </div>
-      </section>
-
-      <section class="mobile-tab-section">
-        <div class="mobile-tab-sec-head">
-          <span class="room-section-tag">[ ${esc(c.automationTriggersTag || "Trigger Rules")} · ${triggerItems.length} ]</span>
-        </div>
-        <div class="mobile-tab-cards">
-          ${
-            triggerItems.length === 0
-              ? `<div class="mobile-tab-empty">${esc(c.automationEmptyTriggers || "No trigger rules yet")}</div>`
-              : triggerItems
-                  .map(
-                    ({ room, trigger }) => `
-                      <div class="room-trigger-card${trigger.enabled ? "" : " is-disabled"}" data-trigger-id="${esc(trigger.id)}">
-                        <div class="room-trigger-row-top">
-                          <span class="room-trigger-name">${esc(trigger.name)}</span>
-                          <button
-                            type="button"
-                            class="room-switch-btn${trigger.enabled ? " is-on" : ""}"
-                            data-action="room-toggle-trigger"
-                            data-room-id="${esc(room.id)}"
-                            data-trigger-id="${esc(trigger.id)}"
-                            data-next-enabled="${trigger.enabled ? "0" : "1"}"
-                            aria-pressed="${trigger.enabled ? "true" : "false"}"
-                          ><span class="room-switch-knob"></span></button>
-                        </div>
-                        <div class="room-trigger-row-bot">
-                          <span class="room-fui-badge">${esc(room.title || room.id)}</span>
-                          <span class="room-trigger-meta">${esc(trigger.triggerType)} · #${Number(trigger.fireCount || 0)}</span>
-                        </div>
-                      </div>
-                    `
                   )
                   .join("")
           }

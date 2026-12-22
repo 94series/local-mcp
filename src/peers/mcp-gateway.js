@@ -210,11 +210,6 @@ function classifyExternalContactToolCall(toolName, safeArgs) {
 
   if (name === "agent_notify") {
     const action = typeof safeArgs.action === "string" ? safeArgs.action.trim().toLowerCase() : "";
-    if (action === "room_read" || action === "room_post") {
-      delete safeArgs.cwd;
-      delete safeArgs.workspace;
-      return { allowed: true, reason: "" };
-    }
     return {
       allowed: false,
       reason: `agent_notify action '${action || "unknown"}' is blocked for external contacts.`,
@@ -2715,13 +2710,7 @@ export function createPeerMcpGateway({
     }
     if (resolved.permission === "readonly") {
       const check = isUiRequestAllowedInReadonly(req.method, url.pathname);
-      const extRoomPostAllowed =
-        !check.allowed &&
-        resolved.localRecord?.contactType === "contact" &&
-        !config?.state?.readOnly &&
-        req.method === "POST" &&
-        /^\/api\/ui\/rooms\/[^/]+\/messages$/.test(url.pathname);
-      if (!check.allowed && !extRoomPostAllowed) {
+      if (!check.allowed) {
         sendJson(res, 403, {
           ok: false,
           code: "PEER_PERMISSION_DENIED",

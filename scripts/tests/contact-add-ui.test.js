@@ -199,15 +199,13 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
         await route.fulfill({ response, json: body });
     });
     if (width === 375) {
-      await page.route("**/api/ui/rooms", async (route) => {
-        if (holdRoomsRefresh && route.request().method() === "GET") {
+      await page.route("**/api/ui/bot-templates", async (route) => {
+        if (route.request().method() === "GET" && holdRoomsRefresh) {
           holdRoomsRefresh = false;
           notifyRoomsRefresh();
           await new Promise((resolve) => { releaseRoomsRefresh = resolve; });
+          return route.continue();
         }
-        return route.continue();
-      });
-      await page.route("**/api/ui/bot-templates", async (route) => {
         if (route.request().method() !== "POST") return route.continue();
         templateBody = route.request().postDataJSON();
         await route.fulfill({ json: { ok: true, template: { name: templateBody.name } } });
@@ -305,7 +303,7 @@ test("contact invite preview and confirmation fit seven viewports", { timeout: 1
       assert.equal(await template.locator("#tpl-sandbox, #tpl-mounts, #tpl-policy, #tpl-ack, #tpl-role").count(), 0);
       await template.locator("#tpl-name").fill("Test Bot");
       await template.locator("#tpl-engine").selectOption("claude");
-      const roomsRefreshed = page.waitForResponse((response) => response.url().endsWith("/api/ui/rooms") && response.request().method() === "GET");
+      const roomsRefreshed = page.waitForResponse((response) => response.url().endsWith("/api/ui/bot-templates") && response.request().method() === "GET");
       releaseRoomsRefresh();
       await roomsRefreshed;
       await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));

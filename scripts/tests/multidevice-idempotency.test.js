@@ -205,16 +205,13 @@ test("multi-device persistent idempotency survives concurrent retries and backen
         { "X-Idempotency-Key": "cm-room-001" }
       ),
     ]);
-    assert.equal(r1.status, 200);
-    assert.equal(r2.status, 200);
-    assert.equal(r1.data.message.seq, r2.data.message.seq);
-    assert.equal(r1.data.message.clientMsgId, "cm-room-001");
-    assert.equal(srv1.roomService.getRoomDetail(room.id).messages.length, 1);
+    assert.equal(r1.status, 404);
+    assert.equal(r2.status, 404);
+    assert.equal(srv1.roomService.getRoomDetail(room.id).messages.length, 0);
 
     // 3. Simulate backend reload / restart (fresh in-memory caches, same SQLite DB)
     const createdSessionKey = c1.data.sessionKey;
     const roomId = room.id;
-    const roomSeq = r1.data.message.seq;
     await srv1.close();
     srv1 = null;
 
@@ -239,15 +236,14 @@ test("multi-device persistent idempotency survives concurrent retries and backen
       assert.equal(c3.data.sessionKey, createdSessionKey);
       assert.equal(dispatchCalls, 1);
 
-      // Replaying room message after reload hits SQLite unique client_msg_id without creating seq 2
+      // Room HTTP routes stay disabled (404) after reload while legacy room rows remain intact
       const r3 = await postJson(srv2, `/api/ui/rooms/${encodeURIComponent(roomId)}/messages`, {
         content: "hello room",
         clientMsgId: "cm-room-001",
       });
-      assert.equal(r3.status, 200);
-      assert.equal(r3.data.deduplicated, true);
-      assert.equal(r3.data.message.seq, roomSeq);
-      assert.equal(srv2.roomService.getRoomDetail(roomId).messages.length, 1);
+      assert.equal(r3.status, 404);
+      assert.equal(srv2.roomService.getRoomDetail(roomId).room.title, "Idemp Room");
+      assert.equal(srv2.roomService.getRoomDetail(roomId).messages.length, 0);
       assert.equal(pushCalls, 0);
     } finally {
       await srv2.close();

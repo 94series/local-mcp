@@ -678,10 +678,23 @@ test("uploaded .webp in .local-mcp-uploads serves HTTP 200 image/webp across att
     uploadedOctetWebp = (await up2.json()).attachment;
     assert.equal(uploadedOctetWebp.mimeType, "image/webp", "Extension inference must fix empty/octet-stream MIME for .webp");
 
-    // 3. Group chat upload (sessionId=room:<roomId>, no explicit cwd -> resolves room.cwd)
+    // 3. Preview hides group rooms: sessionId=room:<roomId> without explicit cwd must not resolve room.cwd,
+    //    while passing explicit cwd still stores inside <repoDir>/.local-mcp-uploads/ and survives cold restart.
     const createdRoom = inst1.router.roomService.createRoom({ title: "Media Room", cwd: repoDir });
+    const upRoomNoCwd = await fetch(
+      `${baseUrl1}/api/ui/attachments/upload?sessionId=${encodeURIComponent(`room:${createdRoom.room.id}`)}&name=room-fallback.webp&mime=image/webp`,
+      {
+        method: "POST",
+        headers: { ...hdrs, "Content-Type": "image/webp" },
+        body: webpPayload,
+      }
+    );
+    assert.equal(upRoomNoCwd.status, 200);
+    const roomFallbackAtt = (await upRoomNoCwd.json()).attachment;
+    assert.ok(!roomFallbackAtt.path.startsWith(path.join(repoDir, WORKSPACE_UPLOADS_DIRNAME)));
+
     const upRoom = await fetch(
-      `${baseUrl1}/api/ui/attachments/upload?sessionId=${encodeURIComponent(`room:${createdRoom.room.id}`)}&name=room-shot.webp&mime=image/webp`,
+      `${baseUrl1}/api/ui/attachments/upload?sessionId=${encodeURIComponent(`room:${createdRoom.room.id}`)}&cwd=${encodeURIComponent(repoDir)}&name=room-shot.webp&mime=image/webp`,
       {
         method: "POST",
         headers: { ...hdrs, "Content-Type": "image/webp" },

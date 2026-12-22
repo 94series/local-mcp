@@ -165,7 +165,7 @@ export function GroupMeshModal({ open, initialTab = "ask", onClose, api, rCopy =
                 onClick={() => api?.invoke("openWorkbenchTab", { tab: tab === "ask" ? "automation" : "messages" })}
               >
                 <ExternalLink size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />
-                <span>{rCopy.openRoomBtn || "Workbench"}</span>
+                <span>{rCopy.tabMessages || "Workbench"}</span>
               </Button>
             )}
             <button

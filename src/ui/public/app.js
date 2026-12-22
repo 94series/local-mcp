@@ -1355,7 +1355,10 @@ const state = {
   shellCompletions: null,
   shellLoading: false,
   quoteText: "",
-  listScope: localStorage.getItem("lmcp_ui_list_scope") || "all",
+  listScope: (() => {
+    const raw = localStorage.getItem("lmcp_ui_list_scope") || "all";
+    return raw === "groups" ? "all" : raw;
+  })(),
   rooms: [],
   botTemplates: [],
   activeRoomId: "",
@@ -1699,7 +1702,9 @@ function applyBootSnapshotToState(snap, { routeDeviceId = "", hasPendingRoute = 
   if (snap.hasMore !== undefined) state.hasMore = Boolean(snap.hasMore);
   if (snap.nextOffset !== undefined) state.nextOffset = Number(snap.nextOffset || 0) || 0;
   if (Array.isArray(snap.sessions)) state.sessions = snap.sessions;
-  if (Array.isArray(snap.rooms)) state.rooms = snap.rooms;
+  state.rooms = [];
+  state.activeRoomId = "";
+  state.activeRoomDetail = null;
   if (Array.isArray(snap.botTemplates)) state.botTemplates = snap.botTemplates;
   if (Array.isArray(snap.pendingQuestions)) state.pendingQuestions = snap.pendingQuestions;
   if (snap.pendingQuestionCount !== undefined) {
@@ -1724,13 +1729,7 @@ function applyBootSnapshotToState(snap, { routeDeviceId = "", hasPendingRoute = 
       }
     }
   }
-  if (Array.isArray(snap.roomDetails)) {
-    for (const rd of snap.roomDetails) {
-      if (rd?.room?.id && !roomDetailCache.has(rd.room.id)) {
-        putRoomDetailCache(rd.room.id, rd);
-      }
-    }
-  }
+  // Preview hides rooms; keep roomDetails cache unused.
 
   if (hasPendingRoute && state.pendingRoute?.sessionId) {
     const coldTarget = resolveColdDeepLinkTarget({
@@ -1774,7 +1773,6 @@ function applyBootSnapshotToState(snap, { routeDeviceId = "", hasPendingRoute = 
   }
   return Boolean(
     (snap.sessions && snap.sessions.length > 0) ||
-      (snap.rooms && snap.rooms.length > 0) ||
       snap.serverName ||
       snap.hostDeviceId
   );
@@ -1787,8 +1785,7 @@ function persistBootSnapshotNow() {
   if (
     !state.serverName &&
     !state.hostDeviceId &&
-    (!Array.isArray(state.sessions) || state.sessions.length === 0) &&
-    (!Array.isArray(state.rooms) || state.rooms.length === 0)
+    (!Array.isArray(state.sessions) || state.sessions.length === 0)
   ) {
     return false;
   }
@@ -1811,7 +1808,7 @@ function persistBootSnapshotNow() {
     hasMore: state.hasMore,
     nextOffset: state.nextOffset,
     sessions: state.sessions,
-    rooms: state.rooms,
+    rooms: [],
     botTemplates: state.botTemplates,
     pendingQuestions: state.pendingQuestions,
     pendingQuestionCount: state.pendingQuestionCount,
@@ -1819,7 +1816,7 @@ function persistBootSnapshotNow() {
     peersDevices: state.peersDevices,
     peersSelf: state.peersSelf,
     detailEntries: Array.from(detailCache.entries()),
-    roomDetailEntries: Array.from(roomDetailCache.entries()),
+    roomDetailEntries: [],
   });
 }
 
@@ -10051,7 +10048,10 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
     void refreshModelsCatalog({ refresh: false });
   }
   state.projects = boot.data.projects || [];
-  if (Array.isArray(boot.data.rooms)) state.rooms = boot.data.rooms;
+  state.rooms = [];
+  state.activeRoomId = "";
+  state.activeRoomDetail = null;
+  state.returnToRoomId = "";
   if (Array.isArray(boot.data.botTemplates)) state.botTemplates = boot.data.botTemplates;
   if (Array.isArray(boot.data.pendingQuestions)) {
     state.pendingQuestions = boot.data.pendingQuestions;
@@ -10064,9 +10064,6 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
     state.pendingQuestionCount = Number(boot.data.pendingQuestionCount || 0);
   }
   if (boot.data.globalPolicy) state.globalPolicy = boot.data.globalPolicy;
-  if (initial && state.mobileTab === "automation") {
-    void loadAllRoomTriggersForAutomation();
-  }
   if (seq === listLoadSeq || state.sessions.length === 0) {
     const hostId = hostUiDeviceId() || "local";
     const hostMeta = getDeviceMetaById(hostId);
@@ -15402,65 +15399,11 @@ async function handleLiveServerMessage(msg) {
     void refreshBotList();
     return;
   }
-  if (
-    typeof msg.type === "string" &&
-    (msg.type.startsWith("room_") || msg.type === "bot_templates_updated")
-  ) {
-    if (msg.type === "room_deleted" || (msg.type === "room_updated" && msg.action === "deleted")) {
-      const delId = String(msg.roomId || "").trim();
-      if (delId) {
-        state.rooms = (state.rooms || []).filter((r) => r.id !== delId);
-        if (state.activeRoomId === delId) {
-          state.activeRoomId = "";
-          state.activeRoomDetail = null;
-          state.roomRenamingId = "";
-          state.roomDeleteConfirmId = "";
-          state.rightPanelOpen = false;
-          state.mobileDetailOpen = false;
-          render();
-          return;
-        }
-      }
-      void refreshRoomsList({ silent: true });
-      return;
-    }
-    if (msg.type === "room_message" && msg.roomId) {
-      const sseCid = String(msg.clientMsgId || msg.message?.clientMsgId || "").trim();
-      if (sseCid) {
-        const curOpts = getRoomOptimisticMessages(msg.roomId);
-        if (curOpts.some((m) => m && m.clientMsgId === sseCid)) {
-          state.roomOptimisticMsgsById.set(
-            msg.roomId,
-            curOpts.filter((m) => m && m.clientMsgId !== sseCid)
-          );
-        }
-        const pendingEntry = state.pendingRoomClientMsgById.get(msg.roomId);
-        if (pendingEntry && pendingEntry.clientMsgId === sseCid) {
-          state.pendingRoomClientMsgById.delete(msg.roomId);
-          if (pendingEntry.restoredDraft) {
-            clearRestoredRoomDraftIfUntouched(msg.roomId, pendingEntry.restoredDraft);
-          }
-        }
-      }
-      if (msg.message && state.activeRoomId === msg.roomId && state.activeRoomDetail?.room) {
-        const curMsgs = Array.isArray(state.activeRoomDetail.messages) ? state.activeRoomDetail.messages : [];
-        const msgSeq = msg.message.seq;
-        const already = curMsgs.some(
-          (m) => (msgSeq !== undefined && m.seq === msgSeq) || (sseCid && String(m.clientMsgId || "").trim() === sseCid)
-        );
-        if (!already) {
-          state.activeRoomDetail = {
-            ...state.activeRoomDetail,
-            messages: [...curMsgs, msg.message],
-          };
-          patchDetailPaneOnly();
-        }
-      }
-    }
-    void refreshRoomsList({ silent: true });
-    if (state.activeRoomId && (!msg.roomId || msg.roomId === state.activeRoomId)) {
-      void loadRoomDetailById(state.activeRoomId, { silent: true });
-    }
+  if (msg.type === "bot_templates_updated") {
+    void refreshBotTemplates({ silent: true });
+    return;
+  }
+  if (typeof msg.type === "string" && msg.type.startsWith("room_")) {
     return;
   }
   if (msg.type === "question_created" || msg.type === "question_answered") {
@@ -15641,18 +15584,7 @@ async function refreshPendingQuestions({ silent = false } = {}) {
 }
 
 async function loadAllRoomTriggersForAutomation() {
-  const rooms = Array.isArray(state.rooms) ? state.rooms.slice(0, 12) : [];
-  await Promise.allSettled(
-    rooms.map(async (r) => {
-      const res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(r.id)}/triggers`);
-      if (res.ok && Array.isArray(res.data?.triggers)) {
-        state.allRoomsTriggers.set(r.id, res.data.triggers);
-      }
-    })
-  );
-  if (state.mobileTab === "me" && state.meSubView === "automation") {
-    patchSessionListOnly({ force: true });
-  }
+  return;
 }
 
 function hasAnyUpdateAvailable() {
@@ -15735,22 +15667,12 @@ function roomCopy() {
   return wbCopy().rooms || {};
 }
 
-async function refreshRoomsList({ silent = false } = {}) {
+async function refreshBotTemplates({ silent = false } = {}) {
   try {
-    const res = await apiFetch("/api/ui/rooms");
+    const res = await apiFetch("/api/ui/bot-templates");
     if (!res.ok) return;
-    if (Array.isArray(res.data?.rooms)) state.rooms = res.data.rooms;
     if (Array.isArray(res.data?.templates)) state.botTemplates = res.data.templates;
-    const scopeSlot = document.getElementById("room-scope-slot");
-    if (scopeSlot) {
-      scopeSlot.innerHTML = renderRoomScopeBarMarkup({
-        scope: state.listScope,
-        roomCount: state.rooms.length,
-        copy: roomCopy(),
-        icons: ICONS,
-      });
-    }
-    patchSessionListOnly({ force: true });
+    if (state.mobileTab === "contacts") patchSessionListOnly({ force: true });
     schedulePersistBootSnapshot();
     if (!silent && state.roomModal === "templates") {
       const currentList = document.querySelector(".room-modal-card .room-tpl-list");
@@ -15761,6 +15683,13 @@ async function refreshRoomsList({ silent = false } = {}) {
       else render();
     }
   } catch {}
+}
+
+async function refreshRoomsList({ silent = false } = {}) {
+  state.rooms = [];
+  if (!silent && state.roomModal === "templates") {
+    await refreshBotTemplates({ silent });
+  }
 }
 
 function resolveRoomSelfDeviceId() {
@@ -15902,112 +15831,11 @@ async function updateRoomMemberCwd(rid, mid, rawCwd) {
 }
 
 async function loadRoomDetailById(roomId, { silent = false } = {}) {
-  const cleanId = String(roomId || "").trim();
-  const deviceAtStart = activeUiDeviceId();
-  if (!cleanId) return null;
-  let res = null;
-  try {
-    res = await apiFetch(`/api/ui/rooms/${encodeURIComponent(cleanId)}`);
-  } catch {
-    if (!silent) pushToast("Room load failed", true);
-    return null;
-  }
-  if (activeUiDeviceId() !== deviceAtStart) return null;
-  if (!res.ok) {
-    if (!silent) pushToast(res.data?.error || "Room load failed", true);
-    return null;
-  }
-  const detailObj = {
-    room: res.data.room,
-    members: res.data.members || [],
-    messages: res.data.messages || [],
-    triggers: res.data.triggers || [],
-    activeChains: res.data.activeChains || [],
-  };
-  putRoomDetailCache(cleanId, detailObj);
-  if (state.activeRoomId === cleanId) {
-    const serverMsgs = Array.isArray(detailObj.messages) ? detailObj.messages : [];
-    const confirmedRoomCids = new Set(
-      serverMsgs.map((m) => String(m?.clientMsgId || "").trim()).filter(Boolean)
-    );
-    if (confirmedRoomCids.size > 0) {
-      const curOpts = getRoomOptimisticMessages(cleanId);
-      const nextOpts = curOpts.filter((m) => !m?.clientMsgId || !confirmedRoomCids.has(String(m.clientMsgId).trim()));
-      if (nextOpts.length !== curOpts.length) {
-        state.roomOptimisticMsgsById.set(cleanId, nextOpts);
-      }
-    }
-    state.activeRoomDetail = detailObj;
-    const idx = state.rooms.findIndex((r) => r.id === cleanId);
-    if (idx >= 0 && res.data.room) state.rooms[idx] = res.data.room;
-    else if (res.data.room) state.rooms.unshift(res.data.room);
-    patchDetailPaneOnly();
-    if (state.rightPanelOpen) patchRightPane();
-    patchSessionListOnly({ force: true });
-    const seenDevices = new Set();
-    for (const m of detailObj.members || []) {
-      const devId = String(m?.deviceId || "").trim();
-      if (seenDevices.has(devId)) continue;
-      seenDevices.add(devId);
-      void ensureRoomDeviceProjectsLoaded(devId, { renderAfter: true });
-    }
-  }
-  schedulePersistBootSnapshot();
-  return res.data;
+  return null;
 }
 
 async function selectRoomById(roomId) {
-  const cleanId = String(roomId || "").trim();
-  if (!cleanId) return;
-  if (state.roomSending && state.roomSendingId && state.roomSendingId !== cleanId) {
-    state.roomSending = false;
-    state.roomSendingId = "";
-  }
-  state.activeRoomId = cleanId;
-  state.selectedId = "";
-  state.activeDetail = null;
-  state.returnToRoomId = "";
-  state.roomMasterMenuOpen = false;
-  state.roomMentionOpen = false;
-  state.roomComposerPopover = "";
-  state.roomPopoverFromPlus = false;
-  state.roomMentionQuery = "";
-  state.roomSkillQuery = "";
-  state.roomPopoverActiveIndex = 0;
-  state.roomRenamingId = "";
-  state.roomDeleteConfirmId = "";
-  state.roomClearConfirmId = "";
-  state.roomLeaveConfirmId = "";
-  state.roomSelectedMemberId = "";
-  state.roomMemberSearch = "";
-  state.roomMembersExpanded = false;
-  state.roomEditingAnnouncement = false;
-  state.roomEditingNickname = false;
-  state.roomAddingHuman = false;
-  state.roomSearchOpen = false;
-  state.roomSearchQuery = "";
-  state.roomAnnouncementExpanded = false;
-  state.tabletDrawerOpen = false;
-  state.mobileDetailOpen = true;
-  const cachedRoom = getRoomDetailCache(cleanId);
-  if (cachedRoom) {
-    state.activeRoomDetail = cachedRoom;
-    patchDetailPaneOnly();
-    await loadRoomDetailById(cleanId, { silent: true });
-    return;
-  }
-  if (!state.activeRoomDetail || state.activeRoomDetail.room?.id !== cleanId) {
-    const summary = state.rooms.find((r) => r.id === cleanId);
-    state.activeRoomDetail = {
-      room: summary || { id: cleanId, title: cleanId },
-      members: [],
-      messages: [],
-      triggers: [],
-      activeChains: [],
-    };
-  }
-  patchDetailPaneOnly();
-  await loadRoomDetailById(cleanId);
+  return;
 }
 
 function getRoomSkills(rid) {
@@ -20672,11 +20500,6 @@ function renderDetailHeaderInnerMarkup(detail, { stableTelemetry = false } = {})
       ${
         state.pcSidebarCollapsed
           ? `<button type="button" class="btn btn-icon pc-collapse-btn" data-action="toggle-pc-sidebar" data-tip="${esc(UI_COPY.nav.expandSidebar)}" aria-label="${esc(UI_COPY.nav.expandSidebar)}">${ICONS.sidebar}</button>`
-          : ""
-      }
-      ${
-        state.returnToRoomId
-          ? `<button type="button" class="btn btn-compact room-return-btn" data-action="room-return-from-drilldown">${ICONS.back}<span>${esc(roomCopy().returnToRoomBtn || "Back to Room")}</span></button>`
           : ""
       }
       ${(() => {
@@ -26494,15 +26317,8 @@ async function refreshExternalBotDetail(detail) {
       detail.tools = nextTools;
       if (detail.status === "active") {
         if (detail.guide) { detail.guide = ""; detail.expiresAt = null; changed = true; }
-        if (detail.rooms === null) {
-          const rooms = await apiFetch("/api/ui/rooms");
-          if (state.externalBotDetail !== detail || isRemoteDeviceSelected() || (deviceId && (state.activeDeviceId || state.deviceId || "") !== deviceId)) return;
-          if (rooms.ok && Array.isArray(rooms.data?.rooms)) {
-            detail.rooms = rooms.data.rooms.filter((room) => typeof room?.id === "string" && room.id);
-            changed = true;
-          }
-        }
-      } else if (detail.rooms !== null) {
+      }
+      if (detail.rooms !== null) {
         detail.rooms = null;
         changed = true;
       }
@@ -26707,7 +26523,7 @@ function renderModalsMarkup() {
           <div class="modal-head hg-hatch"><div class="modal-head-left"><h3 class="modal-title">${esc(externalDetail?.name || (external ? c.externalBotCreate : chat ? chat.name : d ? (d.botId ? c.botEdit || "Edit Bot" : state.botCreateView === "import" ? c.botImportTitle || "Import a bot" : state.botCreateView === "templates" ? c.botBrowseTemplates || "Browse 24 templates" : c.botCreate || "Create Bot") : c.botsTitle || "My Bots"))}</h3></div>
             <button type="button" class="btn btn-icon btn-compact" data-action="close-modals" aria-label="${esc(c.cancelBtn || "Cancel")}" ${state.botSaving ? "disabled" : ""}>${ICONS.close}</button>
           </div>
-          ${externalDetail ? `<div class="modal-body"><div class="field-group"><span class="field-label">${esc(c.externalBotStatus)}</span><span role="status">${esc(externalDetail.loading ? c.externalBotUnknown : externalStatus[externalDetail.status] || c.externalBotUnknown)}${externalDetail.status === "active" && typeof externalDetail.online === "boolean" ? ` · ${esc(externalDetail.online ? c.externalBotOnline : c.externalBotOffline)}` : ""}</span></div>${externalDetail.transports?.length ? `<div class="field-group"><span class="field-label">${esc(c.externalBotAdapters)}</span><span>${esc(externalDetail.transports.join(", "))}</span></div>` : ""}${externalDetail.tools?.length ? `<div class="field-group"><span class="field-label">${esc(c.externalBotTools)}</span><span>${esc(externalDetail.tools.join(", "))}</span></div>` : ""}${externalDetail.guide ? `<div class="field-group"><label class="field-label" for="external-bot-guide">${esc(c.externalBotGuide)}</label><span class="field-hint">${esc(c.externalBotGuideWarning)}</span>${externalDetail.expiresAt ? `<span class="field-hint">${esc((UI_COPY.share.metaExpires || "Expires {time}").replace("{time}", new Date(externalDetail.expiresAt).toLocaleString()))}</span>` : ""}<textarea id="external-bot-guide" class="field-input field-textarea" rows="5" readonly>${esc(externalDetail.guide)}</textarea><button type="button" class="btn btn-gold" data-action="copy-external-bot-guide">${esc(c.externalBotCopyGuide)}</button></div>` : ""}${externalDetail.status === "active" ? externalDetail.rooms === null ? `<span>${esc(c.botUnavailable)}</span>` : externalDetail.rooms.length ? `<form id="external-bot-add-room-form" class="field-group"><label class="field-label" for="external-bot-room">${esc(c.externalBotGroup)}</label><select id="external-bot-room" class="field-input" name="roomId" required>${externalDetail.rooms.map((room) => `<option value="${esc(room.id)}">${esc(room.title || room.id)}</option>`).join("")}</select><button type="submit" class="btn btn-gold" ${state.botSaving ? "disabled" : ""}>${esc(c.addToRoomBtn)}</button></form>` : `<span>${esc(c.emptyRoomsTitle)}</span>` : ""}<div class="field-group" style="display:flex;flex-wrap:wrap;gap:8px;flex-direction:row"><button type="button" class="btn btn-compact" data-action="external-bot-reset" ${state.botSaving ? "disabled" : ""}>${esc(c.externalBotReset)}</button>${externalDetail.status !== "revoked" ? `<button type="button" class="btn btn-compact" data-action="external-bot-revoke" ${state.botSaving ? "disabled" : ""}>${esc(c.externalBotRevoke)}</button>` : ""}</div></div><div class="modal-foot"><button type="button" class="btn" data-action="close-modals" ${state.botSaving ? "disabled" : ""}>${esc(c.cancelBtn)}</button></div>` : external?.guide ? `<div class="modal-body"><div class="field-group"><label class="field-label" for="external-bot-guide">${esc(c.externalBotGuide)}</label><span class="field-hint">${esc(c.externalBotGuideWarning)}</span><span class="field-hint">${esc((UI_COPY.share.metaExpires || "Expires {time}").replace("{time}", new Date(external.expiresAt).toLocaleString()))}</span><textarea id="external-bot-guide" class="field-input field-textarea" rows="6" readonly>${esc(external.guide)}</textarea></div></div><div class="modal-foot"><button type="button" class="btn btn-gold" data-action="copy-external-bot-guide">${esc(c.externalBotCopyGuide)}</button></div>` : external?.uncertain ? `<div class="modal-body" role="alert">${esc(c.externalBotCreateUncertain)}</div><div class="modal-foot"><button type="button" class="btn" data-action="close-modals">${esc(c.cancelBtn)}</button></div>` : external ? renderExternalBotCreate({
+          ${externalDetail ? `<div class="modal-body"><div class="field-group"><span class="field-label">${esc(c.externalBotStatus)}</span><span role="status">${esc(externalDetail.loading ? c.externalBotUnknown : externalStatus[externalDetail.status] || c.externalBotUnknown)}${externalDetail.status === "active" && typeof externalDetail.online === "boolean" ? ` · ${esc(externalDetail.online ? c.externalBotOnline : c.externalBotOffline)}` : ""}</span></div>${externalDetail.transports?.length ? `<div class="field-group"><span class="field-label">${esc(c.externalBotAdapters)}</span><span>${esc(externalDetail.transports.join(", "))}</span></div>` : ""}${externalDetail.tools?.length ? `<div class="field-group"><span class="field-label">${esc(c.externalBotTools)}</span><span>${esc(externalDetail.tools.join(", "))}</span></div>` : ""}${externalDetail.guide ? `<div class="field-group"><label class="field-label" for="external-bot-guide">${esc(c.externalBotGuide)}</label><span class="field-hint">${esc(c.externalBotGuideWarning)}</span>${externalDetail.expiresAt ? `<span class="field-hint">${esc((UI_COPY.share.metaExpires || "Expires {time}").replace("{time}", new Date(externalDetail.expiresAt).toLocaleString()))}</span>` : ""}<textarea id="external-bot-guide" class="field-input field-textarea" rows="5" readonly>${esc(externalDetail.guide)}</textarea><button type="button" class="btn btn-gold" data-action="copy-external-bot-guide">${esc(c.externalBotCopyGuide)}</button></div>` : ""}<div class="field-group" style="display:flex;flex-wrap:wrap;gap:8px;flex-direction:row"><button type="button" class="btn btn-compact" data-action="external-bot-reset" ${state.botSaving ? "disabled" : ""}>${esc(c.externalBotReset)}</button>${externalDetail.status !== "revoked" ? `<button type="button" class="btn btn-compact" data-action="external-bot-revoke" ${state.botSaving ? "disabled" : ""}>${esc(c.externalBotRevoke)}</button>` : ""}</div></div><div class="modal-foot"><button type="button" class="btn" data-action="close-modals" ${state.botSaving ? "disabled" : ""}>${esc(c.cancelBtn)}</button></div>` : external?.guide ? `<div class="modal-body"><div class="field-group"><label class="field-label" for="external-bot-guide">${esc(c.externalBotGuide)}</label><span class="field-hint">${esc(c.externalBotGuideWarning)}</span><span class="field-hint">${esc((UI_COPY.share.metaExpires || "Expires {time}").replace("{time}", new Date(external.expiresAt).toLocaleString()))}</span><textarea id="external-bot-guide" class="field-input field-textarea" rows="6" readonly>${esc(external.guide)}</textarea></div></div><div class="modal-foot"><button type="button" class="btn btn-gold" data-action="copy-external-bot-guide">${esc(c.externalBotCopyGuide)}</button></div>` : external?.uncertain ? `<div class="modal-body" role="alert">${esc(c.externalBotCreateUncertain)}</div><div class="modal-foot"><button type="button" class="btn" data-action="close-modals">${esc(c.cancelBtn)}</button></div>` : external ? renderExternalBotCreate({
             copy: c,
             capabilities: state.externalBotCaps,
             escape: esc,
@@ -26928,7 +26744,7 @@ function renderModalsMarkup() {
         </div>
       </div>`;
   }
-  if (state.roomModal) {
+  if (state.roomModal === "templates") {
     return renderRoomModalsMarkup({ state, copy: roomCopy(), wbCopy: wbCopy(), icons: ICONS, engineLabel, renderEngineIcon: renderEngineIconMarkup,
       modelOptions: (engine) => resolveModelOptionsForEngine(engine).map((item) => ({ ...item, label: modelDisplayLabel(engine, item.id) })),
       effortOptions: (engine, model) => resolveEngineCatalog(engine)?.supportsEffort ? resolveEffortOptionsForEngine(engine, model) : [],
@@ -29407,43 +29223,8 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
-  if (action === "room-set-scope") {
-    const nextScope = String(actionEl.dataset.scope || "all");
-    if (nextScope === "managed") return;
-    state.listScope = nextScope;
-    localStorage.setItem("lmcp_ui_list_scope", nextScope);
-    const scopeSlot = document.getElementById("room-scope-slot");
-    if (scopeSlot) {
-      scopeSlot.innerHTML = renderRoomScopeBarMarkup({
-        scope: state.listScope,
-        roomCount: state.rooms.length,
-        copy: roomCopy(),
-        icons: ICONS,
-      });
-    }
-    patchSessionListOnly({ force: true });
-    return;
-  }
-
-  if (action === "room-select") {
-    const rid = actionEl.dataset.roomId || "";
-    if (rid) await selectRoomById(rid);
-    return;
-  }
-
-  if (action === "room-return-from-drilldown") {
-    const rid = state.returnToRoomId;
+  if (action === "room-set-scope" || action === "room-select" || action === "room-return-from-drilldown" || action === "room-drilldown-session") {
     state.returnToRoomId = "";
-    if (rid) await selectRoomById(rid);
-    return;
-  }
-
-  if (action === "room-drilldown-session") {
-    const sk = actionEl.dataset.sessionKey || "";
-    if (!sk) return;
-    state.returnToRoomId = state.activeRoomId || state.returnToRoomId;
-    state._keepingReturnToRoom = true;
-    await selectSessionById(sk);
     return;
   }
 
@@ -29629,33 +29410,7 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
-  if (action === "room-open-create-modal") {
-    state.roomEnginesByDevice = new Map();
-    state.roomPickerActiveDeviceId = "";
-    state.roomPickerSelected = new Map();
-    state.roomPickerModels = new Map();
-    state.roomPickerCwds = new Map();
-    state.roomPickerTitle = "";
-    state.roomModal = "create-room";
-    render();
-    void ensureRoomDeviceEnginesLoaded(resolveRoomSelfDeviceId());
-    void ensureRoomDeviceProjectsLoaded(resolveRoomSelfDeviceId(), { renderAfter: true });
-    void refreshWebPeers({ silent: true, renderAfter: true });
-    return;
-  }
-
-  if (action === "room-open-add-member-modal") {
-    state.roomEnginesByDevice = new Map();
-    state.roomPickerActiveDeviceId = "";
-    state.roomPickerSelected = new Map();
-    state.roomPickerModels = new Map();
-    state.roomPickerCwds = new Map();
-    state.roomPickerTitle = "";
-    state.roomModal = "add-member";
-    render();
-    void ensureRoomDeviceEnginesLoaded(resolveRoomSelfDeviceId());
-    void ensureRoomDeviceProjectsLoaded(resolveRoomSelfDeviceId(), { renderAfter: true });
-    void refreshWebPeers({ silent: true, renderAfter: true });
+  if (action === "room-open-create-modal" || action === "room-open-add-member-modal") {
     return;
   }
 
@@ -29989,7 +29744,7 @@ document.addEventListener("click", async (e) => {
     state.roomTemplateDraft = null;
     state.roomModal = "templates";
     render();
-    void refreshRoomsList({ silent: false });
+    void refreshBotTemplates({ silent: false });
     return;
   }
 
@@ -30013,7 +29768,7 @@ document.addEventListener("click", async (e) => {
     });
     if (res.ok && res.data?.template) {
       pushToast((roomCopy().templateSavedToast || 'Template "{name}" saved').replace("{name}", res.data.template.name));
-      await refreshRoomsList({ silent: false });
+      await refreshBotTemplates({ silent: false });
       render();
     } else {
       pushToast(res.data?.error || "Failed to save template", true);
@@ -30129,7 +29884,7 @@ document.addEventListener("click", async (e) => {
     if (!tid) return;
     const res = await apiFetch(`/api/ui/bot-templates/${encodeURIComponent(tid)}`, { method: "DELETE" });
     if (res.ok) {
-      await refreshRoomsList({ silent: false });
+      await refreshBotTemplates({ silent: false });
       render();
     }
     return;
@@ -30866,32 +30621,6 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "contact-add-to-room") {
-    const devId = String(actionEl.dataset.deviceId || "").trim();
-    if (!devId) return;
-    const contact = (state.peersDevices || []).find((d) => d && d.deviceId === devId);
-    const defEngine = String(contact?.contactProfile?.defaultEngine || contact?.allowedEngines?.[0] || "").trim();
-    state.roomPickerActiveDeviceId = devId;
-    state.roomPickerSelected = new Map();
-    state.roomPickerModels = new Map();
-    state.roomPickerCwds = new Map();
-    state.roomPickerTitle = "";
-    if (contact && defEngine) {
-      const key = `${devId}::${defEngine}`;
-      state.roomPickerSelected.set(key, {
-        key,
-        deviceId: devId,
-        deviceLabel: contact.alias || contact.name || contact.hostname || devId,
-        contactType: "contact",
-        engine: defEngine,
-        engineName: engineLabel(defEngine),
-        model: "",
-        cwd: "",
-      });
-    }
-    state.roomModal = "create-room";
-    render();
-    void ensureRoomDeviceProjectsLoaded(resolveRoomSelfDeviceId(), { renderAfter: true });
-    void refreshWebPeers({ silent: true, renderAfter: true });
     return;
   }
 
@@ -35994,23 +35723,6 @@ document.addEventListener("submit", async (e) => {
   }
   if (e.target.id === "external-bot-add-room-form") {
     e.preventDefault();
-    const detail = state.externalBotDetail;
-    const roomId = String(new FormData(e.target).get("roomId") || "");
-    if (!detail || detail.loading || detail.status !== "active" || !detail.rooms?.some((room) => room.id === roomId) || state.botSaving || isRemoteDeviceSelected()) return;
-    const deviceId = state.activeDeviceId || state.deviceId || "";
-    state.botSaving = true;
-    render({ skipHistorySync: true });
-    try {
-      const result = await apiFetch(`/api/ui/rooms/${encodeURIComponent(roomId)}/members`, { method: "POST", timeoutMs: HTTP_EXTERNAL_BOT_TIMEOUT_MS, body: JSON.stringify({ botId: detail.id }) });
-      if (state.externalBotDetail !== detail || isRemoteDeviceSelected() || (deviceId && (state.activeDeviceId || state.deviceId || "") !== deviceId)) return;
-      if (!result.ok || !result.data?.ok) throw new Error("add failed");
-      state.externalBotDetail = null;
-      state.botSaving = false;
-      render({ skipHistorySync: true });
-      pushToast(roomCopy().externalBotAddedGroup);
-      void refreshRoomsList({ silent: true });
-    } catch { if (state.externalBotDetail === detail) pushToast(roomCopy().externalBotAddFailed || "Could not join the room", true); }
-    finally { state.botSaving = false; if (state.externalBotDetail === detail) render({ skipHistorySync: true }); }
     return;
   }
   if (e.target.id === "external-bot-create-form") {
@@ -36640,7 +36352,7 @@ document.addEventListener("submit", async (e) => {
       pushToast((roomCopy().templateSavedToast || 'Template "{name}" saved').replace("{name}", res.data.template.name));
       const nameInput = document.getElementById("tpl-name");
       if (nameInput) nameInput.value = "";
-      await refreshRoomsList({ silent: false });
+      await refreshBotTemplates({ silent: false });
       render();
     } else {
       pushToast(res.data?.error || "Failed to save template", true);

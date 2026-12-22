@@ -274,6 +274,7 @@ test("API prompt enhancement resolves inline /skill-name to SKILL.md absolute pa
       role: "master",
       instantiateNow: false,
     });
+    // 2. Group room HTTP message endpoint stays disabled (404) in preview
     const roomMsgRes = await fetch(`${origin}/api/ui/rooms/${encodeURIComponent(roomCreated.room.id)}/messages`, {
       method: "POST",
       headers: { "content-type": "application/json", cookie: cookieHeader },
@@ -281,13 +282,8 @@ test("API prompt enhancement resolves inline /skill-name to SKILL.md absolute pa
         content: "@coder 我需要你使用/demo-inline-skill帮我审查",
       }),
     });
-    assert.equal(roomMsgRes.status, 200);
-    const roomMsgJson = await roomMsgRes.json();
-    assert.deepEqual(roomMsgJson.message.skills, ["demo-inline-skill"]);
-    assert.equal(dispatched.length, 2);
-    assert.ok(dispatched[1].prompt.includes("[SKILL REFERENCES]"), dispatched[1].prompt);
-    assert.ok(dispatched[1].prompt.includes(`demo-inline-skill (${skillMdPath})`), dispatched[1].prompt);
-    assert.ok(dispatched[1].prompt.includes("@coder 我需要你使用/demo-inline-skill帮我审查"), dispatched[1].prompt);
+    assert.equal(roomMsgRes.status, 404);
+    assert.equal(dispatched.length, 1);
   } finally {
     server.close();
     try {

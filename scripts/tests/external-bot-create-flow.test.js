@@ -109,22 +109,18 @@ test("external Bot creation keeps one-time guide private and stops on uncertain 
   for (const [width, height] of [[375, 812], [768, 1024], [1024, 768], [1180, 820], [1440, 900], [2560, 1080], [812, 375]]) {
     await page.setViewportSize({ width, height });
     await page.locator('[data-action="open-bot-manager"]').first().click();
+    await page.locator('#bot-manager-modal').waitFor({ state: "visible" });
     await page.locator('[data-action="open-external-bot-details"]').click();
-    await page.locator('#external-bot-add-room-form').waitFor();
+    await page.locator('#bot-manager-modal [data-action="external-bot-reset"]').waitFor({ state: "visible" });
+    assert.equal(await page.locator('#external-bot-add-room-form').count(), 0);
     const box = await page.locator('#bot-manager-modal').boundingBox();
     assert.ok(box && box.x >= -1 && box.y >= -1 && box.x + box.width <= width + 1 && box.y + box.height <= height + 1, `details outside ${width}x${height}`);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
     await page.locator('#bot-manager-modal [data-action="close-modals"]').first().click();
+    await page.locator('#bot-manager-modal').waitFor({ state: "detached" });
   }
   assert.deepEqual(errors, [], "successful product flow must not log console errors");
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await page.locator('[data-action="open-bot-manager"]').first().click();
-  await page.locator('[data-action="open-external-bot-details"]').click();
-  const addedResponse = page.waitForResponse((response) => response.url().endsWith("/api/ui/rooms/room-1/members") && response.request().method() === "POST");
-  await page.locator('#external-bot-add-room-form button[type="submit"]').click();
-  await addedResponse;
-  assert.equal(addedBot, "remote-1");
-  await page.locator('#bot-manager-modal [data-action="close-modals"]').first().click();
+  assert.equal(addedBot, "");
   for (mode of ["abort", "failure"]) {
     const before = posts;
     await create();

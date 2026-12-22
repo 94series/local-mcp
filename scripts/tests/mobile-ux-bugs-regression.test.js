@@ -2001,89 +2001,28 @@ with sync_playwright() as p:
     page.locator('#timeline-region .collab-node-wrap .tool-expand-btn').first.click()
     page.wait_for_selector('#timeline-region .collab-node-wrap.is-open', timeout=8000)
 
-    # 5. Minimalist Group Chat & Composer (+ add area, @ mention, / local skill, file upload & send payload)
-    page.locator('#detail-header-region [data-action="back-list"]').click()
-    page.wait_for_selector('[data-room-id="room_ui_test"]', timeout=10000)
-    page.locator('[data-room-id="room_ui_test"]').first.click()
-    page.wait_for_selector('#room-composer-input', timeout=10000)
-    page.wait_for_selector('#timeline-region .room-system-pill', timeout=10000)
-
-    room_audit = page.evaluate("""() => ({
-        hasKillBtn: Boolean(document.querySelector('#detail-header-region .room-kill-btn')),
-        hasQuickChips: Boolean(document.querySelector('.room-quick-chips')),
-        hasTelemetryStrip: Boolean(document.querySelector('#timeline-region .room-telemetry-strip')),
-        sysPillCount: document.querySelectorAll('#timeline-region .room-system-pill').length,
-        hasPlusBtn: Boolean(document.querySelector('#room-composer-form [data-action="room-toggle-plus"]')),
-        hasAtBtn: Boolean(document.querySelector('#room-composer-form [data-action="room-toggle-mention"]')),
-    })""")
-    assert not room_audit["hasKillBtn"], f"Idle group header must hide stop button: {room_audit}"
-    assert not room_audit["hasQuickChips"], f"Group composer must remove bulky quick chips: {room_audit}"
-    assert not room_audit["hasTelemetryStrip"], f"Completed agent message must omit telemetry strip: {room_audit}"
-    assert room_audit["sysPillCount"] == 1, f"Duplicate system pills must collapse to 1: {room_audit}"
-    assert room_audit["hasPlusBtn"] and room_audit["hasAtBtn"], f"Group composer missing + or @ trigger: {room_audit}"
-
-    page.locator('#room-composer-form [data-action="room-toggle-plus"]').click()
-    page.wait_for_selector('#room-composer-popover-region [data-action="room-plus-upload-file"]', timeout=6000)
-    assert page.locator('#room-composer-popover-region [data-action="room-plus-open-skills"]').count() == 1
-    assert page.locator('#room-composer-popover-region [data-action="room-plus-open-mention"]').count() == 1
-
-    page.evaluate("() => { window.__savedRoomInput = document.getElementById('room-composer-input'); }")
-    page.locator('#room-composer-input').click()
-    page.locator('#room-composer-input').fill("帮忙看下 @co")
-    page.wait_for_selector('#room-composer-popover-region [data-action="room-insert-mention"][data-mention="@coder"]', timeout=6000)
-    assert page.evaluate("() => window.__savedRoomInput === document.getElementById('room-composer-input')"), "Typing @ in room composer must NOT recreate textarea"
-    page.locator('#room-composer-popover-region [data-action="room-insert-mention"][data-mention="@coder"]').click()
-    page.wait_for_timeout(80)
-    assert "@coder " in (page.locator('#room-composer-input').input_value() or "")
-
-    cur_val = page.locator('#room-composer-input').input_value()
-    page.locator('#room-composer-input').fill(cur_val + "用/ui")
-    page.wait_for_selector('#room-composer-popover-region [data-action="room-pick-skill"][data-skill="ui-frontend"]', timeout=6000)
-    assert page.evaluate("() => window.__savedRoomInput === document.getElementById('room-composer-input')"), "Typing / in room composer must NOT recreate textarea"
-    page.locator('#room-composer-popover-region [data-action="room-pick-skill"][data-skill="ui-frontend"]').click()
-    page.wait_for_timeout(120)
-    room_val_after_skill = page.locator('#room-composer-input').input_value() or ""
-    assert "/ui-frontend " in room_val_after_skill, f"Expected inline /ui-frontend in room composer: {room_val_after_skill}"
-    assert page.locator('#room-composer-chips-region [data-action="room-remove-skill"]').count() == 0
-
-    page.locator('#room-composer-file-input').set_input_files([png_path])
-    page.wait_for_function("() => document.querySelectorAll('#room-composer-chips-region .composer-att-chip.is-image-tile:not(.is-uploading)').length === 1", timeout=8000)
-    page.locator('#room-composer-form [data-action="room-send"], #room-composer-form button[type="submit"]').first.click()
-    page.wait_for_function("""async (o) => {
-        const res = await fetch(o + '/__test/posted-room-messages');
-        const d = await res.json();
-        return Array.isArray(d.items) && d.items.length >= 1;
-    }""", arg=origin, timeout=10000)
-
-    posted = page.evaluate("async (o) => (await (await fetch(o + '/__test/posted-room-messages')).json()).items", origin)
-    assert len(posted) == 1, f"Expected 1 posted room message: {posted}"
-    assert "@coder" in posted[0].get("content", ""), f"Expected @coder in posted content: {posted[0]}"
-    assert "/ui-frontend" in posted[0].get("content", ""), f"Expected inline /ui-frontend in posted content: {posted[0]}"
-    assert posted[0].get("skills") == ["ui-frontend"], f"Expected skills=['ui-frontend'] in room payload: {posted[0]}"
-    assert len(posted[0].get("attachments") or []) == 1, f"Expected 1 attachment in room payload: {posted[0]}"
-
-    # 6. Messages list 375x812 search-filter-row exact pixel alignment + group card single member count + Settings alignment
+    # 5. Preview hides group rooms cleanly from Chats & Contacts list
     page.locator('#detail-header-region [data-action="back-list"]').click()
     page.wait_for_selector('.search-filter-row .session-pane-more-btn', timeout=8000)
+    assert page.locator('[data-room-id="room_ui_test"]').count() == 0, "Hidden room card must not render in preview"
+    assert page.locator('#room-scope-strip').count() == 0, "Room scope strip must not render in preview"
+
+    # 6. Messages list 375x812 search-filter-row exact pixel alignment + Settings alignment
     row_geom = page.evaluate("""() => {
         const box = document.querySelector('.search-filter-row > .search-box')?.getBoundingClientRect();
         const inp = document.querySelector('.search-filter-row .search-input')?.getBoundingClientRect();
         const flt = document.querySelector('.search-filter-row .mobile-filter-toggle-btn')?.getBoundingClientRect();
         const more = document.querySelector('.search-filter-row .session-pane-more-btn')?.getBoundingClientRect();
-        const roomText = document.querySelector('.room-list-item[data-room-id="room_ui_test"]')?.textContent || '';
-        const memberOccurrences = (roomText.match(/3 位成员/g) || []).length;
         return {
             boxH: box?.height || 0,
             inpH: inp?.height || 0,
             fltW: flt?.width || 0, fltH: flt?.height || 0,
             moreW: more?.width || 0, moreH: more?.height || 0,
-            memberOccurrences,
         };
     }""")
     assert abs(row_geom["boxH"] - 36) <= 0.5 and abs(row_geom["inpH"] - 36) <= 0.5, f"Search input must be 36px on 375px phone: {row_geom}"
     assert abs(row_geom["fltH"] - 36) <= 0.5 and abs(row_geom["fltW"] - 36) <= 0.5, f"Filter button must be 36x36 on 375px phone: {row_geom}"
     assert abs(row_geom["moreH"] - 36) <= 0.5 and abs(row_geom["moreW"] - 36) <= 0.5, f"More button must be 36x36 on 375px phone: {row_geom}"
-    assert row_geom["memberOccurrences"] == 1, f"Group card must display member count exactly once: {row_geom}"
 
     page.locator('#mobile-bottom-nav .mobile-bottom-tab[data-mobile-tab="me"]').click()
     page.wait_for_selector('[data-tab-panel="me"] [data-action="me-open-subview"][data-me-subview="policy"]', timeout=8000)

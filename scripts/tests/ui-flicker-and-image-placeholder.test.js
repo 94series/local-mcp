@@ -59,7 +59,10 @@ test("app.js avoids full-page render flicker on room open, back-list, and same-s
   const roomEnd = APP_JS.indexOf("function getRoomSkills(");
   const roomBody = APP_JS.slice(roomStart, roomEnd);
   assert.ok(!roomBody.includes("render()"), "selectRoomById must not wipe #app via render()");
-  assert.ok(roomBody.includes("patchDetailPaneOnly()"), "selectRoomById patches detail pane in place");
+  assert.ok(
+    roomBody.includes("patchDetailPaneOnly()") || /async function selectRoomById\([^)]*\)\s*\{\s*return;\s*\}/.test(roomBody),
+    "selectRoomById patches detail pane in place or stays a preview-hidden no-op"
+  );
 
   const backStart = APP_JS.indexOf('if (action === "back-list")');
   const backEnd = APP_JS.indexOf('if (action === "toggle-process")');

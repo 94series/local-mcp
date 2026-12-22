@@ -11374,7 +11374,7 @@ class RuntimeManager extends EventEmitter {
   }
 
   async workbenchApiRequest({ method = "GET", pathname = "", body = null } = {}) {
-    const allowedPaths = new Set(["/api/ui/policy", "/api/ui/preferences", "/api/ui/questions", "/api/ui/rooms"]);
+    const allowedPaths = new Set(["/api/ui/policy", "/api/ui/preferences", "/api/ui/questions"]);
     const cleanPath = String(pathname || "").trim();
     if (!allowedPaths.has(cleanPath)) {
       return { ok: false, error: "Unsupported workbench API path" };
@@ -11454,12 +11454,9 @@ class RuntimeManager extends EventEmitter {
   async refreshRoomMeshSummary() {
     if (!this._hasLivePeerBackend()) return;
     try {
-      const [qRes, rRes] = await Promise.all([
-        this._requestPeerBackend("GET", "/api/ui/questions?status=pending&limit=20").catch(() => null),
-        this._requestPeerBackend("GET", "/api/ui/rooms").catch(() => null),
-      ]);
+      const qRes = await this._requestPeerBackend("GET", "/api/ui/questions?status=pending&limit=20").catch(() => null);
       const nextQ = Number(qRes?.pendingCount ?? (Array.isArray(qRes?.questions) ? qRes.questions.length : 0));
-      const nextR = Array.isArray(rRes?.rooms) ? rRes.rooms.length : 0;
+      const nextR = 0;
       if (nextQ !== Number(this.pendingQuestionCount || 0) || nextR !== Number(this.roomCount || 0)) {
         this.pendingQuestionCount = nextQ;
         this.roomCount = nextR;

@@ -271,13 +271,9 @@ test("bot HTTP API permits the owner and blocks peer access to private documents
     const bound = await fetch(`${base}/api/ui/bots/private/bind`, { method: "POST", headers: ownerHeaders, body: JSON.stringify({ sessionKey: "codex:active", pointerRevision: 0 }) });
     assert.equal(bound.status, 200);
     const roomResponse = await fetch(`${base}/api/ui/rooms`, { method: "POST", headers: ownerHeaders, body: JSON.stringify({ title: "Test room" }) });
-    assert.equal(roomResponse.status, 201);
-    const room = (await roomResponse.json()).room;
-    const memberResponse = await fetch(`${base}/api/ui/rooms/${room.id}/members`, { method: "POST", headers: ownerHeaders, body: JSON.stringify({ botId: "private", engine: "spoof", sessionId: "wrong" }) });
-    assert.equal(memberResponse.status, 201);
-    const member = (await memberResponse.json()).member;
-    assert.equal(member.botId, "private");
-    assert.equal(member.sessionKey, "codex:active");
+    assert.equal(roomResponse.status, 404);
+    const memberResponse = await fetch(`${base}/api/ui/rooms/room-hidden/members`, { method: "POST", headers: ownerHeaders, body: JSON.stringify({ botId: "private", engine: "spoof", sessionId: "wrong" }) });
+    assert.equal(memberResponse.status, 404);
   } finally {
     if (server) await new Promise((resolve) => server.close(resolve));
     router?.close();

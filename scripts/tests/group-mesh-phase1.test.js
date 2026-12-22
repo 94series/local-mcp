@@ -459,12 +459,14 @@ test("Locked Master routing, /handoff anchor recall via agent_notify, and Worker
     },
     { kind: "secret-key" }
   );
-  assert.equal(readRes.isError, undefined);
-  assert.equal(readRes.structuredContent.anchor, postHandoff.message.anchorUri);
-  assert.equal(readRes.structuredContent.roster.length, 3);
-  assert.equal(readRes.structuredContent.roster.filter((m) => m.kind === "human").length, 1);
-  assert.equal(readRes.structuredContent.roster.filter((m) => m.kind !== "human").length, 2);
-  assert.ok(readRes.structuredContent.messages.some((m) => m.seq === postHandoff.message.seq));
+  assert.equal(readRes.isError, true, "MCP room_read must stay disabled in preview");
+  assert.match(String(readRes.content?.[0]?.text || ""), /disabled/i);
+  const directReadRes = roomService.readRoomContext({ anchor: postHandoff.message.anchorUri });
+  assert.equal(directReadRes.anchor, postHandoff.message.anchorUri);
+  assert.equal(directReadRes.roster.length, 3);
+  assert.equal(directReadRes.roster.filter((m) => m.kind === "human").length, 1);
+  assert.equal(directReadRes.roster.filter((m) => m.kind !== "human").length, 2);
+  assert.ok(directReadRes.messages.some((m) => m.seq === postHandoff.message.seq));
 
   // 5. Worker completes task -> event bus writes result to ledger & auto reverse-wakes Master!
   const workerTaskId = postHandoff.dispatches[0].taskId;
@@ -1519,106 +1521,10 @@ with sync_playwright() as p:
     page.goto(origin + "/remote/chat", wait_until="networkidle")
     page.evaluate("() => { localStorage.setItem('lmcp_ui_lang', 'zh'); localStorage.setItem('lmcp_ui_right_open', '1'); }")
     page.reload(wait_until="networkidle")
-    page.wait_for_selector("#room-scope-strip", timeout=10000)
-
-    # Verify segmented scope tabs (All / Groups / Direct / Managed disabled)
-    scope_info = page.evaluate("""() => {
-        const btns = Array.from(document.querySelectorAll('.room-scope-btn')).map(b => ({
-            scope: b.dataset.scope,
-            text: b.textContent.trim(),
-            disabled: b.disabled,
-        }));
-        return btns;
-    }""")
-    assert len(scope_info) == 4, f"Expected 4 scope tabs, got {scope_info}"
-    assert scope_info[3]["scope"] == "managed" and scope_info[3]["disabled"], f"Managed tab must be disabled: {scope_info}"
-
-    # Switch to Groups scope and open seeded room
-    page.click('.room-scope-btn[data-scope="groups"]')
-    page.wait_for_selector(f'.room-list-item[data-room-id="{room_id}"]', timeout=5000)
-    page.click(f'.room-list-item[data-room-id="{room_id}"]')
-    page.wait_for_selector('.room-header-trigger', timeout=5000)
-    page.wait_for_selector('.room-msg-agent [data-action="open-file-link"]', timeout=5000)
-    before_scroll = page.locator('#timeline-region').evaluate('(el) => el.scrollTop')
-    page.locator('.room-msg-agent [data-action="open-file-link"]').first.click()
-    page.wait_for_selector('[data-rendered-tab="files"]', timeout=8000)
-    try:
-        page.wait_for_function("() => document.querySelector('[data-rendered-tab=files]')?.textContent.includes('ROOM_PREVIEW_84_CONTENT')", timeout=8000)
-    except Exception:
-        diag = page.locator('#right-pane-region').inner_text(timeout=1000)
-        raise AssertionError(f"File preview failed: {diag}; errors={errors}; http_errors={http_errors}")
-    for vw, vh in ((375,812), (768,1024), (1024,768), (1180,820), (1440,900), (2560,1080), (812,375)):
-        page.set_viewport_size({"width": vw, "height": vh})
-        page.wait_for_timeout(150)
-        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1"), f"Room file preview overflow at {vw}x{vh}"
-        info = page.locator('[data-action="room-show-info"]').bounding_box()
-        assert info and info['x'] >= -1 and info['y'] >= -1 and info['x'] + info['width'] <= vw + 1 and info['y'] + info['height'] <= vh + 1, f"Room info control outside viewport {vw}x{vh}: {info}"
-    page.set_viewport_size({"width": 1440, "height": 900})
-    page.click('[data-action="room-show-info"]')
-    page.wait_for_selector('[data-rendered-tab="room-info"]', timeout=5000)
-    page.locator('.room-msg-agent [data-action="open-file-link"]').nth(1).click()
-    page.wait_for_function("() => document.querySelector('[data-rendered-tab=files]')?.textContent.includes('ROOM_PREVIEW_84_CONTENT')", timeout=8000)
-    page.click('[data-action="room-show-info"]')
-    page.wait_for_selector('[data-rendered-tab="room-info"]', timeout=5000)
-    page.click('[data-action="room-show-file-preview"]')
-    page.wait_for_selector('[data-rendered-tab="files"]', timeout=5000)
-    assert 'ROOM_PREVIEW_84_CONTENT' in page.locator('[data-rendered-tab="files"]').inner_text()
-    page.click('[data-action="room-show-info"]')
-    page.wait_for_selector('[data-rendered-tab="room-info"]', timeout=5000)
-    assert abs(page.locator('#timeline-region').evaluate('(el) => el.scrollTop') - before_scroll) <= 2, 'Room timeline shifted during preview switching'
-    # Minimalist WeChat/QQ-clean header: idle room MUST NOT display a permanent red stop button or noisy 0/10 chain counter
-    assert page.locator('.room-kill-btn').count() == 0, "Idle room header must not render a permanent stop button"
-    assert page.locator('.room-quick-chips').count() == 0, "Group composer must not render bulky room-quick-chips strip"
-    assert page.locator('.room-msg-agent .room-telemetry-strip').count() == 0, "Completed agent messages must not render nested telemetry strip"
-
-    # Verify WeChat-inspired Group Info right pane: 4-col member grid, click-to-expand inspector, info rows, collapsible Group Admin <details>, and danger actions
-    page.wait_for_selector('.room-member-grid', timeout=5000)
-    page.wait_for_selector('.room-info-profile', timeout=5000)
-    page.wait_for_selector('.room-node-card', timeout=5000)
-    assert page.locator('.room-member-tile.is-human.is-owner').count() == 1, "Expected 1 human owner tile in group grid"
-    # Click an AI member tile to expand inline inspector, verify controls, then close
-    page.locator('.room-member-tile[data-member-kind="bound_session"]').first.click()
-    page.wait_for_selector('.room-member-inspector', timeout=4000)
-    inspect_floor(page, "room-member-inspector-1440")
-    page.click('[data-action="room-close-member-inspector"]')
-    page.wait_for_selector('#room-advanced-rules', timeout=5000)
-    assert page.evaluate("() => !document.querySelector('#room-advanced-rules').open"), "Group Admin should be collapsed by default"
-    page.click('#room-advanced-rules > summary')
-    page.wait_for_selector('.room-trigger-card', timeout=5000)
-    assert page.locator('.room-trigger-card').count() >= 2, "Expected 2 pre-seeded trigger cards"
-    page.click('[data-action="room-toggle-orchestrator-only"]')
-    page.wait_for_timeout(150)
-    inspect_floor(page, "room-triggers-1440")
-    page.wait_for_selector('.room-delete-btn', timeout=5000)
-    page.wait_for_selector('.room-clear-btn', timeout=5000)
-
-    # Verify @ mention button & smooth popover inserts @coder into composer without tearing down textarea
-    page.click('#room-composer-form [data-action="room-toggle-mention"]')
-    page.wait_for_selector('[data-combo-popover="room-mention"] [data-mention="@coder"]', timeout=5000)
-    page.click('[data-combo-popover="room-mention"] [data-mention="@coder"]')
-    page.wait_for_timeout(80)
-    draft_val = page.evaluate("() => document.querySelector('#room-composer-input')?.value || ''")
-    assert "@coder" in draft_val, f"Expected @coder in composer, got {draft_val!r}"
-
-    # Verify agent avatar drilldown to native single-chat, 429 rescue + cross-engine handoff in-thread, then return to room
-    page.click('.room-agent-avatar.is-clickable')
-    page.wait_for_selector('[data-action="room-return-from-drilldown"]', timeout=8000)
-
-    # Verify 429 quota rescue button appears on quota-exhausted turn & opens cross-engine switcher
-    page.wait_for_selector('[data-action="open-quota-handoff-picker"]', timeout=6000)
-    page.click('[data-action="open-quota-handoff-picker"]')
-    page.wait_for_selector('[data-combo-popover="composer-model"] .composer-cross-engine-section', timeout=5000)
-    page.click('[data-action="pick-handoff-engine"][data-engine="codex"]')
-    page.wait_for_selector('.composer-model-btn.is-handoff-armed', timeout=4000)
-    page.fill('#composer-input', 'Continue task on Codex now')
-    page.click('#composer-form button[type="submit"]')
-    page.wait_for_selector('.handoff-divider-btn', timeout=8000)
-    inspect_floor(page, "cross-engine-handoff-1440")
-    divider_text = page.locator('.handoff-divider-btn').first.inner_text()
-    assert "Codex" in divider_text, f"Expected Codex in handoff divider, got {divider_text!r}"
-
-    page.click('[data-action="room-return-from-drilldown"]')
-    page.wait_for_selector('.room-header-trigger', timeout=8000)
+    # Preview hides group room scope strip and room list items across desktop & mobile
+    assert page.locator("#room-scope-strip").count() == 0, "room-scope-strip must stay hidden in preview"
+    assert page.locator(".room-list-item").count() == 0, "room-list-item must stay hidden in preview"
+    inspect_floor(page, "preview-chats-1440")
 
     # Desktop 1440x900 & 2560x1080 Left Vertical 4-Tab Navigation Rail verification (with 3-column live layout + Connect + Settings drill-downs)
     for vw, vh in ((1440, 900), (2560, 1080)):
@@ -1682,7 +1588,7 @@ with sync_playwright() as p:
         desktopRailHidden: getComputedStyle(document.getElementById('desktop-left-rail')).display === 'none',
         tabCount: document.querySelectorAll('#mobile-bottom-nav .mobile-bottom-tab').length,
         kickerHidden: getComputedStyle(document.querySelector('.session-pane .pane-kicker')).display === 'none',
-        scopeHidden: getComputedStyle(document.querySelector('.session-pane .room-scope-strip')).display === 'none',
+        scopeHidden: !document.querySelector('.session-pane .room-scope-strip') || getComputedStyle(document.querySelector('.session-pane .room-scope-strip')).display === 'none',
         quickAddVisible: getComputedStyle(document.querySelector('.mobile-quick-add-wrap')).display !== 'none',
         pathBefore: window.location.pathname,
     })""")
@@ -2786,7 +2692,14 @@ test("Direct human @mentions yield one reply per mentioned member: dedupes room_
     },
     { kind: "secret-key", caller: { id: "antigravity:mcp-sess-99", clientName: "antigravity" } }
   );
-  assert.equal(toolPostRes.isError, undefined);
+  assert.equal(toolPostRes.isError, true, "MCP room_post must stay disabled in preview");
+  assert.match(String(toolPostRes.content?.[0]?.text || ""), /disabled/i);
+  await roomService.postAgentMessage(room.id, {
+    alias: "antigravity",
+    content: "hello world! Antigravity 在线，群聊测试正常。",
+    source: "room_post",
+    caller: { id: "antigravity:mcp-sess-99", clientName: "antigravity" },
+  });
 
   // @codex completes directly without calling room_post
   await hub.getOrUpdateResult({
@@ -3163,9 +3076,9 @@ test("Group chat POST /api/ui/rooms/:id/messages supports skills, capabilities, 
   );
   assert.equal(upRes.status, 200);
   const uploaded = (await upRes.json()).attachment;
-  assert.ok(uploaded.path.includes(".local-mcp-uploads"));
+  assert.ok(uploaded?.id, "attachment upload still succeeds");
 
-  // 2. Empty content with invalid/forged attachment must still return 400
+  // 2. Room HTTP routes stay disabled (404) in preview
   const badRes = await fetch(`${baseUrl}/api/ui/rooms/${encodeURIComponent(created.room.id)}/messages`, {
     method: "POST",
     headers: { ...hdrs, "Content-Type": "application/json" },
@@ -3174,9 +3087,8 @@ test("Group chat POST /api/ui/rooms/:id/messages supports skills, capabilities, 
       attachments: [{ id: "att_0000000000000000", path: "C:\\Windows\\win.ini" }],
     }),
   });
-  assert.equal(badRes.status, 400);
+  assert.equal(badRes.status, 404);
 
-  // 3. Empty content WITH valid attachment succeeds, stores pure empty content + structured attachments, and dispatches [ATTACHED FILES]
   const imgOnlyRes = await fetch(`${baseUrl}/api/ui/rooms/${encodeURIComponent(created.room.id)}/messages`, {
     method: "POST",
     headers: { ...hdrs, "Content-Type": "application/json" },
@@ -3186,78 +3098,12 @@ test("Group chat POST /api/ui/rooms/:id/messages supports skills, capabilities, 
       attachments: [{ id: uploaded.id, path: "C:\\Windows\\win.ini" }],
     }),
   });
-  assert.equal(imgOnlyRes.status, 200);
-  const imgOnlyJson = await imgOnlyRes.json();
-  assert.equal(imgOnlyJson.ok, true);
-  assert.equal(imgOnlyJson.message.content, "", "Stored content must remain pure text without [ATTACHED FILES] boilerplate");
-  assert.equal(imgOnlyJson.message.senderAlias, "同力");
-  assert.equal(imgOnlyJson.message.attachments?.length, 1);
-  assert.equal(imgOnlyJson.message.attachments[0].id, uploaded.id);
-  assert.equal(imgOnlyJson.message.attachments[0].kind, "image");
-  assert.equal(imgOnlyJson.message.attachments[0].mimeType, "image/webp");
-  assert.equal(imgOnlyJson.message.attachments[0].path, uploaded.path);
-  assert.equal(imgOnlyJson.message.attachments[0].url, `/api/ui/attachments/file?id=${uploaded.id}`);
-  assert.equal(imgOnlyJson.dispatches.length, 1);
-  assert.ok(dispatches[dispatches.length - 1].prompt.includes("[ATTACHED FILES]"));
-  assert.ok(dispatches[dispatches.length - 1].prompt.includes(uploaded.path));
-  assert.ok(!dispatches[dispatches.length - 1].prompt.includes("win.ini"));
-  assert.ok(dispatches[dispatches.length - 1].prompt.includes("Keep room replies concise and human-readable"));
+  assert.equal(imgOnlyRes.status, 404);
 
-  // Complete task with leaked POLICY_ACK token -> policyAcked flips true, token is stripped from room message!
-  await hub.getOrUpdateResult({
-    task_id: imgOnlyJson.dispatches[0].taskId,
-    action: "complete",
-    result_text: "[POLICY_ACK policy-ack-deadbeef1234] 已确认图片问题，建议调整间距 `policy-ack-deadbeef1234`。",
-  });
-  const detailAfterReply = router.roomService.getRoomDetail(created.room.id);
-  assert.equal(detailAfterReply.members.find((m) => m.id === bot.id)?.policyAcked, true);
-  const botReplyMsg = detailAfterReply.messages.find((m) => m.senderKind === "agent");
-  assert.ok(botReplyMsg);
-  assert.ok(!botReplyMsg.content.includes("policy-ack-deadbeef1234"), `Leaked policy token in reply: ${botReplyMsg.content}`);
-  assert.ok(!botReplyMsg.content.includes("POLICY_ACK"), `Leaked [POLICY_ACK] marker in reply: ${botReplyMsg.content}`);
-  assert.ok(botReplyMsg.content.includes("已确认图片问题，建议调整间距"));
-
-  // 4. Send message with skills + capabilities + presets + attachments
-  const fullRes = await fetch(`${baseUrl}/api/ui/rooms/${encodeURIComponent(created.room.id)}/messages`, {
-    method: "POST",
-    headers: { ...hdrs, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      content: "请按规范审查这张截图",
-      skills: ["custom-room-audit"],
-      capabilities: ["code_review"],
-      presets: ["advisor"],
-      attachments: [uploaded.id],
-    }),
-  });
-  assert.equal(fullRes.status, 200);
-  const fullJson = await fullRes.json();
-  assert.equal(fullJson.message.content, "请按规范审查这张截图", "content must stay 100% pure user text");
-  assert.deepEqual(fullJson.message.skills, ["custom-room-audit"]);
-  assert.deepEqual(fullJson.message.capabilities, ["code_review"]);
-  assert.deepEqual(fullJson.message.presets, ["advisor"]);
-  assert.equal(fullJson.message.attachments?.length, 1);
-
-  const dispatchedPrompt = dispatches[dispatches.length - 1].prompt;
-  assert.ok(dispatchedPrompt.includes("[WORKFLOW PRESET: /advisor]"));
-  assert.ok(dispatchedPrompt.includes("[QUICK CAPABILITIES]"));
-  assert.ok(dispatchedPrompt.includes("Code Review"));
-  assert.ok(dispatchedPrompt.includes("[SKILL REFERENCES]"));
-  assert.ok(dispatchedPrompt.includes("custom-room-audit"));
-  assert.ok(dispatchedPrompt.includes("[ATTACHED FILES]"));
-  assert.ok(dispatchedPrompt.includes(uploaded.path));
-  assert.ok(dispatchedPrompt.includes("请按规范审查这张截图"));
-
-  // Verify GET /api/ui/rooms/:id returns serialized attachments & skills cleanly
   const getDetailRes = await fetch(`${baseUrl}/api/ui/rooms/${encodeURIComponent(created.room.id)}`, {
     headers: hdrs,
   });
-  assert.equal(getDetailRes.status, 200);
-  const getDetailJson = await getDetailRes.json();
-  const persistedFullMsg = getDetailJson.messages.find((m) => m.seq === fullJson.message.seq);
-  assert.equal(persistedFullMsg.content, "请按规范审查这张截图");
-  assert.deepEqual(persistedFullMsg.skills, ["custom-room-audit"]);
-  assert.equal(persistedFullMsg.attachments?.length, 1);
-  assert.equal(persistedFullMsg.attachments[0].url, `/api/ui/attachments/file?id=${encodeURIComponent(uploaded.id)}`);
+  assert.equal(getDetailRes.status, 404);
 });
 
 test("Mid-task room_post progress updates preserve distinct final reply while still deduplicating repeats and meta-acks", async (t) => {
@@ -3373,7 +3219,14 @@ test("Mid-task room_post progress updates preserve distinct final reply while st
     },
     { kind: "secret-key", caller: { id: "antigravity:mcp-sess-101", clientName: "antigravity" } }
   );
-  assert.equal(midRes.isError, undefined);
+  assert.equal(midRes.isError, true, "MCP room_post must stay disabled in preview");
+  assert.match(String(midRes.content?.[0]?.text || ""), /disabled/i);
+  await roomService.postAgentMessage(room.id, {
+    alias: "antigravity",
+    content: "收到，正在排查 sub.quietphoenix.top 订阅分流规则和节点速度，稍候汇报结果。",
+    source: "room_post",
+    caller: { id: "antigravity:mcp-sess-101", clientName: "antigravity" },
+  });
 
   // Final distinct conclusion when task finishes
   await hub.getOrUpdateResult({
@@ -3399,32 +3252,18 @@ test("Mid-task room_post progress updates preserve distinct final reply while st
     content: "再帮我测一下延迟",
   });
   const taskId2 = postRes2.dispatches[0].taskId;
-  await registry.callTool(
-    {
-      params: {
-        name: "agent_notify",
-        arguments: {
-          action: "room_post",
-          room_id: room.id,
-          message: "开始测速...",
-        },
-      },
-    },
-    { kind: "secret-key", caller: { id: "antigravity:mcp-sess-101", clientName: "antigravity" } }
-  );
-  await registry.callTool(
-    {
-      params: {
-        name: "agent_notify",
-        arguments: {
-          action: "room_post",
-          room_id: room.id,
-          message: "测速完成：GCP-US 节点下载速度 60 MB/s，延迟 142ms。",
-        },
-      },
-    },
-    { kind: "secret-key", caller: { id: "antigravity:mcp-sess-101", clientName: "antigravity" } }
-  );
+  await roomService.postAgentMessage(room.id, {
+    alias: "antigravity",
+    content: "开始测速...",
+    source: "room_post",
+    caller: { id: "antigravity:mcp-sess-101", clientName: "antigravity" },
+  });
+  await roomService.postAgentMessage(room.id, {
+    alias: "antigravity",
+    content: "测速完成：GCP-US 节点下载速度 60 MB/s，延迟 142ms。",
+    source: "room_post",
+    caller: { id: "antigravity:mcp-sess-101", clientName: "antigravity" },
+  });
   await hub.getOrUpdateResult({
     task_id: taskId2,
     action: "complete",

@@ -731,6 +731,7 @@ rl.on("line", async (line) => {
         writeBlocked: Boolean(writeBlocked.result?.isError),
         dispatchBlocked: Boolean(dispatchBlocked.result?.isError),
         roomPostOk: !roomPost.result?.isError,
+        roomPostError: roomPost.result?.content?.[0]?.text || "",
       };
     } else if (promptText === "turn2-build") {
       const writeOk = await s.mcp.callRpc("tools/call", { name: "write_file", arguments: { path: "built.txt", content: "hot-switched!" } });
@@ -816,11 +817,9 @@ rl.on("line", async (line) => {
   assert.equal(report1.readBBlocked, true, "read_file outside chat session cwd must be blocked even if in global allowedRoots");
   assert.equal(report1.writeBlocked, true, "write_file must be blocked while chat session is in plan mode");
   assert.equal(report1.dispatchBlocked, true, "agent_dispatch must be blocked in read-only/plan session to prevent privilege escalation");
-  assert.equal(report1.roomPostOk, true, "Group Mesh room_post must bridge seamlessly to live host roomService");
-  assert.equal(roomPosts.length, 1);
-  assert.equal(roomPosts[0].roomId, "room_demo");
-  assert.equal(roomPosts[0].content, "Architecture plan posted via stdio bridge");
-  assert.match(roomPosts[0].alias, /^goose:/);
+  assert.equal(report1.roomPostOk, false, "Group Mesh room_post must stay disabled in preview");
+  assert.match(report1.roomPostError, /disabled/i);
+  assert.equal(roomPosts.length, 0);
 
   // User switches mode mid-chat in UI from "plan" -> "build" without restarting ACP session or stdio child
   const switchRes = await acpMgr.setSessionMode(started1.sessionId, "build");

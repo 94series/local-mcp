@@ -223,26 +223,19 @@ test("Server /api/ui/sessions/send & /api/ui/rooms/:id/messages enforce 5-min sl
   assert.equal(Boolean(resAfterFail.body.deduplicated), false);
   assert.equal(pushCalls, 4);
 
-  // 5. Room messages also deduplicate by clientMsgId
-  const roomCreate = await fetch(`${origin}/api/ui/rooms`, {
+  // 5. Room HTTP routes remain disabled (404) in preview
+  const roomCreateRes = await fetch(`${origin}/api/ui/rooms`, {
     method: "POST",
     headers: { "content-type": "application/json", cookie: cookiePair },
     body: JSON.stringify({ title: "WeakNet Room", members: [] }),
-  }).then((r) => r.json());
-  const roomId = roomCreate?.room?.id;
-  assert.ok(roomId, "Expected test room created");
-  const roomPost = (clientMsgId) =>
-    fetch(`${origin}/api/ui/rooms/${encodeURIComponent(roomId)}/messages`, {
-      method: "POST",
-      headers: { "content-type": "application/json", cookie: cookiePair },
-      body: JSON.stringify({ content: "Room weak net ping", clientMsgId }),
-    }).then((r) => r.json());
-  const r1 = await roomPost("room_cmsg_1");
-  const r2 = await roomPost("room_cmsg_1");
-  assert.equal(r1.ok, true);
-  assert.equal(r2.deduplicated, true);
-  const roomHumanMsgs = (r2.detail?.messages || []).filter((m) => m.senderKind === "human");
-  assert.equal(roomHumanMsgs.length, 1, "Duplicate room clientMsgId must not insert duplicate messages");
+  });
+  assert.equal(roomCreateRes.status, 404);
+  const roomPostRes = await fetch(`${origin}/api/ui/rooms/room-hidden/messages`, {
+    method: "POST",
+    headers: { "content-type": "application/json", cookie: cookiePair },
+    body: JSON.stringify({ content: "Room weak net ping", clientMsgId: "room_cmsg_1" }),
+  });
+  assert.equal(roomPostRes.status, 404);
 });
 
 test("WebRTC P2P client downgrades promptly on consecutive timeouts or quick-probe failure and silently re-probes on recovery", async () => {

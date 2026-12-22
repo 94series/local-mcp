@@ -85,16 +85,11 @@ export function createAgentTools({ config, auth, agentHub, getAgentHub = null, e
         requireAgentReadCapability(auth, config, authContext);
         const hub = await resolveHub();
         if (args?.room_id) {
-          const rs = await resolveRoomService(hub);
-          if (rs) {
-            const detail = rs.getRoomDetail(args.room_id);
-            if (!detail) throw new Error(`Room not found: ${args.room_id}`);
-            return okResult(JSON.stringify({ ok: true, ...detail }), { ok: true, ...detail });
-          }
+          throw new Error("Group rooms are disabled in this preview.");
         }
         const raw = await hub.listAgents(args, { caller: authContext?.caller });
         const links = buildRemoteWorkbenchLinks({ config, authContext });
-        const rooms = hub?.roomService ? hub.roomService.listRooms() : [];
+        const rooms = [];
         let bots = [];
         let botDiscoveryUnavailable = false;
         if (authContext?.kind !== "peer") {
@@ -241,17 +236,7 @@ export function createAgentTools({ config, auth, agentHub, getAgentHub = null, e
         auth.requireCapability("ALLOW_AGENTS", config.state.allowAgents, args.control_pin, authContext);
         const hub = await resolveHub();
         if (args?.room_id) {
-          const rs = await resolveRoomService(hub);
-          if (rs) {
-            const roomRes = await rs.dispatchRoomFromMcp({
-              roomId: args.room_id,
-              target: args.target || "",
-              prompt: args.prompt,
-              preset: args.preset || "",
-              fromAgent: args.from_agent || authContext?.caller?.id || "",
-            });
-            return okResult(JSON.stringify(roomRes), roomRes);
-          }
+          throw new Error("Group rooms are disabled in this preview.");
         }
         if (args?.target && authContext?.kind !== "peer") {
           const candidateId = String(args.target || "").trim().replace(/^bot:/i, "");
@@ -455,47 +440,10 @@ export function createAgentTools({ config, auth, agentHub, getAgentHub = null, e
             const payload = { ok: true, kind: "handoff_snapshot", handoff: snap };
             return okResult(JSON.stringify(payload), payload);
           }
-          const hub = await resolveHub();
-          const rs = await resolveRoomService(hub);
-          if (!rs) throw new Error("Room service is unavailable.");
-          const res = rs.readRoomContext({
-            roomId: args.room_id || "",
-            anchor: args.anchor || "",
-            limit: args.limit || 20,
-          });
-          if (externalRoomRead) {
-            rs.resolveExternalRoomMember(res.room?.id || "", authContext.peerDeviceId || "", "");
-            const safe = { ok: true, room: { id: res.room.id, title: res.room.title }, anchor: res.anchor, targetSeq: res.targetSeq,
-              roster: res.roster.map(({ alias, displayName, nickname, kind, role }) => ({ alias, displayName, nickname, kind, role })),
-              messages: res.messages.map(({ id, seq, senderAlias, role, kind, content, createdAt }) => ({ id, seq, senderAlias, role, kind, content, createdAt })) };
-            return okResult(JSON.stringify(safe), safe);
-          }
-          return okResult(JSON.stringify(res), res);
+          throw new Error("Group rooms are disabled in this preview.");
         }
         if (action === "room_post") {
-          const externalRoomPost = authContext?.kind === "peer" && authContext?.permission === "readonly" &&
-            authContext?.contactType === "contact" && authContext?.externalRoomPost === true;
-          if (externalRoomPost) {
-            if (!config.state.allowAgents) throw new Error("ALLOW_AGENTS is disabled in LocalMCP settings.");
-          } else {
-            auth.requireCapability("ALLOW_AGENTS", config.state.allowAgents, args.control_pin, authContext);
-          }
-          const hub = await resolveHub();
-          const rs = await resolveRoomService(hub);
-          if (!rs) throw new Error("Room service is unavailable.");
-          const externalMember = externalRoomPost
-            ? rs.resolveExternalRoomMember(args.room_id || "", authContext.peerDeviceId || "", args.from_agent || "")
-            : null;
-          const res = await rs.postAgentMessage(args.room_id || "", {
-            ...(externalMember ? { memberId: externalMember.id } : {}),
-            alias: externalMember?.alias || args.from_agent || authContext?.caller?.id || "agent",
-            content: args.message || "",
-            taskId: args.task_id || "",
-            source: "room_post",
-            caller: authContext?.caller || null,
-            peerDeviceId: authContext?.peerDeviceId || "",
-          });
-          return okResult(JSON.stringify(res), res);
+          throw new Error("Group rooms are disabled in this preview.");
         }
         if (action === "inbox" && !args?.mark_read) {
           requireAgentReadCapability(auth, config, authContext);

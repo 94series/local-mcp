@@ -908,20 +908,7 @@ export function buildServerInstructions({ config, guideRawOverride, peerGateway 
     lines.push(`- ${multiDeviceHint}`);
   }
 
-  const roomsRoster = roomService?.getRosterSummaryForMesh?.() || [];
-  if (roomsRoster.length > 0) {
-    const rosterPreview = roomsRoster
-      .slice(0, 6)
-      .map((r) => `${r.title}(${r.id},master=@${r.masterAlias || "none"},nodes=${r.members.map((m) => `@${m.alias}`).join("/")})`)
-      .join("; ");
-    const roomHint =
-      instrLocale === "en"
-        ? `Collab Rooms (${roomsRoster.length}: ${rosterPreview}): recall ledger via agent_notify(action="room_read", anchor="room://<roomId>/msg/<seq>"), post via action="room_post", or queue non-blocking user decisions via action="ask_user" (full enabled local capabilities unlock after POLICY_ACK).`
-        : instrLocale === "ja"
-        ? `コラボルーム（${roomsRoster.length}件: ${rosterPreview}）：agent_notify(action="room_read", anchor="room://<roomId>/msg/<seq>") で履歴参照、action="room_post" で投稿、ユーザー確認は非同期の action="ask_user" でキュー投入できます（POLICY_ACK 確認後はフル権限）。`
-        : `协同群（${roomsRoster.length} 个: ${rosterPreview}）：按需通过 agent_notify(action="room_read", anchor="room://<roomId>/msg/<seq>") 回查账本、action="room_post" 写入群消息；需用户决策或触达策略边界时优先调用非阻塞 action="ask_user"（确认 POLICY_ACK 后默认放行完整本地能力）。`;
-    lines.push(`- ${roomHint}`);
-  } else if (config.state.allowAgents) {
+  if (config.state.allowAgents) {
     const askHint =
       instrLocale === "en"
         ? `Async ask_user: when user confirmation is needed and the user may be offline, call agent_notify(action="ask_user", title="...", options=[...], reply_to="<engine>:<sessionId>") to queue a durable card and auto-resume upon reply.`

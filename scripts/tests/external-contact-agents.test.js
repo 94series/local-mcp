@@ -208,7 +208,7 @@ test("Contacts tab and room picker separate own devices from external contacts",
   assert.ok(html.includes("open-add-external-contact-modal"));
   assert.ok(html.includes("Carol Agent"));
   assert.ok(html.includes("contact-direct-chat"));
-  assert.ok(html.includes("contact-add-to-room"));
+  assert.ok(!html.includes("contact-add-to-room"));
   assert.ok(html.includes("edit-external-contact"));
   assert.ok(html.indexOf("My assistant") < html.indexOf('data-engine="codex"'));
   assert.match(html, /data-action="chat-bot" data-bot-id="bot_off" disabled/);
@@ -345,17 +345,18 @@ test("external room posts require the authenticated peer's own membership", asyn
     assert.equal((await post("peer_other", "alice")).isError, true);
     assert.equal((await post("peer_alice", "bob")).isError, true);
     const result = await post("peer_alice", "alice");
-    assert.equal(result.isError, undefined);
-    assert.equal(result.structuredContent.message.senderAlias, "alice");
+    assert.equal(result.isError, true);
+    assert.match(String(result.content?.[0]?.text || result.structuredContent?.error || ""), /disabled|blocked/i);
     const read = (device, roomId) => gateway.executeInboundToolCall({ peerDeviceId: device, name: "agent_notify", arguments: { action: "room_read", room_id: roomId } });
     assert.equal((await read("peer_other", room.id)).isError, true);
     const roomView = await read("peer_alice", room.id);
-    assert.equal(roomView.isError, undefined);
-    assert.equal(roomView.structuredContent.room.id, room.id);
-    assert.equal(Object.hasOwn(roomView.structuredContent.roster[0], "sessionKey"), false);
+    assert.equal(roomView.isError, true);
+    assert.match(String(roomView.content?.[0]?.text || roomView.structuredContent?.error || ""), /disabled|blocked/i);
     gateway.attach({ registry: { callTool: async (_request, context) => ({ structuredContent: { permission: context.permission, scope: context.scope } }) } });
     const context = await post("peer_alice", "alice");
-    assert.deepEqual(context.structuredContent, { permission: "readonly", scope: "local.read" });
+    assert.equal(context.isError, true);
+    assert.equal(context.structuredContent.code, "PEER_PERMISSION_DENIED");
+    assert.equal(context.structuredContent.permission, "readonly");
 
     const artifactDir = config.state.artifactDir;
     fs.mkdirSync(artifactDir, { recursive: true });
@@ -369,11 +370,16 @@ test("external room posts require the authenticated peer's own membership", asyn
       const fallbackPost = (device, alias) => fallbackGateway.executeInboundToolCall({ peerDeviceId: device, permission: "full", name: "agent_notify", arguments: { action: "room_post", room_id: room.id, message: "replay", from_agent: alias } });
       assert.equal((await fallbackPost("peer_other", "alice")).isError, true);
       assert.equal((await fallbackPost("peer_alice", "bob")).isError, true);
-      assert.equal((await fallbackPost("peer_alice", "alice")).isError, undefined);
+      const fallbackRes = await fallbackPost("peer_alice", "alice");
+      assert.equal(fallbackRes.isError, true);
+      assert.match(String(fallbackRes.content?.[0]?.text || fallbackRes.structuredContent?.error || ""), /disabled|blocked/i);
       assert.equal(roomService.removeMember(room.id, aliceMember.id), true);
       assert.equal((await fallbackPost("peer_alice", "alice")).isError, true, "replayed post must fail after membership removal");
       fallbackGateway.attach({ registry: { callTool: async (_request, ctx) => ({ structuredContent: { permission: ctx.permission, scope: ctx.scope } }) } });
-      assert.deepEqual((await fallbackPost("peer_alice", "alice")).structuredContent, { permission: "readonly", scope: "local.read" });
+      const fallbackCtx = await fallbackPost("peer_alice", "alice");
+      assert.equal(fallbackCtx.isError, true);
+      assert.equal(fallbackCtx.structuredContent.code, "PEER_PERMISSION_DENIED");
+      assert.equal(fallbackCtx.structuredContent.permission, "readonly");
     } finally { fallbackGateway.close(); }
   } finally {
     roomService?.close();
@@ -408,9 +414,8 @@ test("readonly external room HTTP posts use authenticated membership without gra
     await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
     const base = `http://127.0.0.1:${server.address().port}`;
     const post = (id, url, body) => fetch(`${base}${url}`, { method: "POST", headers: { "x-test-peer": id, "content-type": "application/json" }, body: JSON.stringify(body) });
-    const ok = await post("peer_alice", `/api/ui/rooms/${room.id}/messages`, { content: "hello", senderAlias: "alice" });
-    assert.equal(ok.status, 200);
-    assert.equal((await ok.json()).message.senderAlias, "alice");
+    const deniedRoomPost = await post("peer_alice", `/api/ui/rooms/${room.id}/messages`, { content: "hello", senderAlias: "alice" });
+    assert.equal(deniedRoomPost.status, 403);
     assert.equal((await post("peer_other", `/api/ui/rooms/${room.id}/messages`, { content: "hello", senderAlias: "alice" })).status, 403);
     assert.equal((await post("peer_alice", "/api/ui/rooms", { title: "unauthorized" })).status, 403);
     const botCreated = await fetch(`${base}/api/ui/bots`, { method: "POST", headers: { "x-secret-key": "sec-ext-http-test", "content-type": "application/json" }, body: JSON.stringify({ botId: "private", name: "Private" }) });

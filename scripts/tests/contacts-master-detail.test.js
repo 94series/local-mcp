@@ -53,16 +53,19 @@ test("resolveSelectedContactKey falls back to first visible contact entry", () =
   assert.equal(resolveSelectedContactKey({ devices: [], engines: [], bots: [], rooms: [], templates: [] }, ""), "");
 });
 
-test("renderMobileContactsTabMarkup tags rows with data-contact-key and is-selected", () => {
+test("renderMobileContactsTabMarkup tags rows with data-contact-key and is-selected and hides rooms", () => {
   const html = renderMobileContactsTabMarkup({
     ...SAMPLE_PROPS,
     selectedContactKey: "engine:antigravity",
   });
   assert.match(html, /data-contact-key="ext:ext_1"/);
-  assert.match(html, /data-contact-key="room:room_1"/);
+  assert.doesNotMatch(html, /data-contact-key="room:room_1"/);
+  assert.doesNotMatch(html, /data-action="room-open-create-modal"/);
+  assert.doesNotMatch(html, /data-action="contact-add-to-room"/);
   assert.match(html, /data-contact-key="bot:bot_local"/);
   assert.match(html, /data-contact-key="engine:antigravity"/);
   assert.match(html, /class="mobile-contact-row is-selected" data-contact-key="engine:antigravity"/);
+  assert.ok(html.indexOf('data-contact-key="bot:bot_local"') < html.indexOf('data-contact-key="engine:antigravity"'));
 });
 
 test("renderDesktopContactDetailMarkup renders clean profile cards for each contact kind", () => {
@@ -71,13 +74,11 @@ test("renderDesktopContactDetailMarkup renders clean profile cards for each cont
   assert.match(extHtml, /Carol/);
   assert.match(extHtml, /Design review/);
   assert.match(extHtml, /data-action="contact-direct-chat" data-device-id="ext_1"/);
-  assert.match(extHtml, /data-action="contact-add-to-room" data-device-id="ext_1"/);
+  assert.doesNotMatch(extHtml, /data-action="contact-add-to-room"/);
   assert.match(extHtml, /data-action="edit-external-contact" data-device-id="ext_1"/);
   assert.match(extHtml, /data-action="remove-external-contact" data-device-id="ext_1"/);
 
-  const roomHtml = renderDesktopContactDetailMarkup({ ...SAMPLE_PROPS, selectedContactKey: "room:room_1" });
-  assert.match(roomHtml, /测试1/);
-  assert.match(roomHtml, /data-action="room-select" data-room-id="room_1"/);
+  assert.equal(resolveSelectedContactKey(SAMPLE_PROPS, "room:room_1"), "bot:bot_local");
 
   const localBotHtml = renderDesktopContactDetailMarkup({ ...SAMPLE_PROPS, selectedContactKey: "bot:bot_local" });
   assert.match(localBotHtml, /data-action="chat-bot" data-bot-id="bot_local"/);
