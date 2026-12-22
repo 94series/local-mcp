@@ -538,6 +538,7 @@ with sync_playwright() as p:
     # A vertical pull at the list top refreshes data without navigating away.
     requests = []
     page.on("request", lambda r: requests.append(r.url))
+    p2p_before = page.evaluate("() => Number(window.__lmcpNetMetrics?.p2pRpcCount || 0)")
     page.evaluate("() => { document.getElementById('session-list-region').scrollTop = 0; }")
     page.evaluate("""() => { window.ptrStates = []; const el = document.getElementById('session-list-region'); for (const type of ['touchmove','touchend']) el.addEventListener(type, () => window.ptrStates.push(document.getElementById('pull-refresh-indicator')?.textContent)); }""")
     list_box = page.locator('#session-list-region').bounding_box()
@@ -545,9 +546,12 @@ with sync_playwright() as p:
     touch_swipe(cdp, list_box['x'] + list_box['width'] / 2, list_box['y'] + 20,
                 list_box['x'] + list_box['width'] / 2, list_box['y'] + 110)
     page.wait_for_timeout(1000)
+    p2p_after = page.evaluate("() => Number(window.__lmcpNetMetrics?.p2pRpcCount || 0)")
     assert page.url == old_url, "pull refresh must not navigate"
     assert any(page.evaluate('window.ptrStates')), "pull indicator never appeared"
-    assert any('/api/ui/sessions' in url for url in requests), "pull did not refresh sessions"
+    assert any('/api/ui/sessions' in url for url in requests) or p2p_after > p2p_before, (
+        f"pull did not refresh sessions (http={len(requests)}, p2p={p2p_before}->{p2p_after})"
+    )
 
     # 1. Enter session detail -> open right panel -> open create modal -> strict 3-layer history.back()
     page.click(f'.session-item[data-id="{sid1_full}"]')
