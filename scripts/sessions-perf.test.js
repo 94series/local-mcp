@@ -3343,18 +3343,115 @@ test("anchorOrderedProjectGroups keeps ungrouped at bottom, active on top, and r
     ["a", "b", "c", "__ungrouped__"]
   );
 
-  // Case 5: When mobile list session anchor is active, new unanchored groups are held back while tiers stay enforced
+  // Case 5: When mobile list session anchor is active, new unanchored groups are appended inside their tier instead of dropped
   anchorActive = true;
   state.anchoredSessionOrder = ["s1"];
   state.anchoredProjectOrder = ["__ungrouped__", "a", "b"];
   const locked = anchorOrderedProjectGroups([
     { key: "b", isUngrouped: false, activeCount: 1 },
     { key: "a", isUngrouped: false, activeCount: 0 },
+    { key: "new-active", isUngrouped: false, activeCount: 1 },
     { key: "new-unanchored", isUngrouped: false, activeCount: 0 },
     { key: "__ungrouped__", isUngrouped: true, activeCount: 0 },
   ]);
   assert.deepEqual(
     Array.from(locked.map((g) => g.key)),
-    ["b", "a", "__ungrouped__"]
+    ["b", "new-active", "a", "new-unanchored", "__ungrouped__"]
   );
+});
+
+test("anchorOrderedSessionsForView appends newly arrived sessions without dropping them", async () => {
+  const vm = await import("node:vm");
+  const appSrc = await readFile(path.join(process.cwd(), "src/ui/public/app.js"), "utf8");
+  const m = appSrc.match(/function anchorOrderedSessionsForView\(items\) \{[\s\S]*?\n\}/);
+  assert.ok(m, "anchorOrderedSessionsForView function must exist in src/ui/public/app.js");
+
+  const state = { anchoredSessionOrder: ["dev1::s2", "dev1::s1"], anchoredProjectOrder: [] };
+  const ctx = vm.createContext({
+    state,
+    isListOrderAnchorActive: () => true,
+    getSessionOrderKey: (s) => String(s?.compositeId || s?.id || "").trim(),
+    bareSessionOrderId: (k) => (k.includes("::") ? k.split("::").slice(1).join("::") : k),
+    resetProjectOrderAnchor: () => {
+      state.anchoredSessionOrder = [];
+      state.anchoredProjectOrder = [];
+    },
+  });
+  const anchorOrderedSessionsForView = vm.runInContext(`(${m[0]})`, ctx);
+
+  const result = anchorOrderedSessionsForView([
+    { id: "s3", compositeId: "dev1::s3" },
+    { id: "s1", compositeId: "dev1::s1" },
+    { id: "s2", compositeId: "dev1::s2" },
+  ]);
+  assert.deepEqual(
+    Array.from(result.map((s) => s.compositeId)),
+    ["dev1::s2", "dev1::s1", "dev1::s3"]
+  );
+  assert.deepEqual(Array.from(state.anchoredSessionOrder), ["dev1::s2", "dev1::s1", "dev1::s3"]);
+});
+
+test("applyLocalSessionStatusDelta updates group/status counts in place and fetchAggregatedPeerSessions preserves ETag/304", async () => {
+  const { applyLocalSessionStatusDelta, fetchAggregatedPeerSessions } = await import(
+    "../src/ui/public/multi-device-aggregator.js"
+  );
+
+  const stats = {
+    statusCounts: { all: 3, running: 0, waiting: 0, active: 0, ready: 3, error: 0 },
+    projectGroups: [
+      {
+        key: "tongli::c:/repo/chen_amz",
+        rawKey: "c:/repo/chen_amz",
+        sourceDeviceId: "tongli",
+        isUngrouped: false,
+        totalCount: 2,
+        runningCount: 0,
+        waitingCount: 0,
+        activeCount: 0,
+        readyCount: 2,
+        errorCount: 0,
+        lastActiveMs: 1000,
+      },
+    ],
+  };
+  const sess = {
+    id: "antigravity:1",
+    sourceDeviceId: "tongli",
+    projectKey: "tongli::c:/repo/chen_amz",
+    rawProjectKey: "c:/repo/chen_amz",
+  };
+  assert.equal(
+    applyLocalSessionStatusDelta(stats, sess, "ready", "running", { updatedAt: "2026-12-22T15:00:00.000Z" }),
+    true
+  );
+  assert.equal(stats.statusCounts.running, 1);
+  assert.equal(stats.statusCounts.active, 1);
+  assert.equal(stats.statusCounts.ready, 2);
+  assert.equal(stats.projectGroups[0].runningCount, 1);
+  assert.equal(stats.projectGroups[0].activeCount, 1);
+  assert.ok(stats.projectGroups[0].lastActiveMs > 1000);
+
+  assert.equal(applyLocalSessionStatusDelta(stats, sess, "running", "waiting"), true);
+  assert.equal(stats.projectGroups[0].runningCount, 0);
+  assert.equal(stats.projectGroups[0].waitingCount, 1);
+  assert.equal(stats.projectGroups[0].activeCount, 1);
+
+  assert.equal(applyLocalSessionStatusDelta(stats, sess, "waiting", "ready"), true);
+  assert.equal(stats.projectGroups[0].waitingCount, 0);
+  assert.equal(stats.projectGroups[0].activeCount, 0);
+  assert.equal(stats.projectGroups[0].readyCount, 2);
+
+  // No-op transition does not drift counts
+  assert.equal(applyLocalSessionStatusDelta(stats, sess, "ready", "ready"), false);
+  assert.equal(stats.projectGroups[0].readyCount, 2);
+
+  const settled = await fetchAggregatedPeerSessions({
+    peers: [{ deviceId: "mac-1" }],
+    fetchPeerSessions: async () => ({ ok: true, notModified: true, etag: '"list-abc-1"', data: { ok: true, unchanged: true } }),
+  });
+  assert.equal(settled.length, 1);
+  assert.equal(settled[0].ok, true);
+  assert.equal(settled[0].notModified, true);
+  assert.equal(settled[0].etag, '"list-abc-1"');
+  assert.equal(settled[0].payload, null);
 });

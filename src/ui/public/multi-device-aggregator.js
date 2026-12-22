@@ -219,6 +219,95 @@ function parseTimestampMs(val) {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
 }
 
+function normalizeStatusBucket(rawStatus) {
+  const s = String(rawStatus || "").trim().toLowerCase();
+  if (s === "running") return "running";
+  if (s === "waiting") return "waiting";
+  if (s === "error") return "error";
+  return "ready";
+}
+
+export function applyLocalSessionStatusDelta(
+  stats,
+  session,
+  prevStatus,
+  nextStatus,
+  { updatedAt = "" } = {}
+) {
+  if (!stats || typeof stats !== "object" || !session || typeof session !== "object") {
+    return false;
+  }
+  const prevBucket = normalizeStatusBucket(prevStatus);
+  const nextBucket = normalizeStatusBucket(nextStatus);
+  const statusChanged = prevBucket !== nextBucket;
+  const nextTs = parseTimestampMs(updatedAt);
+  let changed = false;
+
+  if (statusChanged && stats.statusCounts && typeof stats.statusCounts === "object") {
+    const sc = stats.statusCounts;
+    if (sc[prevBucket] !== undefined) sc[prevBucket] = Math.max(0, Number(sc[prevBucket] || 0) - 1);
+    if (sc[nextBucket] !== undefined) sc[nextBucket] = Number(sc[nextBucket] || 0) + 1;
+    sc.active = Math.max(0, Number(sc.running || 0) + Number(sc.waiting || 0));
+    changed = true;
+  }
+
+  const groups = Array.isArray(stats.projectGroups) ? stats.projectGroups : [];
+  if (groups.length > 0 && (statusChanged || nextTs > 0)) {
+    const sessProjKey = String(session.projectKey || "").trim();
+    const sessRawKey = String(session.rawProjectKey || "").trim();
+    const sessDevId = String(session.sourceDeviceId || "").trim();
+    const isUngrouped = !sessProjKey || sessProjKey === "__ungrouped__";
+    const composedKey =
+      !isUngrouped && sessDevId && sessRawKey
+        ? makeDeviceProjectKey(sessDevId, sessRawKey)
+        : !isUngrouped && sessDevId
+        ? makeDeviceProjectKey(sessDevId, sessProjKey)
+        : "";
+    const targetGroup = groups.find((g) => {
+      if (!g) return false;
+      if (isUngrouped) return Boolean(g.isUngrouped || g.key === "__ungrouped__");
+      if (g.isUngrouped) return false;
+      if (g.key === sessProjKey) return true;
+      if (composedKey && g.key === composedKey) return true;
+      if (sessRawKey && (g.rawKey === sessRawKey || g.key === sessRawKey)) {
+        return !sessDevId || !g.sourceDeviceId || g.sourceDeviceId === sessDevId;
+      }
+      return false;
+    });
+    if (targetGroup) {
+      if (statusChanged) {
+        const fieldOf = (b) =>
+          b === "running"
+            ? "runningCount"
+            : b === "waiting"
+            ? "waitingCount"
+            : b === "error"
+            ? "errorCount"
+            : "readyCount";
+        const prevField = fieldOf(prevBucket);
+        const nextField = fieldOf(nextBucket);
+        if (targetGroup[prevField] !== undefined) {
+          targetGroup[prevField] = Math.max(0, Number(targetGroup[prevField] || 0) - 1);
+        }
+        if (targetGroup[nextField] !== undefined) {
+          targetGroup[nextField] = Number(targetGroup[nextField] || 0) + 1;
+        }
+        const runCnt = Math.max(0, Number(targetGroup.runningCount || 0));
+        const waitCnt = Math.max(0, Number(targetGroup.waitingCount || 0));
+        targetGroup.runningCount = runCnt;
+        targetGroup.waitingCount = waitCnt;
+        targetGroup.activeCount = runCnt + waitCnt;
+        changed = true;
+      }
+      if (nextTs > Number(targetGroup.lastActiveMs || 0)) {
+        targetGroup.lastActiveMs = nextTs;
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
+
 export function tagProjectGroupWithDevice(group, deviceMeta, fallbackLastActiveMs = 0) {
   if (!group || typeof group !== "object") return group;
   const devId = String(deviceMeta?.sourceDeviceId || group.sourceDeviceId || "").trim();
@@ -470,7 +559,9 @@ export async function fetchAggregatedPeerSessions({
           timedOut: false,
           code: "",
           error: "",
-          payload: res.data || res.payload || {},
+          notModified: Boolean(res.notModified),
+          etag: String(res.etag || ""),
+          payload: res.notModified ? null : res.data || res.payload || {},
         };
       } else {
         result = {

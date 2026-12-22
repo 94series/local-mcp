@@ -225,6 +225,7 @@ import { buildReportIssueUrl, buildSanitizedDiagnostics } from "/assets/about-fe
 import {
   DEVICE_KEY_SEP,
   PEER_AGGREGATION_TIMEOUT_MS,
+  applyLocalSessionStatusDelta,
   compareProjectGroups,
   fetchAggregatedPeerSessions,
   makeDeviceProjectKey,
@@ -1607,6 +1608,8 @@ let initialBootstrapInFlight = false;
 let listLoadSeq = 0;
 let lastSessionsListQuery = "";
 let lastSessionsListEtag = "";
+const peerListEtagByDevice = new Map();
+const deltaUnknownSessionRefreshAt = new Map();
 let warmTopSessionTimer = null;
 let detailLoadSeq = 0;
 let detailAbort = null;
@@ -11019,23 +11022,48 @@ async function refreshAggregatedPeerSessions({
   }
 
   const aggSeq = ++peerAggregationSeq;
+  const peerQueryById = new Map();
   const results = await fetchAggregatedPeerSessions({
     peers: onlineTargets,
     timeoutMs: PEER_AGGREGATION_TIMEOUT_MS,
     fetchPeerSessions: async (peer, { signal }) => {
       const pid = String(peer.deviceId || "").trim();
       const params = buildSessionListQueryParams({ targetDeviceId: pid });
-      return apiFetch(`/api/ui/sessions?${params.toString()}`, {
+      const queryStr = params.toString();
+      peerQueryById.set(pid, queryStr);
+      const cached = peerListEtagByDevice.get(pid);
+      const headers =
+        background && cached && cached.etag && cached.queryStr === queryStr
+          ? { "If-None-Match": cached.etag }
+          : undefined;
+      return apiFetch(`/api/ui/sessions?${queryStr}`, {
         deviceId: pid,
         signal,
         skipEndpointRace: true,
+        ...(headers ? { headers } : {}),
       });
     },
     onPeerSettled: (res) => {
       if (aggSeq !== peerAggregationSeq || !res?.peerId) return;
       const pid = res.peerId;
       const peerMeta = getDeviceMetaById(pid);
+      if (res.ok && res.notModified) {
+        const wasDegraded = state.degradedDevices.delete(pid);
+        state.peersDevices = (state.peersDevices || []).map((d) =>
+          d.deviceId === pid ? { ...d, online: true, status: "online" } : d
+        );
+        if (wasDegraded && patchAfter && (!background || !isLeftListRefreshFrozen())) {
+          recomputeAggregatedSessions();
+          patchDeviceSwitcherOnly();
+          patchSessionListOnly({ force: true });
+        }
+        return;
+      }
       if (res.ok && res.payload) {
+        const queryStr = peerQueryById.get(pid) || "";
+        if (res.etag) {
+          peerListEtagByDevice.set(pid, { queryStr, etag: res.etag });
+        }
         state.degradedDevices.delete(pid);
         const prevPeerEntry = state.devicePayloadById.get(pid);
         const prevPeerSessions = Array.isArray(prevPeerEntry?.payload?.sessions) ? prevPeerEntry.payload.sessions : [];
@@ -11692,6 +11720,18 @@ function anchorOrderedSessionsForView(items) {
     resetProjectOrderAnchor();
     return list;
   }
+  const anchorSet = new Set(state.anchoredSessionOrder);
+  for (const s of list) {
+    if (!used.has(s)) {
+      used.add(s);
+      ordered.push(s);
+      const k = getSessionOrderKey(s);
+      if (k && !anchorSet.has(k)) {
+        anchorSet.add(k);
+        state.anchoredSessionOrder.push(k);
+      }
+    }
+  }
   return ordered;
 }
 
@@ -11754,9 +11794,6 @@ function anchorOrderedProjectGroups(rawGroups) {
   }
   for (const g of list) {
     if (!seen.has(g.key)) {
-      if (isListOrderAnchorActive() && Array.isArray(state.anchoredSessionOrder) && state.anchoredSessionOrder.length > 0) {
-        continue;
-      }
       seen.add(g.key);
       ordered.push(g);
     }
@@ -15268,7 +15305,22 @@ async function syncVisibleCockpitState({ reason = "pulse" } = {}) {
   syncInflight = (async () => {
     try {
       lastListSyncAt = Date.now();
-      const prevListSig = state.sessions.map((s) => `${s.id}:${s.status}:${s.updatedAt}`).join("|");
+      const computeListSyncSignature = () => {
+        const sSig = (state.sessions || [])
+          .map(
+            (s) =>
+              `${s.sourceDeviceId || ""}:${s.id}:${s.projectKey || ""}:${s.status}:${s.updatedAt || ""}:${Number(s.queuedCount || 0)}:${s.pendingQuestion ? 1 : 0}:${s.pinned ? 1 : 0}:${s.archived ? 1 : 0}`
+          )
+          .join("|");
+        const gSig = (state.stats?.projectGroups || [])
+          .map(
+            (g) =>
+              `${g.key}:${Number(g.totalCount || 0)}:${Number(g.runningCount || 0)}:${Number(g.waitingCount || 0)}:${Number(g.activeCount || 0)}`
+          )
+          .join("|");
+        return `${sSig}##${gSig}`;
+      };
+      const prevListSig = computeListSyncSignature();
       const prevTurnsSig = document.getElementById("timeline-region")?.dataset.turnsSig || "";
       const prevDetailStatus = state.activeDetail?.status || "";
 
@@ -15292,7 +15344,7 @@ async function syncVisibleCockpitState({ reason = "pulse" } = {}) {
       }
       await Promise.all([listPromise, botPromise]);
 
-      const nextListSig = state.sessions.map((s) => `${s.id}:${s.status}:${s.updatedAt}`).join("|");
+      const nextListSig = computeListSyncSignature();
       const nextTurnsSig = state.activeDetail ? computeTurnsSignature(state.activeDetail) : "";
       const nextRenderedSig = state.activeDetail ? computeTimelineSignature(state.activeDetail) : "";
       const prevRenderedSig = document.getElementById("timeline-region")?.dataset.renderedSig || "";
@@ -16433,6 +16485,48 @@ function applyOptimisticSendState(sid, promptText = "", sendData = null, rawPayl
   return optId;
 }
 
+function syncSessionDeltaIntoStats(devKey, existingSess, patchedSess, prevStatus, nextStatus) {
+  const updatedAt = patchedSess?.updatedAt || "";
+  const devEntry = devKey ? state.devicePayloadById.get(devKey) : null;
+  if (devEntry?.payload && Array.isArray(devEntry.payload.sessions)) {
+    const pIdx = devEntry.payload.sessions.findIndex((s) => s && s.id === existingSess.id);
+    if (pIdx >= 0) {
+      const prevRaw = devEntry.payload.sessions[pIdx];
+      const nextRaw = {
+        ...prevRaw,
+        status: patchedSess.status,
+        canStop: patchedSess.canStop,
+        queuedCount: patchedSess.queuedCount,
+        ...(patchedSess.stopMode ? { stopMode: patchedSess.stopMode } : {}),
+        ...(typeof patchedSess.remoteStopSupported === "boolean"
+          ? { remoteStopSupported: patchedSess.remoteStopSupported }
+          : {}),
+        ...(patchedSess.updatedAt ? { updatedAt: patchedSess.updatedAt } : {}),
+      };
+      devEntry.payload.sessions[pIdx] = nextRaw;
+      if (devEntry.payload.stats) {
+        applyLocalSessionStatusDelta(devEntry.payload.stats, prevRaw, prevStatus, nextStatus, { updatedAt });
+      }
+    }
+  }
+  if (state.stats) {
+    applyLocalSessionStatusDelta(state.stats, existingSess, prevStatus, nextStatus, { updatedAt });
+  }
+}
+
+function scheduleUnknownDeltaSessionRefresh(deviceId, sessionId) {
+  const key = `${String(deviceId || "").trim()}::${String(sessionId || "").trim()}`;
+  const now = Date.now();
+  const last = Number(deltaUnknownSessionRefreshAt.get(key) || 0);
+  if (now - last < 15_000) return;
+  deltaUnknownSessionRefreshAt.set(key, now);
+  if (deltaUnknownSessionRefreshAt.size > 120) {
+    const oldest = deltaUnknownSessionRefreshAt.keys().next().value;
+    if (oldest) deltaUnknownSessionRefreshAt.delete(oldest);
+  }
+  void refreshSessionsSlice({ background: true });
+}
+
 function applySessionDelta(delta, { deviceId = "" } = {}) {
   if (!delta || !delta.sessionId) return;
   const deltaDeviceId = String(deviceId || hostUiDeviceId() || "").trim();
@@ -16450,13 +16544,15 @@ function applySessionDelta(delta, { deviceId = "" } = {}) {
     );
     if (idx >= 0) {
       const existing = state.sessions[idx];
+      const prevSt = existing.status;
       const nextSt = delta.status || existing.status;
       const nextQueued = delta.queuedCount !== undefined ? Number(delta.queuedCount) : existing.queuedCount;
       const nextCanStop = delta.canStop !== undefined ? Boolean(delta.canStop) : existing.canStop;
       if (
-        existing.status !== nextSt ||
+        prevSt !== nextSt ||
         Number(existing.queuedCount || 0) !== Number(nextQueued || 0) ||
-        Boolean(existing.canStop) !== Boolean(nextCanStop)
+        Boolean(existing.canStop) !== Boolean(nextCanStop) ||
+        (delta.updatedAt && delta.updatedAt !== existing.updatedAt)
       ) {
         const patchedSess = {
           ...existing,
@@ -16468,17 +16564,15 @@ function applySessionDelta(delta, { deviceId = "" } = {}) {
         };
         state.sessions[idx] = patchedSess;
         const devKey = deltaDeviceId || resolveSessionDeviceId(existing);
-        const devEntry = devKey ? state.devicePayloadById.get(devKey) : null;
-        if (devEntry?.payload && Array.isArray(devEntry.payload.sessions)) {
-          const pIdx = devEntry.payload.sessions.findIndex((s) => s && s.id === existing.id);
-          if (pIdx >= 0) devEntry.payload.sessions[pIdx] = { ...devEntry.payload.sessions[pIdx], ...patchedSess };
-        }
+        syncSessionDeltaIntoStats(devKey, existing, patchedSess, prevSt, nextSt);
         if (!state.listRefreshPaused) {
           patchSessionListOnly();
         } else {
           state.pendingListPatch = true;
         }
       }
+    } else {
+      scheduleUnknownDeltaSessionRefresh(deltaDeviceId, delta.sessionId);
     }
     return;
   }
@@ -16596,30 +16690,37 @@ function applySessionDelta(delta, { deviceId = "" } = {}) {
   );
   if (listIdx >= 0) {
     const existingListSess = state.sessions[listIdx];
+    const prevListStatus = existingListSess.status;
     if (
-      existingListSess.status !== updated.status ||
+      prevListStatus !== updated.status ||
       Boolean(existingListSess.canStop) !== Boolean(updated.canStop) ||
       String(existingListSess.stopMode || "") !== String(updated.stopMode || "") ||
       Number(existingListSess.queuedCount || 0) !== Number(updated.queuedCount || 0)
     ) {
+      const patchedListSess = {
+        ...existingListSess,
+        status: updated.status,
+        canStop: updated.canStop,
+        ...(updated.stopMode ? { stopMode: updated.stopMode } : {}),
+        ...(typeof updated.remoteStopSupported === "boolean"
+          ? { remoteStopSupported: updated.remoteStopSupported }
+          : {}),
+        queuedCount: updated.queuedCount,
+        pendingPermission: updated.pendingPermission,
+        pendingQuestion: updated.status === "waiting" ? updated.pendingQuestion ?? null : null,
+        ...(delta.updatedAt ? { updatedAt: delta.updatedAt } : {}),
+      };
+      state.sessions[listIdx] = patchedListSess;
+      const devKey = deltaDeviceId || resolveSessionDeviceId(existingListSess);
+      syncSessionDeltaIntoStats(devKey, existingListSess, patchedListSess, prevListStatus, updated.status);
       if (state.listRefreshPaused) {
         state.pendingListPatch = true;
       } else {
-        state.sessions[listIdx] = {
-          ...existingListSess,
-          status: updated.status,
-          canStop: updated.canStop,
-          ...(updated.stopMode ? { stopMode: updated.stopMode } : {}),
-          ...(typeof updated.remoteStopSupported === "boolean"
-            ? { remoteStopSupported: updated.remoteStopSupported }
-            : {}),
-          queuedCount: updated.queuedCount,
-          pendingPermission: updated.pendingPermission,
-          pendingQuestion: updated.status === "waiting" ? updated.pendingQuestion ?? null : null,
-        };
         patchSessionListOnly();
       }
     }
+  } else if (prevStatus !== updated.status) {
+    scheduleUnknownDeltaSessionRefresh(deltaDeviceId, delta.sessionId);
   }
 
   scheduleCoalescedDeltaPatch({ immediate: prevStatus !== updated.status });
@@ -25688,14 +25789,11 @@ function patchSessionListOnly({ force = false } = {}) {
   }
   const statusBarEl = document.getElementById("status-summary-bar");
   if (statusBarEl) {
-    const canUpdateBanner = force || !isListOrderAnchorActive() || state.anchoredWaitingBannerHtml === null;
-    if (canUpdateBanner) {
-      const nextSummaryHtml = renderStatusSummaryBarMarkup();
-      state.anchoredWaitingBannerHtml = nextSummaryHtml;
-      if (statusBarEl.innerHTML !== nextSummaryHtml) {
-        statusBarEl.innerHTML = nextSummaryHtml;
-        statusBarEl.hidden = !nextSummaryHtml;
-      }
+    const nextSummaryHtml = renderStatusSummaryBarMarkup();
+    state.anchoredWaitingBannerHtml = nextSummaryHtml;
+    if (statusBarEl.innerHTML !== nextSummaryHtml) {
+      statusBarEl.innerHTML = nextSummaryHtml;
+      statusBarEl.hidden = !nextSummaryHtml;
     }
   }
   const batchEl = document.getElementById("batch-bar-region");
@@ -34128,6 +34226,8 @@ document.addEventListener("click", async (e) => {
     const shouldCollapse = hasExpandedProjectSections();
     state.projectsDefaultCollapsed = shouldCollapse;
     state.expandedProjects.clear();
+    if (state.anchoredGroupOpenState instanceof Map) state.anchoredGroupOpenState.clear();
+    else state.anchoredGroupOpenState = new Map();
     patchLiveRegions({ forceList: true });
     const btn = document.querySelector('[data-action="toggle-all-project-sections"]');
     if (btn) {
