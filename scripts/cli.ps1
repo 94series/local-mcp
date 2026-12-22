@@ -366,8 +366,12 @@ function Install-CliPortableNode {
 
   try {
     $rawMirrors = Get-CliNodeMirrorBases -NodeVersion $NodeVersion
-    Write-CliStep "[2/4] $(_zh '\u6b63\u5728\u63a2\u6d4b\u6700\u5feb\u7684\u5b98\u65b9') Node.js v$NodeVersion ($Arch) $(_zh '\u4e0b\u8f7d\u6e90')..."
-    $mirrors = Select-CliFastestMirror -Bases $rawMirrors
+    if ([string]::IsNullOrWhiteSpace($env:LOCALMCP_NODE_MIRROR)) {
+      Write-CliStep "[2/4] $(_zh '\u6b63\u5728\u63a2\u6d4b\u6700\u5feb\u7684\u5b98\u65b9') Node.js v$NodeVersion ($Arch) $(_zh '\u4e0b\u8f7d\u6e90')..."
+      $mirrors = Select-CliFastestMirror -Bases $rawMirrors
+    } else {
+      $mirrors = $rawMirrors
+    }
 
     $expectedHash = Get-CliExpectedNodeSha256 -ArtifactName $artifactName -MirrorBases $mirrors -TempDir $tempDir
     if (-not $expectedHash) {
