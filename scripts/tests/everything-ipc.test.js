@@ -68,7 +68,16 @@ test("fastSearchCandidateFiles falls back cleanly without spawning embedded Loca
       allowedRoots: [tmpRoot],
       assertPublicPath: () => {},
     });
-    assert.equal(res, null);
+    if (process.platform === "win32") {
+      assert.equal(res, null);
+    } else if (process.platform === "darwin") {
+      assert.ok(res === null || res?.engine === "mdfind", `unexpected macOS fast-search engine: ${res?.engine}`);
+    } else {
+      assert.ok(res === null || res?.engine !== "everything", `unexpected fast-search engine: ${res?.engine}`);
+    }
+    assert.notEqual(res?.engine, "everything");
+    assert.equal(existsSync(path.join(tmpRoot, "everything", "Everything-LocalMCPIndex.db")), false);
+    assert.equal(existsSync(path.join(tmpRoot, "everything", "Everything-LocalMCPIndex.ini")), false);
 
     // Calling warmFastSearchIndex in test context is a safe no-op
     assert.doesNotThrow(() => warmFastSearchIndex({ artifactDir: tmpRoot, allowedRoots: [tmpRoot] }));
