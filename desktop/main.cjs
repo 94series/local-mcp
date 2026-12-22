@@ -2007,9 +2007,13 @@ let cleanupLegacyNsisUserInstall;
 let cleanupLegacyProgramFilesInstall;
 let cleanupStaleLkgArtifacts;
 let compareSemver;
+let computeMainProcessHash;
 let consumePostUpdateMarker;
 let consumeReconnectMarker;
+let DELTA_RESTART_ESTIMATE_SECONDS;
 let ejectMountedLocalMcpDmgs;
+let evaluateInPlaceDeltaEligibility;
+let FULL_RESTART_ESTIMATE_SECONDS;
 let healWindowsInstalledShortcuts;
 let isRunningFromMacDmgVolume;
 let isSafeIdleWindow;
@@ -2032,6 +2036,7 @@ let recordUpdateApplyFailure;
 let recordUpdateApplySuccess;
 let resolveMacAppBundlePath;
 let resolveMacDmgVolumePath;
+let swapDirectoryAtomicWithRollback;
 let writePostUpdateMarker;
 let writeReconnectMarker;
 let createAppIconPng;
@@ -2082,9 +2087,13 @@ if (IS_ELECTRON_MAIN) {
       cleanupLegacyProgramFilesInstall,
       cleanupStaleLkgArtifacts,
       compareSemver,
+      computeMainProcessHash,
       consumePostUpdateMarker,
       consumeReconnectMarker,
+      DELTA_RESTART_ESTIMATE_SECONDS,
       ejectMountedLocalMcpDmgs,
+      evaluateInPlaceDeltaEligibility,
+      FULL_RESTART_ESTIMATE_SECONDS,
       healWindowsInstalledShortcuts,
       isRunningFromMacDmgVolume,
       isSafeIdleWindow,
@@ -2107,6 +2116,7 @@ if (IS_ELECTRON_MAIN) {
       recordUpdateApplySuccess,
       resolveMacAppBundlePath,
       resolveMacDmgVolumePath,
+      swapDirectoryAtomicWithRollback,
       writePostUpdateMarker,
       writeReconnectMarker,
     } = require("./hot-updater.cjs"));
@@ -2728,6 +2738,15 @@ class McpDesktopApplication {
     }
     this.ensureLocalAppProtocolHandler();
     const postUpdate = consumePostUpdateMarker(this.runtimePaths.dataDir);
+    if (postUpdate && (postUpdate.returnView || postUpdate.expectReconnect)) {
+      this.pendingPostUpdateUi = {
+        returnView: String(postUpdate.returnView || "").trim(),
+        expectReconnect: Boolean(postUpdate.expectReconnect),
+        targetVersion: String(postUpdate.targetVersion || "").trim(),
+        inPlace: Boolean(postUpdate.inPlace),
+        createdAt: Date.now(),
+      };
+    }
     const hasPendingProtocol = Boolean(this.protocolRouter?.hasPending?.());
     const forceVisible =
       IS_SHOW_WINDOW ||
@@ -2841,9 +2860,17 @@ class McpDesktopApplication {
       }
       void this.refreshPreloginStatus();
       const shouldReconnect = IS_RECONNECT_ONCE || consumeReconnectMarker(this.runtimePaths.dataDir);
+      if (this.pendingPostUpdateUi && !shouldReconnect) {
+        this.pendingPostUpdateUi.expectReconnect = false;
+      }
       const attachRes = await this.runtime.tryAttachHeadlessInstance();
       if (!attachRes.attached && (this.runtime.settings.autoConnect || shouldReconnect)) {
+        if (this.pendingPostUpdateUi && postUpdate?.expectReconnect !== false) {
+          this.pendingPostUpdateUi.expectReconnect = true;
+        }
         void this.runtime.startSession();
+      } else if (!attachRes.attached && this.pendingPostUpdateUi) {
+        this.pendingPostUpdateUi.expectReconnect = false;
       }
       if (postUpdate) {
         const expectedVer = String(postUpdate.targetVersion || "").trim();
@@ -2865,6 +2892,7 @@ class McpDesktopApplication {
             onClick: () => this.showMainWindow(),
           });
         } else {
+          this.pendingPostUpdateUi = null;
           this.runtime.writeAppLog(
             "warn",
             `Update to v${expectedVer} did not take effect (still running v${curVer}); recording circuit backoff`
@@ -3484,7 +3512,7 @@ class McpDesktopApplication {
       if (this._dirtyRendererStateWhileHidden && this.runtime && !win.isDestroyed()) {
         this._dirtyRendererStateWhileHidden = false;
         try {
-          win.webContents.send("mcp-desktop:state", this.runtime.getSnapshot());
+          win.webContents.send("mcp-desktop:state", this.decorateSnapshotForUi(this.runtime.getSnapshot()));
         } catch {}
       }
       this.runtime?.syncSettingsFromDiskIfChanged?.({ emit: true });
@@ -3509,7 +3537,7 @@ class McpDesktopApplication {
       if (this._dirtyRendererStateWhileHidden && this.runtime && !win.isDestroyed()) {
         this._dirtyRendererStateWhileHidden = false;
         try {
-          win.webContents.send("mcp-desktop:state", this.runtime.getSnapshot());
+          win.webContents.send("mcp-desktop:state", this.decorateSnapshotForUi(this.runtime.getSnapshot()));
         } catch {}
       }
     });
@@ -4092,7 +4120,7 @@ async function doOpenDir(){
       );
       if (canSendToWin) {
         this._dirtyRendererStateWhileHidden = false;
-        this.win.webContents.send("mcp-desktop:state", state);
+        this.win.webContents.send("mcp-desktop:state", this.decorateSnapshotForUi(state));
       } else if (this.win && !this.win.isDestroyed()) {
         this._dirtyRendererStateWhileHidden = true;
       }
@@ -4525,7 +4553,204 @@ async function doOpenDir(){
     );
   }
 
-  async launchPreparedFullUpdate({ prep = null, forceSilent = false, deferIfWindowActive = false } = {}) {
+  decorateSnapshotForUi(snapshot) {
+    if (!snapshot || typeof snapshot !== "object") return snapshot;
+    const pending = this.pendingPostUpdateUi;
+    if (!pending) return snapshot;
+    if (Date.now() - (Number(pending.createdAt) || 0) > 120_000) {
+      this.pendingPostUpdateUi = null;
+      return snapshot;
+    }
+    return {
+      ...snapshot,
+      postUpdateReturnView: pending.returnView || "",
+      postUpdateExpectReconnect: Boolean(pending.expectReconnect),
+      postUpdateTargetVersion: pending.targetVersion || "",
+      postUpdateInPlace: Boolean(pending.inPlace),
+    };
+  }
+
+  evaluatePreparedInPlace(prepared, stagedRoot = "") {
+    const baseName = path.basename(String(prepared?.installerPath || ""));
+    const isHotDelta = prepared?.updateMode
+      ? prepared.updateMode === "hot"
+      : this.runtime.updateInfo?.updateMode === "hot" || baseName.toLowerCase().endsWith("-app.zip");
+    if (!isHotDelta) {
+      return {
+        inPlaceEligible: false,
+        requiresRestart: true,
+        reason: "full_installer",
+        estimatedRestartSeconds: FULL_RESTART_ESTIMATE_SECONDS,
+      };
+    }
+    const localMainHash = this.runtime.getLocalMainProcessHash?.() || computeMainProcessHash(this.runtime.rootDir);
+    const remoteMainHash = String(this.runtime.updateInfo?.remoteMainProcessHash || "").trim().toLowerCase();
+    const stagedMainHash =
+      stagedRoot && fs.existsSync(path.join(stagedRoot, "desktop", "main.cjs"))
+        ? computeMainProcessHash(stagedRoot)
+        : "";
+    const depsMatch =
+      stagedRoot && fs.existsSync(path.join(stagedRoot, "package.json"))
+        ? this.runtime.arePackageDepsEqual?.(stagedRoot) !== false
+        : true;
+    return evaluateInPlaceDeltaEligibility({
+      localMainHash,
+      remoteMainHash,
+      stagedMainHash,
+      platform: process.platform,
+      isDevMode: this.runtimePaths?.mode === "dev" || this.runtime.mode === "dev",
+      isAppDirWritable: this.runtime.isAppDirWritable?.() ?? false,
+      depsMatch,
+    });
+  }
+
+  async applyAppDeltaInPlace({
+    stagedRoot = "",
+    targetVersion = "",
+    previousVersion = "",
+    returnView = "",
+  } = {}) {
+    const appDir = this.runtime.rootDir;
+    const eligibility = this.evaluatePreparedInPlace({ updateMode: "hot" }, stagedRoot);
+    if (!eligibility.inPlaceEligible) {
+      return { ok: false, fallbackToRestart: true, reason: eligibility.reason };
+    }
+    const stagedSrc = path.join(stagedRoot, "src");
+    const stagedRenderer = path.join(stagedRoot, "desktop", "renderer-dist");
+    const stagedPkg = path.join(stagedRoot, "package.json");
+    if (
+      !fs.existsSync(path.join(stagedSrc, "server.js")) ||
+      !fs.existsSync(path.join(stagedRenderer, "index.html")) ||
+      !fs.existsSync(stagedPkg)
+    ) {
+      return { ok: false, fallbackToRestart: true, reason: "staged_app_delta_incomplete" };
+    }
+    const stamp = `${Date.now()}-${process.pid}`;
+    const targetSrc = path.join(appDir, "src");
+    const targetRenderer = path.join(appDir, "desktop", "renderer-dist");
+    const targetPkg = path.join(appDir, "package.json");
+    const srcBackup = path.join(appDir, `.src.__bak_${stamp}`);
+    const rendererBackup = path.join(appDir, `.renderer-dist.__bak_${stamp}`);
+    const prevPkgRaw = fs.readFileSync(targetPkg, "utf8");
+    const hadWatcher = Boolean(this.rendererWatcher);
+    try {
+      this.rendererWatcher?.close?.();
+      this.rendererWatcher = null;
+    } catch {}
+
+    this.runtime.updateInfo = {
+      ...this.runtime.updateInfo,
+      downloading: false,
+      verifying: false,
+      applying: true,
+      applyingVersion: targetVersion || this.runtime.updateInfo.latestVersion || "",
+      applyStage: "installing",
+      error: "",
+    };
+    this.runtime.emitState();
+
+    const srcSwap = swapDirectoryAtomicWithRollback(stagedSrc, targetSrc, srcBackup);
+    if (!srcSwap.ok) {
+      if (hadWatcher) this.watchRendererFiles();
+      return { ok: false, fallbackToRestart: true, reason: `src_swap_failed:${srcSwap.error}` };
+    }
+    const rendererSwap = swapDirectoryAtomicWithRollback(stagedRenderer, targetRenderer, rendererBackup);
+    if (!rendererSwap.ok) {
+      srcSwap.rollback();
+      srcSwap.cleanup();
+      if (hadWatcher) this.watchRendererFiles();
+      return { ok: false, fallbackToRestart: true, reason: `renderer_swap_failed:${rendererSwap.error}` };
+    }
+
+    const pkgTmp = `${targetPkg}.__next_${stamp}.tmp`;
+    let pkgSwapped = false;
+    try {
+      const nextPkgRaw = fs.readFileSync(stagedPkg, "utf8");
+      fs.writeFileSync(pkgTmp, nextPkgRaw, "utf8");
+      fs.renameSync(pkgTmp, targetPkg);
+      pkgSwapped = true;
+
+      const ps1Staged = path.join(stagedRoot, "desktop", "win-uninstall-cleanup.ps1");
+      if (fs.existsSync(ps1Staged)) {
+        const ps1Target = path.join(appDir, "desktop", "win-uninstall-cleanup.ps1");
+        const ps1Tmp = `${ps1Target}.__next_${stamp}.tmp`;
+        fs.copyFileSync(ps1Staged, ps1Tmp);
+        fs.renameSync(ps1Tmp, ps1Target);
+      }
+
+      await this.runtime.reloadBackendInPlace();
+    } catch (err) {
+      try {
+        if (fs.existsSync(pkgTmp)) fs.rmSync(pkgTmp, { force: true });
+      } catch {}
+      if (pkgSwapped) {
+        try {
+          fs.writeFileSync(targetPkg, prevPkgRaw, "utf8");
+        } catch {}
+      }
+      rendererSwap.rollback();
+      srcSwap.rollback();
+      rendererSwap.cleanup();
+      srcSwap.cleanup();
+      if (hadWatcher) this.watchRendererFiles();
+      await this.runtime.reloadBackendInPlace().catch(() => {});
+      return {
+        ok: false,
+        fallbackToRestart: true,
+        reason: `in_place_reload_failed:${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+
+    srcSwap.cleanup();
+    rendererSwap.cleanup();
+    if (hadWatcher) this.watchRendererFiles();
+
+    const ver = String(this.runtime.appVersion || targetVersion || "").trim();
+    const tunnelKeptAlive = this.runtime.phase === "connected";
+    const safeReturnView = String(returnView || "").trim();
+    recordUpdateApplySuccess(this.runtimePaths.dataDir, ver);
+    markBootHealthy(this.runtimePaths.dataDir, ver);
+    this.pendingPostUpdateUi = {
+      returnView: safeReturnView,
+      expectReconnect: false,
+      targetVersion: ver,
+      inPlace: true,
+      createdAt: Date.now(),
+    };
+    this.runtime.recordPostUpdateSuccess({
+      targetVersion: ver,
+      previousVersion,
+      summary: this.runtime.updateInfo?.summary || "",
+      highlights: Array.isArray(this.runtime.updateInfo?.highlights) ? this.runtime.updateInfo.highlights : [],
+      releaseUrl: this.runtime.updateInfo?.releaseUrl || this.runtime.updateInfo?.releasePage || "",
+      inPlace: true,
+    });
+    if (this.win && !this.win.isDestroyed()) {
+      setTimeout(() => {
+        if (this.win && !this.win.isDestroyed() && !this.quitting) {
+          this.win.webContents.reloadIgnoringCache();
+        }
+      }, 150);
+    }
+    return {
+      ok: true,
+      inPlace: true,
+      hotApplied: true,
+      fastSwap: false,
+      requiresRestart: false,
+      tunnelKeptAlive,
+      version: ver,
+      previousVersion,
+    };
+  }
+
+  async launchPreparedFullUpdate({
+    prep = null,
+    forceSilent = false,
+    deferIfWindowActive = false,
+    returnView = "",
+    forceRestart = false,
+  } = {}) {
     return await applyPreparedFullUpdateLocked(this, async (markUpdaterLaunched) => {
       const checkActiveWindowDefer = (versionLabel = "") => {
         if (!deferIfWindowActive || !this.isMainWindowFocused()) return null;
@@ -4557,6 +4782,40 @@ async function doOpenDir(){
       const isHotDelta = prepared?.updateMode
         ? prepared.updateMode === "hot"
         : this.runtime.updateInfo?.updateMode === "hot" || baseName.toLowerCase().endsWith("-app.zip");
+
+      // True in-place zero-restart swap when mainProcessHash matches and appDir is writable.
+      if (isHotDelta && !forceRestart && (process.platform === "win32" || process.platform === "darwin")) {
+        let stagedRootForInPlace = String(
+          prepared.stagedAppDirPath || this.runtime.updateInfo?.stagedAppDirPath || ""
+        ).trim();
+        if (!this.runtime.isValidStagedAppDir?.(stagedRootForInPlace)) {
+          stagedRootForInPlace = await this.runtime
+            .ensureAppDeltaPrestaged?.({
+              zipPath: prepared.installerPath,
+              version: targetVersion,
+              sha256: actualSha,
+            })
+            .catch(() => "");
+        }
+        if (stagedRootForInPlace && this.runtime.isValidStagedAppDir?.(stagedRootForInPlace)) {
+          const inPlaceRes = await this.applyAppDeltaInPlace({
+            stagedRoot: stagedRootForInPlace,
+            targetVersion,
+            previousVersion: this.runtime.appVersion || "",
+            returnView,
+          });
+          if (inPlaceRes?.ok && inPlaceRes?.inPlace) {
+            return inPlaceRes;
+          }
+          if (inPlaceRes?.reason) {
+            this.runtime.writeAppLog(
+              "info",
+              `In-place delta unavailable (${inPlaceRes.reason}); falling back to restart swap`
+            );
+          }
+        }
+      }
+
       const relaunchArgs = ["--hot-relaunch", forceSilent ? "--silent" : "--show-window"];
       const markConnected = this.runtime.phase === "connected";
       if (markConnected) {
@@ -4610,6 +4869,9 @@ async function doOpenDir(){
           highlights: Array.isArray(this.runtime.updateInfo?.highlights) ? this.runtime.updateInfo.highlights : [],
           releaseUrl: this.runtime.updateInfo?.releaseUrl || this.runtime.updateInfo?.releasePage || "",
           showWindow: !forceSilent,
+          returnView: String(returnView || "").trim(),
+          expectReconnect: markConnected,
+          inPlace: false,
         });
       };
       const notifyUpdateStart = () => {
@@ -4693,6 +4955,8 @@ async function doOpenDir(){
           launchedInstaller: true,
           silent: Boolean(forceSilent),
           fastSwap: true,
+          requiresRestart: true,
+          inPlace: false,
           swapMode,
           ...(isHotDelta ? { hotApplied: true } : {}),
           ...(this.runtimePaths.mode === "portable" ? { portable: true } : {}),
@@ -4904,18 +5168,36 @@ async function doOpenDir(){
         if (!upd?.readyToApply || upd.downloading || upd.verifying || upd.killSwitch || upd.rolloutAllowed === false) return;
         this.runtime.syncSettingsFromDiskIfChanged({ emit: false });
         const activePolicy = normalizeUpdatePolicy(this.runtime.settings.updatePolicy, this.runtime.settings.autoUpdate);
-        if (
-          this.quitting ||
-          activePolicy !== "auto_hot_notify_restart" ||
-          this.runtime.settings.autoUpdate === false ||
-          !this.runtime.isBundled ||
-          this.runtime.mode === "dev" ||
-          this.runtime.hasLocalCodeChanges()
-        ) {
+        if (this.quitting || !this.runtime.isBundled || this.runtime.mode === "dev" || this.runtime.hasLocalCodeChanges()) {
           return;
         }
         const circuit = isUpdateBlockedByCircuit(this.runtimePaths.dataDir, upd.latestVersion);
         if (circuit.blocked) return;
+        const explicitUserDefer = Boolean(
+          upd.deferredApplyVersion && String(upd.deferredApplyVersion).trim() === String(upd.latestVersion || "").trim()
+        );
+        if (explicitUserDefer) {
+          const { activeTaskCount } = countActiveAgentTasks({ dataDir: this.runtimePaths.dataDir });
+          if (activeTaskCount === 0) {
+            const wasVisible = Boolean(this.win && !this.win.isDestroyed() && this.win.isVisible());
+            this.runtime.writeAppLog(
+              "info",
+              `Applying user-deferred update v${upd.latestVersion} now that active agent tasks reached 0`
+            );
+            void this.launchPreparedFullUpdate({
+              forceSilent: !wasVisible,
+              deferIfWindowActive: false,
+            }).catch((err) => {
+              const msg = err?.message || String(err);
+              recordUpdateApplyFailure(this.runtimePaths.dataDir, upd.latestVersion, msg);
+              this.runtime.writeAppLog("error", `Deferred auto-update failed: ${msg}`);
+            });
+          }
+          return;
+        }
+        if (activePolicy !== "auto_hot_notify_restart" || this.runtime.settings.autoUpdate === false) {
+          return;
+        }
         const isWindowActive = this.isMainWindowFocused();
         const check = isSafeIdleWindow({
           dataDir: this.runtimePaths.dataDir,
@@ -5018,7 +5300,7 @@ async function doOpenDir(){
         case "getState":
           this.runtime.syncSettingsFromDiskIfChanged({ emit: false });
           this.syncAutoUpdateTimers({ runInitial: false });
-          return this.runtime.getSnapshot();
+          return this.decorateSnapshotForUi(this.runtime.getSnapshot());
         case "winMinimize":
           this.win?.minimize();
           return { ok: true };
@@ -5516,7 +5798,13 @@ async function doOpenDir(){
             };
           }
         }
+        case "deferUpdateUntilIdle":
+          return this.runtime.deferUpdateUntilIdle(payload?.version);
+        case "clearPostUpdateUi":
+          this.pendingPostUpdateUi = null;
+          return { ok: true };
         case "installUpdate": {
+          const returnView = String(payload?.returnView || "").trim();
           const prep = await this.runtime.downloadAndPrepareUpdate({
             force: Boolean(payload?.force),
             forceFull: Boolean(payload?.forceFull),
@@ -5524,18 +5812,41 @@ async function doOpenDir(){
           if (prep?.cancelled) {
             return { ok: false, cancelled: true };
           }
+          const stagedRoot = String(
+            prep?.stagedAppDirPath || this.runtime.updateInfo?.stagedAppDirPath || ""
+          ).trim();
+          const inPlaceCheck = this.evaluatePreparedInPlace(prep, stagedRoot);
           const { activeTaskCount } = countActiveAgentTasks({ dataDir: this.runtimePaths.dataDir });
-          if (activeTaskCount > 0 && !payload?.force && !payload?.confirmed) {
+          if (
+            activeTaskCount > 0 &&
+            !inPlaceCheck.inPlaceEligible &&
+            !payload?.force &&
+            !payload?.confirmed
+          ) {
+            const baseName = path.basename(String(prep?.installerPath || ""));
+            const isHotDelta = prep?.updateMode
+              ? prep.updateMode === "hot"
+              : this.runtime.updateInfo?.updateMode === "hot" || baseName.toLowerCase().endsWith("-app.zip");
             return {
               ok: false,
               deferred: true,
               reason: "active_agent_tasks_running",
               activeTaskCount,
               state: "ready_to_restart",
+              requiresRestart: true,
+              inPlaceEligible: false,
+              updateMode: isHotDelta ? "hot" : "full",
+              version: String(prep?.version || this.runtime.updateInfo?.latestVersion || "").trim(),
+              currentVersion: this.runtime.appVersion,
+              estimatedRestartSeconds: inPlaceCheck.estimatedRestartSeconds || (isHotDelta ? DELTA_RESTART_ESTIMATE_SECONDS : FULL_RESTART_ESTIMATE_SECONDS),
             };
           }
           const wasVisible = Boolean(this.win && !this.win.isDestroyed() && this.win.isVisible());
-          return await this.launchPreparedFullUpdate({ prep, forceSilent: !wasVisible });
+          return await this.launchPreparedFullUpdate({
+            prep,
+            forceSilent: !wasVisible,
+            returnView,
+          });
         }
         case "openExternalUrl": {
           const rawUrl = String(payload?.url || "").trim();

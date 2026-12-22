@@ -37,8 +37,12 @@ const {
 const {
   cleanupLegacyHotUpdateArtifacts,
   compareSemver: compareSemverStrict,
+  computeMainProcessHash,
   computeRuntimeAbi,
+  DELTA_RESTART_ESTIMATE_SECONDS,
+  evaluateInPlaceDeltaEligibility,
   evaluateRolloutGate,
+  FULL_RESTART_ESTIMATE_SECONDS,
   isLegacyProgramFilesInstall,
   isUpdateBlockedByCircuit,
   prestageAppDeltaZip,
@@ -973,6 +977,11 @@ class RuntimeManager extends EventEmitter {
       latestVersion: this.appVersion,
       updateType: "full",
       requiresRestart: false,
+      inPlaceEligible: false,
+      inPlaceSkipReason: "",
+      remoteMainProcessHash: "",
+      estimatedRestartSeconds: 0,
+      deferredApplyVersion: "",
       summary: "",
       highlights: [],
       urgency: "normal",
@@ -1348,6 +1357,35 @@ class RuntimeManager extends EventEmitter {
     return computeSrcCodeHash(this.rootDir);
   }
 
+  getLocalMainProcessHash() {
+    return computeMainProcessHash(this.rootDir);
+  }
+
+  isAppDirWritable() {
+    try {
+      fs.accessSync(this.rootDir, fs.constants.W_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  arePackageDepsEqual(stagedRoot) {
+    try {
+      const curPkg = JSON.parse(fs.readFileSync(path.join(this.rootDir, "package.json"), "utf8"));
+      const nextPkg = JSON.parse(fs.readFileSync(path.join(stagedRoot, "package.json"), "utf8"));
+      const normalize = (obj) => {
+        if (!obj || typeof obj !== "object") return "{}";
+        const out = {};
+        for (const k of Object.keys(obj).sort()) out[k] = String(obj[k]);
+        return JSON.stringify(out);
+      };
+      return normalize(curPkg.dependencies) === normalize(nextPkg.dependencies);
+    } catch {
+      return false;
+    }
+  }
+
   hasLocalCodeChanges(mcpRuntime = null) {
     if (mcpRuntime && typeof mcpRuntime.reloadRequired === "boolean" && mcpRuntime.reloadRequired) {
       return true;
@@ -1407,6 +1445,28 @@ class RuntimeManager extends EventEmitter {
           : hasUpdate
           ? "full"
           : "";
+      const cachedRemoteMainHash = hasUpdate
+        ? String(cached.remoteMainProcessHash || "").trim().toLowerCase()
+        : "";
+      const cachedInPlaceEval =
+        hasUpdate && cachedUpdateMode === "hot"
+          ? evaluateInPlaceDeltaEligibility({
+              localMainHash: this.getLocalMainProcessHash(),
+              remoteMainHash: cachedRemoteMainHash,
+              platform: process.platform,
+              isDevMode: this.mode === "dev",
+              isAppDirWritable: this.isAppDirWritable(),
+            })
+          : {
+              inPlaceEligible: false,
+              requiresRestart: hasUpdate,
+              reason: "",
+              estimatedRestartSeconds: hasUpdate ? FULL_RESTART_ESTIMATE_SECONDS : 0,
+            };
+      const cachedDeferredVer =
+        hasUpdate && String(cached.deferredApplyVersion || "").trim() === latestVersion
+          ? latestVersion
+          : "";
       const cachedHotSkipReason =
         hasUpdate && cachedUpdateMode !== "hot" ? String(cached.hotSkipReason || "").trim() : "";
       const activeCachedUrl = cachedUpdateMode === "hot" ? cachedAppDeltaUrl : downloadUrl;
@@ -1451,6 +1511,12 @@ class RuntimeManager extends EventEmitter {
           hasUpdate,
           readyToApply,
           updateMode: cachedUpdateMode,
+          inPlaceEligible: cachedInPlaceEval.inPlaceEligible,
+          requiresRestart: cachedInPlaceEval.requiresRestart,
+          inPlaceSkipReason: cachedInPlaceEval.reason,
+          remoteMainProcessHash: cachedRemoteMainHash,
+          estimatedRestartSeconds: cachedInPlaceEval.estimatedRestartSeconds,
+          deferredApplyVersion: cachedDeferredVer,
           hotSkipReason: cachedHotSkipReason,
           expectedBytes: hasUpdate ? Number(cached.expectedBytes) || 0 : 0,
           notes: Array.isArray(cached.notes) ? cached.notes.map(String) : [],
@@ -1482,6 +1548,12 @@ class RuntimeManager extends EventEmitter {
         stagedAppBundlePath: readyToApply ? stagedBundle : "",
         stagedAppDirPath: readyToApply ? stagedAppDir : "",
         updateMode: cachedUpdateMode,
+        inPlaceEligible: cachedInPlaceEval.inPlaceEligible,
+        requiresRestart: cachedInPlaceEval.requiresRestart,
+        inPlaceSkipReason: cachedInPlaceEval.reason,
+        remoteMainProcessHash: cachedRemoteMainHash,
+        estimatedRestartSeconds: cachedInPlaceEval.estimatedRestartSeconds,
+        deferredApplyVersion: cachedDeferredVer,
         hotSkipReason: cachedHotSkipReason,
         expectedBytes: hasUpdate ? Number(cached.expectedBytes) || 0 : 0,
         notes: Array.isArray(cached.notes) ? cached.notes.map(String) : [],
@@ -1559,6 +1631,11 @@ class RuntimeManager extends EventEmitter {
         updateMode: String(this.updateInfo.updateMode || ""),
         updateType: unified.updateInfo.updateType,
         requiresRestart: unified.updateInfo.requiresRestart,
+        inPlaceEligible: Boolean(unified.updateInfo.inPlaceEligible),
+        inPlaceSkipReason: String(unified.updateInfo.inPlaceSkipReason || ""),
+        remoteMainProcessHash: String(this.updateInfo.remoteMainProcessHash || ""),
+        estimatedRestartSeconds: Number(unified.updateInfo.estimatedRestartSeconds) || 0,
+        deferredApplyVersion: String(this.updateInfo.deferredApplyVersion || ""),
         summary: unified.updateInfo.summary,
         summaryI18n: this.updateInfo.summaryI18n || {},
         highlights: unified.updateInfo.highlights,
@@ -1696,6 +1773,7 @@ class RuntimeManager extends EventEmitter {
       summary,
       highlights,
       releaseUrl,
+      ...(postUpdate?.inPlace ? { inPlace: true } : {}),
     };
     this.sessionJustUpdatedReceipt = receipt;
     this.updateInfo = {
@@ -1709,6 +1787,12 @@ class RuntimeManager extends EventEmitter {
       applyingVersion: "",
       applyStage: "",
       updateMode: "",
+      inPlaceEligible: false,
+      inPlaceSkipReason: "",
+      remoteMainProcessHash: "",
+      estimatedRestartSeconds: 0,
+      deferredApplyVersion: "",
+      requiresRestart: false,
       verifying: false,
       downloading: false,
       justUpdated: receipt,
@@ -1720,6 +1804,25 @@ class RuntimeManager extends EventEmitter {
     this.saveCachedUpdateState();
     this.emitState();
     return receipt;
+  }
+
+  deferUpdateUntilIdle(targetVersion = "") {
+    const ver = String(targetVersion || this.updateInfo?.latestVersion || "").replace(/^v/i, "").trim();
+    if (!ver || !this.updateInfo?.hasUpdate) {
+      return { ok: false, reason: "no_update_available" };
+    }
+    this.updateInfo = {
+      ...this.updateInfo,
+      deferredApplyVersion: ver,
+    };
+    this.saveCachedUpdateState();
+    this.emitState();
+    return {
+      ok: true,
+      deferred: true,
+      deferredApplyVersion: ver,
+      version: ver,
+    };
   }
 
   getRuntimeAbi() {
@@ -2654,11 +2757,21 @@ class RuntimeManager extends EventEmitter {
         let appDeltaUrl = best.appDeltaZip || "";
         let appDeltaSha256 = "";
         let hotSkipReason = "";
+        let remoteMainProcessHash = "";
+        let inPlaceEligible = false;
+        let requiresRestart = Boolean(hasUpdate);
+        let inPlaceSkipReason = "";
+        let estimatedRestartSeconds = hasUpdate ? FULL_RESTART_ESTIMATE_SECONDS : 0;
         if (hasUpdate) {
           const probe = await this.probeUpdateModeAndSize(best);
           updateMode = probe.updateMode;
           expectedBytes = probe.expectedBytes;
           hotSkipReason = String(probe.hotSkipReason || "");
+          remoteMainProcessHash = String(probe.remoteMainProcessHash || "").trim().toLowerCase();
+          inPlaceEligible = Boolean(probe.inPlaceEligible);
+          requiresRestart = probe.requiresRestart !== undefined ? Boolean(probe.requiresRestart) : !inPlaceEligible;
+          inPlaceSkipReason = String(probe.inPlaceSkipReason || "");
+          estimatedRestartSeconds = Number(probe.estimatedRestartSeconds) || (requiresRestart ? (updateMode === "hot" ? DELTA_RESTART_ESTIMATE_SECONDS : FULL_RESTART_ESTIMATE_SECONDS) : 0);
           if (probe.appDeltaUrl) appDeltaUrl = probe.appDeltaUrl;
           if (probe.appManifestUrl) best.appManifestUrl = probe.appManifestUrl;
           if (probe.appDeltaSha256) appDeltaSha256 = probe.appDeltaSha256;
@@ -2710,7 +2823,15 @@ class RuntimeManager extends EventEmitter {
           updateMode,
           updateType: updateMode === "hot" ? "hot" : "full",
           hotSkipReason: hasUpdate && updateMode !== "hot" ? hotSkipReason : "",
-          requiresRestart: Boolean(hasUpdate),
+          inPlaceEligible: hasUpdate ? inPlaceEligible : false,
+          inPlaceSkipReason: hasUpdate ? inPlaceSkipReason : "",
+          remoteMainProcessHash: hasUpdate ? remoteMainProcessHash : "",
+          estimatedRestartSeconds: hasUpdate ? estimatedRestartSeconds : 0,
+          deferredApplyVersion:
+            hasUpdate && String(this.updateInfo.deferredApplyVersion || "").trim() === best.latestVersion
+              ? best.latestVersion
+              : "",
+          requiresRestart: hasUpdate ? requiresRestart : false,
           summary: digest.summary || "",
           summaryI18n: digest.summaryI18n || {},
           highlights: digest.highlights || [],
@@ -3125,6 +3246,14 @@ class RuntimeManager extends EventEmitter {
           if (pinned && /^[0-9a-f]{64}$/.test(publishedSha) && publishedSha !== manifestSha) {
             throw new Error("App delta SHA-256 disagrees with the versioned release digest");
           }
+          const remoteMainProcessHash = String(manifest.mainProcessHash || "").trim().toLowerCase();
+          const inPlaceEval = evaluateInPlaceDeltaEligibility({
+            localMainHash: this.getLocalMainProcessHash(),
+            remoteMainHash: remoteMainProcessHash,
+            platform: process.platform,
+            isDevMode: this.mode === "dev",
+            isAppDirWritable: this.isAppDirWritable(),
+          });
           return {
             updateMode: "hot",
             expectedBytes: manifestSize,
@@ -3133,6 +3262,11 @@ class RuntimeManager extends EventEmitter {
             appDeltaSha256: manifestSha,
             sha256Extra: { [deltaBase]: manifestSha },
             hotSkipReason: "",
+            remoteMainProcessHash,
+            inPlaceEligible: inPlaceEval.inPlaceEligible,
+            requiresRestart: inPlaceEval.requiresRestart,
+            inPlaceSkipReason: inPlaceEval.reason,
+            estimatedRestartSeconds: inPlaceEval.estimatedRestartSeconds,
           };
         }
       }
@@ -3150,6 +3284,11 @@ class RuntimeManager extends EventEmitter {
       updateMode: "full",
       expectedBytes,
       hotSkipReason,
+      remoteMainProcessHash: "",
+      inPlaceEligible: false,
+      requiresRestart: true,
+      inPlaceSkipReason: hotSkipReason || "full_installer",
+      estimatedRestartSeconds: FULL_RESTART_ESTIMATE_SECONDS,
     };
   }
 
@@ -7289,6 +7428,7 @@ class RuntimeManager extends EventEmitter {
     this.appVersion = this.readCurrentVersion();
     this.bootSrcHash = this.computeCurrentSrcHash();
     this.backendLoadedCodeHash = this.bootSrcHash;
+    this._uiCopyMod = null;
 
     await this.discoverLocalTools({ autoSync: true, forceReloadMeshModule: true }).catch(() => {});
 

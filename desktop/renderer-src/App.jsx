@@ -2429,8 +2429,13 @@ export default function App() {
 
   const [toasts, setToasts] = useState([]);
   const [applyingCutoverVer, setApplyingCutoverVer] = useState("");
+  const [applyingInPlaceMode, setApplyingInPlaceMode] = useState(false);
+  const [postUpdateOverlay, setPostUpdateOverlay] = useState(null);
+  const [restartConfirmModal, setRestartConfirmModal] = useState(null);
   const lastPhaseRef = useRef("idle");
   const arrivedToastShownRef = useRef("");
+  const postUpdateRestoredRef = useRef(false);
+  const postUpdateTimerRef = useRef(null);
   const stageRef = useRef(null);
   const crosshairXRef = useRef(null);
   const crosshairYRef = useRef(null);
@@ -3540,16 +3545,165 @@ export default function App() {
     document.documentElement.lang = resolvedLang === "zh" ? "zh-CN" : resolvedLang;
   }, [resolvedLang]);
 
-  const showArrivalToastForState = (snap) => {
+  const showArrivalToastForState = (snap, { force = false } = {}) => {
     const arrivedVer = String(
       snap?.updateInfo?.justUpdated?.version || snap?.justUpdated?.version || ""
     ).trim();
     if (!arrivedVer || arrivedToastShownRef.current === arrivedVer) return;
+    if (!force && snap?.postUpdateExpectReconnect && snap?.phase !== "connected" && snap?.phase !== "error") {
+      return;
+    }
     arrivedToastShownRef.current = arrivedVer;
     const snapCopy = getUiCopy(snap?.settings?.language || langPref || "auto");
-    const tpl = snapCopy?.desktop?.about?.postUpdateArrivedToast || "Updated to v{ver}";
+    const isInPlaceReceipt = Boolean(snap?.updateInfo?.justUpdated?.inPlace || snap?.justUpdated?.inPlace);
+    const tpl = isInPlaceReceipt
+      ? snapCopy?.desktop?.about?.inPlaceUpdatedToast || snapCopy?.desktop?.about?.postUpdateArrivedToast || "Updated to v{ver}"
+      : snapCopy?.desktop?.about?.postUpdateArrivedToast || "Updated to v{ver}";
     pushToast(tpl.replace("{ver}", arrivedVer), false, 3600);
   };
+
+  const syncPostUpdateLifecycle = (snap) => {
+    if (!snap || typeof snap !== "object") return;
+    let storedView = "";
+    try {
+      storedView = String(window.sessionStorage?.getItem("lmcp_post_update_view") || "").trim();
+    } catch {}
+    const targetReturnView = String(snap.postUpdateReturnView || storedView || "").trim();
+    if (
+      targetReturnView &&
+      !postUpdateRestoredRef.current &&
+      (snap.postUpdateReturnView || snap.updateInfo?.justUpdated?.version || snap.justUpdated?.version)
+    ) {
+      postUpdateRestoredRef.current = true;
+      setView(targetReturnView);
+      try {
+        window.sessionStorage?.removeItem("lmcp_post_update_view");
+      } catch {}
+    }
+    const expectReconnect = Boolean(snap.postUpdateExpectReconnect);
+    const arrivedVer = String(
+      snap.postUpdateTargetVersion || snap.updateInfo?.justUpdated?.version || snap.justUpdated?.version || ""
+    ).trim();
+    if (expectReconnect && snap.phase !== "connected" && snap.phase !== "error") {
+      setPostUpdateOverlay({
+        version: arrivedVer || String(snap.appVersion || ""),
+        inPlace: false,
+        reconnecting: true,
+      });
+      if (!postUpdateTimerRef.current) {
+        postUpdateTimerRef.current = setTimeout(() => {
+          postUpdateTimerRef.current = null;
+          setPostUpdateOverlay(null);
+          showArrivalToastForState(snap, { force: true });
+          void api?.invoke?.("clearPostUpdateUi").catch(() => {});
+        }, 30000);
+      }
+      return;
+    }
+    if (postUpdateTimerRef.current) {
+      clearTimeout(postUpdateTimerRef.current);
+      postUpdateTimerRef.current = null;
+    }
+    if (expectReconnect || snap.postUpdateReturnView || snap.postUpdateInPlace) {
+      setPostUpdateOverlay(null);
+      setApplyingCutoverVer("");
+      setApplyingInPlaceMode(false);
+      void api?.invoke?.("clearPostUpdateUi").catch(() => {});
+    }
+    showArrivalToastForState(snap);
+  };
+
+  const runUpdateInstallFlow = async ({ forceFull = false, force = false, confirmed = false } = {}) => {
+    const returnView = String(viewRef.current || view || "about");
+    try {
+      window.sessionStorage?.setItem("lmcp_post_update_view", returnView);
+    } catch {}
+    const snapBefore = state?.updateInfo || {};
+    const willProbablyInPlace =
+      !forceFull &&
+      snapBefore.updateMode === "hot" &&
+      Boolean(snapBefore.inPlaceEligible) &&
+      !snapBefore.requiresRestart;
+    if (willProbablyInPlace) {
+      setApplyingInPlaceMode(true);
+      setApplyingCutoverVer(String(snapBefore.latestVersion || state?.appVersion || ""));
+    }
+    try {
+      const res = await api.invoke("installUpdate", {
+        force,
+        confirmed,
+        forceFull,
+        returnView,
+      });
+      if (res?.cancelled) {
+        setApplyingInPlaceMode(false);
+        setApplyingCutoverVer("");
+        return;
+      }
+      if (res?.deferred && res?.reason === "active_agent_tasks_running") {
+        setApplyingInPlaceMode(false);
+        setApplyingCutoverVer("");
+        setRestartConfirmModal({
+          version: String(res.version || snapBefore.latestVersion || ""),
+          currentVersion: String(res.currentVersion || snapBefore.currentVersion || state?.appVersion || ""),
+          activeTaskCount: Number(res.activeTaskCount || snapBefore.activeTaskCount || state?.activeTaskCount || 0),
+          estimatedRestartSeconds: Number(res.estimatedRestartSeconds || (forceFull || snapBefore.updateMode === "full" ? 15 : 8)),
+          forceFull,
+          returnView,
+        });
+        return;
+      }
+      if (res?.deferred) {
+        setApplyingInPlaceMode(false);
+        setApplyingCutoverVer("");
+        pushToast(
+          dCopy.about.activeTasksWarning.replace(
+            "{n}",
+            String(res.activeTaskCount || snapBefore.activeTaskCount || 0)
+          ),
+          true
+        );
+        return;
+      }
+      if (res?.inPlace) {
+        setApplyingInPlaceMode(true);
+        setApplyingCutoverVer(String(res.version || snapBefore.latestVersion || state?.appVersion || ""));
+        return;
+      }
+      if (res?.hotApplied || res?.fastSwap || res?.launchedInstaller) {
+        setApplyingInPlaceMode(false);
+        setApplyingCutoverVer(String(snapBefore.latestVersion || state?.appVersion || ""));
+        return;
+      }
+      setApplyingInPlaceMode(false);
+      setApplyingCutoverVer("");
+      pushToast(dCopy.about.openedInstallerToast);
+    } catch (err) {
+      setApplyingInPlaceMode(false);
+      setApplyingCutoverVer("");
+      pushToast(err?.message || String(err), true);
+    }
+  };
+
+  useEffect(() => {
+    if (!restartConfirmModal) return undefined;
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") {
+        setRestartConfirmModal(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [restartConfirmModal]);
+
+  useEffect(() => {
+    return () => {
+      if (postUpdateTimerRef.current) {
+        clearTimeout(postUpdateTimerRef.current);
+        postUpdateTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!api) return undefined;
@@ -3569,7 +3723,7 @@ export default function App() {
         lastSyncedFrpRef.current = initFrp;
         setFrpDraft(initFrp);
         syncTsDraftsFromSettings(initState.settings);
-        showArrivalToastForState(initState);
+        syncPostUpdateLifecycle(initState);
 
         // Idle pre-warm high-frequency secondary tabs after first screen (01 Connect) stabilizes
         const initLocale = resolveUiLocale(initState.settings?.language || "auto");
@@ -3623,7 +3777,7 @@ export default function App() {
       syncFrpDraftFromSettings(next?.settings);
       syncTsDraftsFromSettings(next?.settings);
       if (next.phase !== "connected") setRemoteQrOpen(false);
-      showArrivalToastForState(next);
+      syncPostUpdateLifecycle(next);
       if (becameConnected) {
         const nextCopy = getUiCopy(next?.settings?.language || "auto");
         const isLocalConn = next?.settings?.connectionMode === "local";
@@ -8610,55 +8764,85 @@ export default function App() {
                             >
                               v{state.updateInfo?.currentVersion || "0.2.6"} · {state.platform || "win32"} {state.arch || api?.arch || "x64"} · Apache-2.0
                             </span>
-                            {(() => {
-                              const st = state.updateInfo?.state || state.updateState || "idle";
-                              const stLabel = dCopy.about.stateLabels?.[st] || st;
-                              if (st === "idle") return null;
-                              return (
-                                <span
-                                  className={cn(
-                                    "rounded-[2px] border px-1.5 py-0.5 text-[13px] leading-none font-medium",
-                                    st === "error"
-                                      ? "border-destructive/50 bg-destructive/10 text-destructive"
-                                      : st === "disabled"
-                                      ? "border-border bg-muted/40 text-muted-foreground"
-                                      : "border-[var(--hg-accent)]/50 bg-[var(--hg-accent)]/12 text-foreground"
-                                  )}
-                                >
-                                  {stLabel}
-                                </span>
-                              );
-                            })()}
-                            {state.updateInfo?.hasUpdate && (
-                              <span className="hg-accent-chip rounded-[2px] px-1.5 py-0.5 text-[13px] leading-none font-semibold">
-                                {dCopy.about.newVersionPrefix}{state.updateInfo.latestVersion}
-                              </span>
-                            )}
-                            {state.updateInfo?.hasUpdate &&
-                              (state.updateInfo.updateMode === "hot" ||
-                                state.updateInfo.updateMode === "full") && (
-                                <span
-                                  className={cn(
-                                    "rounded-[2px] border px-1.5 py-0.5 text-[13px] leading-none",
-                                    state.updateInfo.updateMode === "hot"
-                                      ? "border-[var(--hg-accent)]/50 bg-[var(--hg-accent)]/10 text-foreground"
-                                      : "border-border bg-muted/50 text-muted-foreground"
-                                  )}
-                                >
-                                  {(() => {
-                                    const sizeText = formatUpdateBadgeMb(state.updateInfo.expectedBytes);
-                                    if (state.updateInfo.updateMode === "hot") {
-                                      return sizeText
-                                        ? dCopy.about.updateModeHotWithSize.replace("{size}", sizeText)
-                                        : dCopy.about.updateModeHot;
-                                    }
-                                    return sizeText
-                                      ? dCopy.about.updateModeFullWithSize.replace("{size}", sizeText)
-                                      : dCopy.about.updateModeFull;
-                                  })()}
-                                </span>
-                              )}
                           </div>
+                          {(() => {
+                            const st = state.updateInfo?.state || state.updateState || "idle";
+                            const hasUpdate = Boolean(state.updateInfo?.hasUpdate);
+                            const showStateChip = st !== "idle" && !(hasUpdate && st === "available");
+                            const stLabel = dCopy.about.stateLabels?.[st] || st;
+                            const uMode = state.updateInfo?.updateMode || "";
+                            const showModeChip = hasUpdate && (uMode === "hot" || uMode === "full");
+                            const sizeText = formatUpdateBadgeMb(state.updateInfo?.expectedBytes);
+                            const isTrueInPlace =
+                              uMode === "hot" &&
+                              Boolean(state.updateInfo?.inPlaceEligible) &&
+                              !state.updateInfo?.requiresRestart;
+                            const estSec = String(
+                              Number(state.updateInfo?.estimatedRestartSeconds) ||
+                                (uMode === "hot" ? 8 : 15)
+                            );
+                            let modeLabel = "";
+                            if (showModeChip) {
+                              if (isTrueInPlace) {
+                                modeLabel = sizeText
+                                  ? dCopy.about.updateModeHotWithSize.replace("{size}", sizeText)
+                                  : dCopy.about.updateModeHot;
+                              } else if (uMode === "hot") {
+                                modeLabel = sizeText
+                                  ? (dCopy.about.updateModeDeltaRestartWithSize || dCopy.about.updateModeFullWithSize)
+                                      .replace("{size}", sizeText)
+                                      .replace("{sec}", estSec)
+                                  : (dCopy.about.updateModeDeltaRestart || dCopy.about.updateModeFull).replace("{sec}", estSec);
+                              } else {
+                                modeLabel = sizeText
+                                  ? dCopy.about.updateModeFullWithSize
+                                      .replace("{size}", sizeText)
+                                      .replace("{sec}", estSec)
+                                  : dCopy.about.updateModeFull.replace("{sec}", estSec);
+                              }
+                            }
+                            if (!showStateChip && !hasUpdate && !showModeChip) return null;
+                            return (
+                              <div
+                                data-update-badges="true"
+                                className="flex min-w-0 flex-nowrap items-center gap-1.5 overflow-hidden font-mono text-[13px]"
+                              >
+                                {showStateChip && (
+                                  <span
+                                    className={cn(
+                                      "shrink-0 rounded-[2px] border px-1.5 py-0.5 text-[13px] leading-none font-medium",
+                                      st === "error"
+                                        ? "border-destructive/50 bg-destructive/10 text-destructive"
+                                        : st === "disabled"
+                                        ? "border-border bg-muted/40 text-muted-foreground"
+                                        : "border-[var(--hg-accent)]/50 bg-[var(--hg-accent)]/12 text-foreground"
+                                    )}
+                                  >
+                                    {stLabel}
+                                  </span>
+                                )}
+                                {hasUpdate && (
+                                  <span className="hg-accent-chip shrink-0 rounded-[2px] px-1.5 py-0.5 text-[13px] leading-none font-semibold">
+                                    {dCopy.about.newVersionPrefix}{state.updateInfo.latestVersion}
+                                  </span>
+                                )}
+                                {showModeChip && (
+                                  <span
+                                    title={modeLabel}
+                                    data-update-mode-badge={isTrueInPlace ? "in-place" : uMode === "hot" ? "delta-restart" : "full-restart"}
+                                    className={cn(
+                                      "min-w-0 truncate rounded-[2px] border px-1.5 py-0.5 text-[13px] leading-none",
+                                      isTrueInPlace
+                                        ? "border-[var(--hg-accent)]/50 bg-[var(--hg-accent)]/10 text-foreground"
+                                        : "border-border bg-muted/50 text-muted-foreground"
+                                    )}
+                                  >
+                                    {modeLabel}
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })()}
                         </div>
                       </div>
 
@@ -8718,60 +8902,14 @@ export default function App() {
                               type="button"
                               size="sm"
                               className="hg-accent-btn w-[128px] border border-foreground/15 px-2 font-semibold"
-                              onClick={async () => {
-                                try {
-                                  const activeCount = Number(
-                                    state.updateInfo?.activeTaskCount ?? state.activeTaskCount ?? 0
-                                  );
-                                  let confirmedForce = false;
-                                  if (activeCount > 0) {
-                                    const ok = window.confirm(
-                                      dCopy.about.activeTasksConfirm.replace("{n}", String(activeCount))
-                                    );
-                                    if (!ok) return;
-                                    confirmedForce = true;
-                                  }
-                                  const res = await api.invoke("installUpdate", {
-                                    force: confirmedForce,
-                                    confirmed: confirmedForce,
-                                    forceFull: Boolean(
-                                      !state.updateInfo?.hasUpdate &&
-                                        state.updateInfo?.needsFullInstaller
-                                    ),
-                                  });
-                                  if (res?.cancelled) {
-                                    return;
-                                  } else if (res?.deferred) {
-                                    pushToast(
-                                      dCopy.about.activeTasksWarning.replace(
-                                        "{n}",
-                                        String(res.activeTaskCount || activeCount)
-                                      ),
-                                      true
-                                    );
-                                  } else if (res?.inPlace) {
-                                    pushToast(dCopy.about.inPlaceUpdatedToast.replace("{ver}", res.version));
-                                  } else if (res?.hotApplied || res?.fastSwap) {
-                                    setApplyingCutoverVer(
-                                      String(state.updateInfo?.latestVersion || state.appVersion || "")
-                                    );
-                                    pushToast(dCopy.about.restartingToast);
-                                  } else if (res?.launchedInstaller) {
-                                    setApplyingCutoverVer(
-                                      String(state.updateInfo?.latestVersion || state.appVersion || "")
-                                    );
-                                    pushToast(
-                                      res?.silent
-                                        ? dCopy.about.silentInstallingToast
-                                        : dCopy.about.autoInstallingToast
-                                    );
-                                  } else {
-                                    pushToast(dCopy.about.openedInstallerToast);
-                                  }
-                                } catch (err) {
-                                  pushToast(err?.message || String(err), true);
-                                }
-                              }}
+                              onClick={() =>
+                                void runUpdateInstallFlow({
+                                  forceFull: Boolean(
+                                    !state.updateInfo?.hasUpdate &&
+                                      state.updateInfo?.needsFullInstaller
+                                  ),
+                                })
+                              }
                             >
                               <Download size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
                               <span>
@@ -9167,55 +9305,7 @@ export default function App() {
                               variant="outline"
                               size="sm"
                               className="w-[128px] shrink-0 whitespace-nowrap px-2"
-                              onClick={async () => {
-                                try {
-                                  const activeCount = Number(
-                                    state.updateInfo?.activeTaskCount ?? state.activeTaskCount ?? 0
-                                  );
-                                  let confirmedForce = false;
-                                  if (activeCount > 0) {
-                                    const ok = window.confirm(
-                                      dCopy.about.activeTasksConfirm.replace("{n}", String(activeCount))
-                                    );
-                                    if (!ok) return;
-                                    confirmedForce = true;
-                                  }
-                                  const res = await api.invoke("installUpdate", {
-                                    force: confirmedForce,
-                                    confirmed: confirmedForce,
-                                    forceFull: true,
-                                  });
-                                  if (res?.cancelled) {
-                                    return;
-                                  } else if (res?.deferred) {
-                                    pushToast(
-                                      dCopy.about.activeTasksWarning.replace(
-                                        "{n}",
-                                        String(res.activeTaskCount || activeCount)
-                                      ),
-                                      true
-                                    );
-                                  } else if (res?.hotApplied || res?.fastSwap) {
-                                    setApplyingCutoverVer(
-                                      String(state.updateInfo?.latestVersion || state.appVersion || "")
-                                    );
-                                    pushToast(dCopy.about.restartingToast);
-                                  } else if (res?.launchedInstaller) {
-                                    setApplyingCutoverVer(
-                                      String(state.updateInfo?.latestVersion || state.appVersion || "")
-                                    );
-                                    pushToast(
-                                      res?.silent
-                                        ? dCopy.about.silentInstallingToast
-                                        : dCopy.about.autoInstallingToast
-                                    );
-                                  } else {
-                                    pushToast(dCopy.about.openedInstallerToast);
-                                  }
-                                } catch (err) {
-                                  pushToast(err?.message || String(err), true);
-                                }
-                              }}
+                              onClick={() => void runUpdateInstallFlow({ forceFull: true })}
                             >
                               <Download size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
                               <span>{dCopy.about.useFullInstallerBtn}</span>
@@ -11107,30 +11197,140 @@ export default function App() {
         </div>
       )}
 
-      {(state?.updateInfo?.applying || Boolean(applyingCutoverVer)) && (() => {
+      {restartConfirmModal && (
+        <div
+          data-update-restart-modal="true"
+          className="hg-modal-backdrop fixed inset-0 z-[92] flex items-center justify-center bg-black/60 px-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={dCopy.about.restartModalTitle}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setRestartConfirmModal(null);
+          }}
+        >
+          <div className="hg-modal-card flex w-full max-w-[420px] flex-col gap-3 rounded-[3px] border border-border border-t-2 border-t-[var(--hg-accent)] bg-popover px-5 py-4 text-popover-foreground shadow-[0_18px_40px_-14px_rgba(0,0,0,0.62)]">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="text-[15px] font-semibold text-foreground">
+                  {dCopy.about.restartModalTitle}
+                </h3>
+                <p className="mt-0.5 font-mono text-[13px] text-[var(--hg-accent)]">
+                  {String(dCopy.about.restartModalVersionLabel || "v{cur} → v{ver}")
+                    .replace("{cur}", restartConfirmModal.currentVersion)
+                    .replace("{ver}", restartConfirmModal.version)}
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label={dCopy.about.restartModalCancelBtn}
+                onClick={() => setRestartConfirmModal(null)}
+                className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[2px] border border-transparent text-muted-foreground hover:border-border hover:bg-muted hover:text-foreground"
+              >
+                <X size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />
+              </button>
+            </div>
+            <p className="text-[13px] leading-relaxed text-muted-foreground">
+              {String(dCopy.about.restartModalTasksNote || "")
+                .replace("{n}", String(restartConfirmModal.activeTaskCount))
+                .replace("{sec}", String(restartConfirmModal.estimatedRestartSeconds))}
+            </p>
+            <div className="mt-1 flex flex-col gap-2">
+              <Button
+                type="button"
+                size="sm"
+                data-restart-modal-confirm="true"
+                className="hg-accent-btn h-8 w-full border border-foreground/15 font-semibold"
+                onClick={() => {
+                  const modalData = restartConfirmModal;
+                  setRestartConfirmModal(null);
+                  void runUpdateInstallFlow({
+                    forceFull: Boolean(modalData.forceFull),
+                    force: true,
+                    confirmed: true,
+                  });
+                }}
+              >
+                {dCopy.about.restartModalConfirmBtn}
+              </Button>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-restart-modal-defer="true"
+                  className="h-8 flex-1"
+                  onClick={async () => {
+                    const modalData = restartConfirmModal;
+                    setRestartConfirmModal(null);
+                    try {
+                      await api.invoke("deferUpdateUntilIdle", { version: modalData.version });
+                      pushToast(
+                        String(dCopy.about.deferredIdleToast || "Scheduled update to v{ver}").replace(
+                          "{ver}",
+                          modalData.version
+                        )
+                      );
+                    } catch (err) {
+                      pushToast(err?.message || String(err), true);
+                    }
+                  }}
+                >
+                  {dCopy.about.restartModalDeferBtn}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-restart-modal-cancel="true"
+                  className="h-8 min-w-[96px]"
+                  onClick={() => setRestartConfirmModal(null)}
+                >
+                  {dCopy.about.restartModalCancelBtn}
+                </Button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {(state?.updateInfo?.applying || Boolean(applyingCutoverVer) || Boolean(postUpdateOverlay)) && (() => {
         const cutoverVer = String(
-          state?.updateInfo?.applyingVersion ||
+          postUpdateOverlay?.version ||
+            state?.updateInfo?.applyingVersion ||
             applyingCutoverVer ||
             state?.updateInfo?.latestVersion ||
             state?.appVersion ||
             ""
         ).trim();
-        const isHotOverlay = state?.updateInfo?.updateMode === "hot";
-        const tpl = isHotOverlay
-          ? dCopy.about.applyingOverlayHotTitle || dCopy.about.applyingOverlayTitle
+        const isInPlaceOverlay =
+          Boolean(applyingInPlaceMode) ||
+          Boolean(postUpdateOverlay?.inPlace) ||
+          (state?.updateInfo?.updateMode === "hot" && Boolean(state?.updateInfo?.inPlaceEligible));
+        const isReconnectingOverlay = Boolean(postUpdateOverlay?.reconnecting);
+        const tpl = isReconnectingOverlay
+          ? dCopy.about.applyingOverlayReconnectingTitle || dCopy.about.applyingOverlayTitle
+          : isInPlaceOverlay
+          ? dCopy.about.applyingOverlayInPlaceTitle || dCopy.about.applyingOverlayHotTitle
           : dCopy.about.applyingOverlayTitle;
+        const subHint = isInPlaceOverlay
+          ? dCopy.about.applyingOverlayInPlaceHint || dCopy.about.applyingOverlaySubHint
+          : dCopy.about.applyingOverlaySubHint;
         return (
           <div
             data-cutover-overlay="true"
-            className="hg-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/55"
+            data-cutover-mode={isReconnectingOverlay ? "reconnecting" : isInPlaceOverlay ? "in-place" : "restarting"}
+            className="hg-modal-backdrop fixed inset-0 z-[94] flex items-center justify-center bg-black/70"
             role="status"
             aria-live="polite"
           >
-            <div className="hg-modal-card flex w-[320px] flex-col gap-3 rounded-[3px] border border-border border-t-2 border-t-[var(--hg-accent)] bg-card px-5 py-4 shadow-md">
+            <div className="hg-modal-card flex w-[360px] max-w-[calc(100vw-32px)] flex-col gap-3 rounded-[3px] border border-border border-t-2 border-t-[var(--hg-accent)] bg-popover px-5 py-4 text-popover-foreground shadow-[0_18px_40px_-14px_rgba(0,0,0,0.62)]">
               <div className="flex items-center gap-2.5 text-[14px] font-medium text-foreground">
                 <RefreshCw size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={`${ICON_CLS.sm} shrink-0 animate-spin text-[var(--hg-accent)]`} />
                 <span className="truncate">{String(tpl || "").replace("{ver}", cutoverVer)}</span>
               </div>
+              {subHint && (
+                <p className="text-[13px] leading-snug text-muted-foreground">{subHint}</p>
+              )}
               <div className="h-1.5 w-full overflow-hidden rounded-[2px] bg-muted">
                 <div className="hg-progress-indeterminate h-full w-full" />
               </div>

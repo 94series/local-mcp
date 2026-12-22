@@ -163,6 +163,152 @@ function computeMainProcessHash(appDir) {
   return h.digest("hex").slice(0, 16);
 }
 
+const HEX16_RE = /^[0-9a-f]{16}$/;
+const DELTA_RESTART_ESTIMATE_SECONDS = 8;
+const FULL_RESTART_ESTIMATE_SECONDS = 15;
+
+function evaluateInPlaceDeltaEligibility({
+  localMainHash = "",
+  remoteMainHash = "",
+  stagedMainHash = "",
+  platform = process.platform,
+  isDevMode = false,
+  isAppDirWritable = false,
+  depsMatch = true,
+  forceRestart = false,
+} = {}) {
+  if (forceRestart) {
+    return {
+      inPlaceEligible: false,
+      requiresRestart: true,
+      reason: "force_restart",
+      estimatedRestartSeconds: DELTA_RESTART_ESTIMATE_SECONDS,
+    };
+  }
+  if (platform !== "win32" && platform !== "darwin") {
+    return {
+      inPlaceEligible: false,
+      requiresRestart: true,
+      reason: "platform_unsupported",
+      estimatedRestartSeconds: DELTA_RESTART_ESTIMATE_SECONDS,
+    };
+  }
+  if (isDevMode) {
+    return {
+      inPlaceEligible: false,
+      requiresRestart: true,
+      reason: "dev_mode",
+      estimatedRestartSeconds: DELTA_RESTART_ESTIMATE_SECONDS,
+    };
+  }
+  if (!isAppDirWritable) {
+    return {
+      inPlaceEligible: false,
+      requiresRestart: true,
+      reason: "app_dir_not_writable",
+      estimatedRestartSeconds: DELTA_RESTART_ESTIMATE_SECONDS,
+    };
+  }
+  const localNorm = String(localMainHash || "").trim().toLowerCase();
+  const remoteNorm = String(remoteMainHash || "").trim().toLowerCase();
+  if (!HEX16_RE.test(localNorm) || !HEX16_RE.test(remoteNorm)) {
+    return {
+      inPlaceEligible: false,
+      requiresRestart: true,
+      reason: "missing_main_process_hash",
+      estimatedRestartSeconds: DELTA_RESTART_ESTIMATE_SECONDS,
+    };
+  }
+  if (localNorm !== remoteNorm) {
+    return {
+      inPlaceEligible: false,
+      requiresRestart: true,
+      reason: "main_process_changed",
+      estimatedRestartSeconds: DELTA_RESTART_ESTIMATE_SECONDS,
+    };
+  }
+  if (stagedMainHash) {
+    const stagedNorm = String(stagedMainHash || "").trim().toLowerCase();
+    if (!HEX16_RE.test(stagedNorm) || stagedNorm !== localNorm) {
+      return {
+        inPlaceEligible: false,
+        requiresRestart: true,
+        reason: "staged_main_process_changed",
+        estimatedRestartSeconds: DELTA_RESTART_ESTIMATE_SECONDS,
+      };
+    }
+  }
+  if (depsMatch === false) {
+    return {
+      inPlaceEligible: false,
+      requiresRestart: true,
+      reason: "deps_changed",
+      estimatedRestartSeconds: DELTA_RESTART_ESTIMATE_SECONDS,
+    };
+  }
+  return {
+    inPlaceEligible: true,
+    requiresRestart: false,
+    reason: "",
+    estimatedRestartSeconds: 0,
+  };
+}
+
+function swapDirectoryAtomicWithRollback(srcDir, targetDir, backupDir, { copyFn = fs.cpSync, renameFn = fs.renameSync } = {}) {
+  const stamp = `${Date.now()}-${process.pid}`;
+  const nextDir = `${targetDir}.__next_${stamp}`;
+  safeRemoveDirSync(nextDir);
+  safeRemoveDirSync(backupDir);
+  let movedTarget = false;
+  let movedNext = false;
+  try {
+    copyFn(srcDir, nextDir, { recursive: true, force: true });
+    if (fs.existsSync(targetDir)) {
+      renameFn(targetDir, backupDir);
+      movedTarget = true;
+    }
+    renameFn(nextDir, targetDir);
+    movedNext = true;
+    return {
+      ok: true,
+      hadBackup: movedTarget,
+      backupDir: movedTarget ? backupDir : "",
+      rollback: () => {
+        try {
+          if (movedNext) safeRemoveDirSync(targetDir);
+          if (movedTarget && fs.existsSync(backupDir)) {
+            renameFn(backupDir, targetDir);
+          }
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      cleanup: () => {
+        safeRemoveDirSync(nextDir);
+        if (movedTarget) safeRemoveDirSync(backupDir);
+      },
+    };
+  } catch (err) {
+    try {
+      if (movedNext) safeRemoveDirSync(targetDir);
+      if (movedTarget && fs.existsSync(backupDir) && !fs.existsSync(targetDir)) {
+        renameFn(backupDir, targetDir);
+      }
+    } catch {}
+    safeRemoveDirSync(nextDir);
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+      rollback: () => true,
+      cleanup: () => {
+        safeRemoveDirSync(nextDir);
+        safeRemoveDirSync(backupDir);
+      },
+    };
+  }
+}
+
 function getHotUpdatePaths(dataDir) {
   const baseDir = path.join(dataDir, ".mcp-artifacts", "hot-update");
   return {
@@ -1312,6 +1458,9 @@ function writePostUpdateMarker(
     highlights = [],
     releaseUrl = "",
     showWindow = false,
+    returnView = "",
+    expectReconnect = false,
+    inPlace = false,
   } = {}
 ) {
   if (!dataDir) return;
@@ -1327,6 +1476,9 @@ function writePostUpdateMarker(
         highlights: Array.isArray(highlights) ? highlights.map(String).slice(0, 3) : [],
         releaseUrl: String(releaseUrl || "").trim(),
         showWindow: Boolean(showWindow),
+        returnView: String(returnView || "").trim(),
+        expectReconnect: Boolean(expectReconnect),
+        inPlace: Boolean(inPlace),
         createdAt: Date.now(),
       }),
       "utf8"
@@ -1350,6 +1502,9 @@ function consumePostUpdateMarker(dataDir, maxAgeMs = 600_000) {
       highlights: Array.isArray(raw?.highlights) ? raw.highlights.map(String).slice(0, 3) : [],
       releaseUrl: String(raw?.releaseUrl || "").trim(),
       showWindow: Boolean(raw?.showWindow),
+      returnView: String(raw?.returnView || "").trim(),
+      expectReconnect: Boolean(raw?.expectReconnect),
+      inPlace: Boolean(raw?.inPlace),
       createdAt: ts,
     };
   } catch {
@@ -4490,5 +4645,9 @@ module.exports = {
   buildLinuxAppImageUpdateScript,
   launchLinuxAppImageUpdater,
   buildLinuxUninstallScript,
+  DELTA_RESTART_ESTIMATE_SECONDS,
+  FULL_RESTART_ESTIMATE_SECONDS,
+  evaluateInPlaceDeltaEligibility,
+  swapDirectoryAtomicWithRollback,
   launchLinuxUninstallScript,
 };

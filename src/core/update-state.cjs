@@ -889,7 +889,29 @@ function buildUnifiedUpdateState({
   const rawMode = String(mergedRaw.updateMode || mergedRaw.updateType || "").trim().toLowerCase();
   const updateType = rawMode === "hot" ? "hot" : "full";
   const updateMode = hasUpdate ? (rawMode === "hot" ? "hot" : "full") : "";
-  const requiresRestart = Boolean(hasUpdate && (updateType === "full" || readyToApply));
+  const inPlaceEligible = Boolean(
+    hasUpdate &&
+      updateType === "hot" &&
+      mergedRaw.inPlaceEligible === true &&
+      mergedRaw.requiresRestart !== true
+  );
+  const requiresRestart = Boolean(hasUpdate && !inPlaceEligible);
+  const inPlaceSkipReason = hasUpdate && updateType === "hot" && !inPlaceEligible
+    ? String(mergedRaw.inPlaceSkipReason || "").trim()
+    : "";
+  const remoteMainProcessHash = hasUpdate
+    ? String(mergedRaw.remoteMainProcessHash || "").trim().toLowerCase()
+    : "";
+  const estimatedRestartSeconds = requiresRestart
+    ? Number(mergedRaw.estimatedRestartSeconds) > 0
+      ? Number(mergedRaw.estimatedRestartSeconds)
+      : updateType === "hot"
+      ? 8
+      : 15
+    : 0;
+  const deferredApplyVersion = hasUpdate
+    ? String(mergedRaw.deferredApplyVersion || "").trim().replace(/^v/i, "")
+    : "";
 
   const digest = extractReleaseDigest({
     rawBody: mergedRaw.rawBody || "",
@@ -948,6 +970,11 @@ function buildUnifiedUpdateState({
     latestVersion,
     updateType,
     requiresRestart,
+    inPlaceEligible,
+    inPlaceSkipReason,
+    remoteMainProcessHash,
+    estimatedRestartSeconds,
+    deferredApplyVersion,
     summary: hasUpdate ? digest.summary : "",
     summaryI18n: hasUpdate ? digest.summaryI18n : {},
     highlights: hasUpdate ? digest.highlights : [],
