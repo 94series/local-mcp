@@ -69,13 +69,14 @@
       viewRaw = localStorage.getItem("lmcp_ui_session_view") || "projects";
     } catch {}
     var effectiveView = viewRaw === "projects" ? "projects" : "recent";
+    var isPhone = typeof window.matchMedia === "function" && window.matchMedia("(max-width: 639px)").matches;
     var bootParams = new URLSearchParams();
     bootParams.set("view", effectiveView);
     if (effectiveView === "recent") {
       bootParams.set("limit", "30");
     } else {
-      bootParams.set("perProject", "5");
-      bootParams.set("recentDays", "7");
+      bootParams.set("perProject", isPhone ? "10" : "5");
+      bootParams.set("recentDays", isPhone ? "30" : "7");
       bootParams.set("ungroupedLimit", "20");
     }
     var cleanPath = String(loc.pathname || "").replace(/\/+$/, "");
@@ -88,7 +89,6 @@
       var sid = decodeURIComponent(m.length === 4 ? m[3] : m[2]);
       if (eng && sid) detailId = eng + ":" + sid;
     }
-    var isPhone = typeof window.matchMedia === "function" && window.matchMedia("(max-width: 639px)").matches;
     if (detailId) {
       bootParams.set("detailId", detailId);
       bootParams.set("detailLimit", "15");
@@ -105,15 +105,17 @@
         } catch {}
       }, 8000);
     }
+    var bootPromise = fetch(bootUrl, {
+      credentials: "same-origin",
+      headers: { Accept: "application/json" },
+      signal: bootCtrl ? bootCtrl.signal : undefined,
+    });
+    bootPromise.catch(function () {});
     window.__lmcpEarlyBoot = {
       url: bootUrl,
       startedAt: Date.now(),
       controller: bootCtrl,
-      promise: fetch(bootUrl, {
-        credentials: "same-origin",
-        headers: { Accept: "application/json" },
-        signal: bootCtrl ? bootCtrl.signal : undefined,
-      }),
+      promise: bootPromise,
     };
     var rightOpen = false;
     try {

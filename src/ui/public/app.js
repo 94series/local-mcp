@@ -11071,6 +11071,9 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
       } catch {
         boot = null;
       }
+    } else {
+      try { early.controller?.abort?.(); } catch {}
+      early.promise?.catch?.(() => {});
     }
   }
   if (!boot) {
