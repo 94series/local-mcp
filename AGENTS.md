@@ -135,7 +135,8 @@
     - **Header（首行）**：`<type>(<scope>): <中文核心变更摘要>`——`<type>` 取 `feat`、`fix`、`refactor`、`docs`、`style`、`test`、`chore`，`<scope>` 取小写模块标识（`desktop`、`ui`、`tools`、`agents`、`quota`、`release`），`<subject>` 为 50 字以内精炼中文摘要且末尾不加句号。
     - **Body（正文，与 Header 空一行）**：先说明背景原因与核心方案，再分点说明关键实现细节、最小改动及安全边界与构建测试验证结果。
     - **Footer（页脚，按需与 Body 空一行）**：存在不兼容变更时以 `BREAKING CHANGE:` 注明影响与迁移方式；存在关联议题时注明闭环单号（如 `Closes #...`）。
-- **收尾合并与工作树回收**：验证全绿后，先将 `main` 最新提交同步到当前分支解决冲突并复测，再合并回 `main`；合并完成后立即回收工作树与临时分支（`git worktree remove` + `git branch -d`），版本号变更与打 Tag 统一在干净的 `main` 上执行。
+- **裁决会话检查与移交决策**：修改代码并在独立分支/Worktree 完成验证与提交后，先检查仓库 `<git-common-dir>/.merge-master.json`（及项目上下文）是否配置了项目裁决会话（Merge Master）。若存在裁决会话且当前会话并非裁决会话，则保持独立分支与 Worktree，直接将分支名、提交哈希、改动摘要、验证结果与 Worktree 路径移交裁决会话统一裁决、合并与推送（`post-commit` 钩子同步写入 `.merge-queue.json` 并通知裁决会话，由裁决会话统筹受保护分支 `main` / `preview` 的合入与推送）。
+- **收尾合并与工作树回收**：在未配置裁决会话或当前会话即为裁决会话且验证全绿后，先将 `main` 最新提交同步到当前分支解决冲突并复测，再合并回 `main`；合并完成后立即回收工作树与临时分支（`git worktree remove` + `git branch -d`），版本号变更与打 Tag 统一在干净的 `main` 上执行。
 - 本节阅读确认口令：`LOCALMCP_DOC_ACK` 包含 `tools-docs-ack`
 
 ## 6. 打包不变量、真机 E2E 门禁与三段式原子发版流程
