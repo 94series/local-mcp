@@ -227,24 +227,47 @@ export function createPrivateExternalBotAdapter({ authority, config, getOwnerId,
         const attempt = authority.beginInboxWake(botId, deliveryId, transport.type);
         if (!attempt) return { ok: true, deliveryId, status: authority.inboxStatus(botId, deliveryId)?.status || "unknown" };
         let ok = false;
+        let errorDetail = "";
+        let wakeSecret = null;
         try {
           if (transport.type === "webhook") {
             const trigger = { enabled: true, triggerType: "webhook", config: { direction: "outbound", url: transport.url } };
             const signing = typeof authority.wakeSigningSecret === "function" ? authority.wakeSigningSecret(botId) : null;
             if (!signing && typeof authority.ensureSigningSecret === "function") authority.ensureSigningSecret(botId);
-            const wakeSecret = signing || (typeof authority.wakeSigningSecret === "function" ? authority.wakeSigningSecret(botId) : null);
-            const result = await deliverOutboundWebhook(trigger, { deliveryId }, { fetchFn: async (url, request) => post({ url, bearer: transport.bearer, secret: wakeSecret?.secret || "", signatureHeader: wakeSecret?.signatureHeader || "x-localmcp-signature-256", payload: JSON.parse(request.body), signal: AbortSignal.any([request.signal, controller.signal]) }) });
+            wakeSecret = signing || (typeof authority.wakeSigningSecret === "function" ? authority.wakeSigningSecret(botId) : null);
+            const result = await deliverOutboundWebhook(trigger, { deliveryId }, { fetchFn: async (url, request) => post({ url, bearer: transport.bearer || "", secret: wakeSecret?.secret || "", signatureHeader: wakeSecret?.signatureHeader || "x-localmcp-signature-256", payload: JSON.parse(request.body), signal: AbortSignal.any([request.signal, controller.signal]) }) });
             ok = result.ok;
+            if (!ok) errorDetail = result.error || (result.status ? `HTTP ${result.status}` : "Webhook wake failed");
           } else if (transport.type === "email" && typeof sendMail === "function") {
             const isJson = transport.format === "json";
             const subject = isJson ? `[LocalMCP:wake] ${botId} ${deliveryId}` : "LocalMCP delivery";
             const text = isJson ? JSON.stringify({ botId, deliveryId, mcpUrl: mcpUrl() }) : deliveryId;
             ok = Boolean((await sendMail({ to: transport.address, subject, text, signal: controller.signal }))?.ok);
+            if (!ok) errorDetail = "Email wake failed";
           } else if (transport.type === "signal_poll") {
             ok = true;
+          } else {
+            errorDetail = `Transport ${transport.type} is unavailable`;
           }
-        } catch { /* Continue to the next configured transport. */ }
-        authority.finishInboxWake(botId, deliveryId, attempt, ok);
+        } catch (error) {
+          errorDetail = error instanceof Error ? error.message : String(error);
+        }
+        if (!ok) {
+          for (const secretValue of [transport.bearer, wakeSecret?.secret]) {
+            if (typeof secretValue === "string" && secretValue) {
+              errorDetail = errorDetail.split(secretValue).join("[redacted]");
+            }
+          }
+          errorDetail = String(errorDetail || "Wake failed")
+            .replace(/authorization\s*:\s*[^\r\n]+/gi, "authorization: [redacted]")
+            .replace(/\bbearer\s+[^\s,;]+/gi, "bearer [redacted]")
+            .replace(/\bt=\d+,v1=[a-f0-9]+/gi, "t=[redacted],v1=[redacted]")
+            .replace(/[\x00-\x1f\x7f]+/g, " ")
+            .trim()
+            .slice(0, 300);
+          console.warn(`[external-bot] wake failed bot=${botId} delivery=${deliveryId} transport=${transport.type} reason=${errorDetail}`);
+        }
+        authority.finishInboxWake(botId, deliveryId, attempt, ok, errorDetail);
         if (controller.signal.aborted || closed) throw new Error("External wake cancelled");
         if (ok) return { ok: true, deliveryId, status: authority.inboxStatus(botId, deliveryId)?.status || "waking", transport: transport.type };
       }

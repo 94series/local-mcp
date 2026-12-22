@@ -385,6 +385,16 @@ export function createAgentTools({ config, auth, audit = null, agentHub, getAgen
         } else {
           auth.requireCapability("ALLOW_AGENTS", config.state.allowAgents, args.control_pin, authContext);
         }
+        const taskId = typeof args?.task_id === "string" ? args.task_id.trim() : "";
+        if (taskId.startsWith("mcp_") && typeof getExternalBotAdapter === "function") {
+          const adapter = await getExternalBotAdapter();
+          const external = await readExternalDirectResult(adapter, { deliveryId: taskId });
+          if (external) {
+            if (action && action !== "get") throw new Error("External bot deliveries can only be queried.");
+            const result = withTaskRemoteLinks(external, { config, authContext, fallbackEngine: "external" });
+            return okResult(JSON.stringify(result), result);
+          }
+        }
         const hub = await resolveHub();
         try {
           const raw = await hub.getOrUpdateResult(args, { caller: authContext?.caller });

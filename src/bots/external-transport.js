@@ -18,6 +18,20 @@ export function isPublicWebhookAddress(address) {
   return true;
 }
 
+// Allow Clash/Mihomo TUN fake-ip (198.18.0.0/15) only for HTTPS hostnames
+// that resolve via DNS; bare IP literals and HTTP remain blocked.
+function isFakeIpAddress(address) {
+  const normalized = String(address || "").replace(/^::ffff:/i, "");
+  if (!net.isIPv4(normalized)) return false;
+  const [a, b] = normalized.split(".").map(Number);
+  return a === 198 && (b === 18 || b === 19);
+}
+
+function isAllowedWebhookResolvedAddress(address, { protocol, isIpLiteral }) {
+  if (isPublicWebhookAddress(address)) return true;
+  return protocol === "https:" && !isIpLiteral && isFakeIpAddress(address);
+}
+
 export function validateWebhookUrl(raw) {
   const parsed = new URL(String(raw || ""));
   const hostname = parsed.hostname.toLowerCase().replace(/\.$/, "");
@@ -46,11 +60,12 @@ export function makeWebhookSignature(secret, body, timestamp = Math.floor(Date.n
   return `t=${timestamp},v1=${digest}`;
 }
 
-export async function postExternalWebhook({ url, signatureHeader, secret, bearer = "", payload, resolve = dnsLookup, timeoutMs = 8000, signal = null }) {
+export async function postExternalWebhook({ url, signatureHeader, secret, bearer = "", payload, resolve = dnsLookup, timeoutMs = 8000, signal = null, requestImpl = https.request }) {
   if (signal?.aborted) throw new Error("Webhook request cancelled");
   const deadline = Date.now() + Math.max(1, Number(timeoutMs) || 8000);
   const parsed = validateWebhookUrl(url);
   const hostname = parsed.hostname.toLowerCase().replace(/\.$/, "");
+  const isIpLiteral = net.isIP(hostname) !== 0;
   let dnsTimer;
   let dnsAbort;
   let results;
@@ -62,7 +77,7 @@ export async function postExternalWebhook({ url, signatureHeader, secret, bearer
     ]);
   } finally { clearTimeout(dnsTimer); if (dnsAbort) signal?.removeEventListener("abort", dnsAbort); }
   if (signal?.aborted) throw new Error("Webhook request cancelled");
-  if (!Array.isArray(results) || !results.length || results.some((item) => item.family !== 4 || !isPublicWebhookAddress(item.address))) {
+  if (!Array.isArray(results) || !results.length || results.some((item) => item.family !== 4 || !isAllowedWebhookResolvedAddress(item.address, { protocol: parsed.protocol, isIpLiteral }))) {
     throw new Error("Webhook DNS resolves to a non-public address");
   }
   const chosen = results[0].address;
@@ -78,10 +93,11 @@ export async function postExternalWebhook({ url, signatureHeader, secret, bearer
   }
   if (deadline <= Date.now()) throw new Error("Webhook timeout");
   return new Promise((resolveResult, reject) => {
-    const request = https.request(parsed, {
+    const request = requestImpl(parsed, {
       method: "POST",
       agent: false,
       servername: hostname,
+      rejectUnauthorized: true,
       headers: {
         "content-type": "application/json",
         ...(bearer ? { authorization: `Bearer ${bearer}` } : {}),
@@ -105,8 +121,10 @@ export async function postExternalWebhook({ url, signatureHeader, secret, bearer
       });
     });
     request.on("socket", (socket) => socket.once("secureConnect", () => {
-      const remote = String(socket.remoteAddress || "").replace(/^::ffff:/, "");
-      if (remote !== chosen || !isPublicWebhookAddress(remote)) request.destroy(new Error("Webhook connected to an invalid address"));
+      const remote = String(socket.remoteAddress || "").replace(/^::ffff:/i, "");
+      if (remote !== chosen || !isAllowedWebhookResolvedAddress(remote, { protocol: parsed.protocol, isIpLiteral })) {
+        request.destroy(new Error("Webhook connected to an invalid address"));
+      }
     }));
     request.on("timeout", () => request.destroy(new Error("Webhook timeout")));
     request.on("error", reject);

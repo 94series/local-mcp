@@ -91,7 +91,7 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
     );
     CREATE TABLE IF NOT EXISTS ext_bot_wake_attempts (
       id INTEGER PRIMARY KEY AUTOINCREMENT, bot_id TEXT NOT NULL, delivery_id TEXT NOT NULL,
-      transport TEXT NOT NULL, status TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+      transport TEXT NOT NULL, status TEXT NOT NULL, error TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
     );
     CREATE TABLE IF NOT EXISTS ext_bot_wake_settings (
       bot_id TEXT PRIMARY KEY, settings_sealed TEXT NOT NULL, signal_hash TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL
@@ -113,6 +113,7 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
   `);
   if (!db.prepare("PRAGMA table_info(ext_bot_inbox)").all().some((column) => column.name === "claim_key_hash")) db.exec("ALTER TABLE ext_bot_inbox ADD COLUMN claim_key_hash TEXT NOT NULL DEFAULT ''");
   if (!db.prepare("PRAGMA table_info(ext_bot_binding)").all().some((column) => column.name === "wake_secret_sealed")) db.exec("ALTER TABLE ext_bot_binding ADD COLUMN wake_secret_sealed TEXT NOT NULL DEFAULT ''");
+  if (!db.prepare("PRAGMA table_info(ext_bot_wake_attempts)").all().some((column) => column.name === "error")) db.exec("ALTER TABLE ext_bot_wake_attempts ADD COLUMN error TEXT NOT NULL DEFAULT ''");
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_ext_bot_claim_key ON ext_bot_inbox(bot_id,claim_key_hash) WHERE claim_key_hash != ''");
   verify();
   let boundUiDb = null;
@@ -572,8 +573,10 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
       seen.add(type);
       if (type === "webhook") {
         const url = validateWebhookUrl(item.url).toString();
-        if (typeof item.bearer !== "string" || !item.bearer || item.bearer.length > 4096 || /[\x00-\x1f\x7f]/.test(item.bearer)) throw new Error("Invalid webhook credential");
+        if (item.bearer === undefined || item.bearer === null || item.bearer === "") return { type, url, bearer: "" };
+        if (typeof item.bearer !== "string" || item.bearer.length > 4096 || /[\x00-\x1f\x7f]/.test(item.bearer)) throw new Error("Invalid webhook credential");
         const bearer = item.bearer.trim().replace(/^(?:authorization:\s*)?bearer\s+/i, "").trim();
+        if (!bearer) return { type, url, bearer: "" };
         if (!/^[\x21-\x7e]+$/.test(bearer)) throw new Error("Invalid webhook credential");
         return { type, url, bearer };
       }
@@ -658,16 +661,23 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
       return Number(result.lastInsertRowid);
     });
   }
-  function finishInboxWake(botId, deliveryId, attemptId, ok) {
+  function finishInboxWake(botId, deliveryId, attemptId, ok, errorMessage = "") {
     if (!Number.isSafeInteger(attemptId) || attemptId < 1 || typeof ok !== "boolean") throw new Error("Invalid wake result");
+    const sanitizedError = ok ? "" : String(errorMessage || "")
+      .replace(/authorization\s*:\s*[^\r\n]+/gi, "authorization: [redacted]")
+      .replace(/\bbearer\s+[^\s,;]+/gi, "bearer [redacted]")
+      .replace(/\bt=\d+,v1=[a-f0-9]+/gi, "t=[redacted],v1=[redacted]")
+      .replace(/[\x00-\x1f\x7f]+/g, " ")
+      .trim()
+      .slice(0, 500);
     return transaction(() => {
       const row = db.prepare("SELECT * FROM ext_bot_inbox WHERE bot_id=? AND delivery_id=?").get(botId, deliveryId);
       if (!row) throw new Error("Inbox delivery is not available");
       const attempt = db.prepare("SELECT transport FROM ext_bot_wake_attempts WHERE id=? AND bot_id=? AND delivery_id=? AND status='started'").get(attemptId, botId, deliveryId);
       if (!attempt) return false;
       const status = !ok ? "failed" : attempt.transport === "signal_poll" ? "available" : "delivered";
-      return db.prepare("UPDATE ext_bot_wake_attempts SET status=?,updated_at=? WHERE id=? AND bot_id=? AND delivery_id=? AND status='started'")
-        .run(status, now(), attemptId, botId, deliveryId).changes === 1;
+      return db.prepare("UPDATE ext_bot_wake_attempts SET status=?,error=?,updated_at=? WHERE id=? AND bot_id=? AND delivery_id=? AND status='started'")
+        .run(status, sanitizedError, now(), attemptId, botId, deliveryId).changes === 1;
     });
   }
   function requeueInboxWake(botId, deliveryId) {
@@ -840,7 +850,8 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
     verify();
     const row = db.prepare("SELECT room_id,member_id,state,content_sealed,content_hash,created_at,updated_at FROM ext_bot_inbox WHERE bot_id=? AND delivery_id=?").get(botId, deliveryId);
     if (!row) return null;
-    const attempts = db.prepare("SELECT transport,status,created_at,updated_at FROM ext_bot_wake_attempts WHERE bot_id=? AND delivery_id=? ORDER BY id").all(botId, deliveryId);
+    const attempts = db.prepare("SELECT transport,status,error,created_at,updated_at FROM ext_bot_wake_attempts WHERE bot_id=? AND delivery_id=? ORDER BY id").all(botId, deliveryId)
+      .map((item) => ({ transport: item.transport, status: item.status, created_at: item.created_at, updated_at: item.updated_at, ...(item.error ? { error: item.error } : {}) }));
     const reply = db.prepare("SELECT content_sealed,content_hash,final_state FROM ext_bot_inbox_replies WHERE bot_id=? AND delivery_id=?").get(botId, deliveryId);
     let content = "";
     try { content = privateStore.unseal(row.content_sealed); } catch { content = ""; }
