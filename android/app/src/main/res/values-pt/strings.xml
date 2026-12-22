@@ -17,4 +17,7 @@
     <string name="notif_keepalive_exit">Sair</string>
     <string name="notif_channel_updates_name">Tarefas concluídas</string>
     <string name="notif_channel_updates_desc">Avisos silenciosos em segundo plano ao concluir uma tarefa.</string>
+    <string name="service_accessibility_label">Controle de tela do LocalMCP</string>
+    <string name="service_notifications_label">Ponte de notificações do LocalMCP</string>
+    <string name="toast_hardware_paused">Controle do LocalMCP pausado</string>
 </resources>

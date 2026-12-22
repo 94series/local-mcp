@@ -17,4 +17,7 @@
     <string name="notif_keepalive_exit">Quitter</string>
     <string name="notif_channel_updates_name">Fins de tâche</string>
     <string name="notif_channel_updates_desc">Notifications silencieuses à la fin d\'une tâche d\'agent.</string>
+    <string name="service_accessibility_label">Contrôle d\'écran LocalMCP</string>
+    <string name="service_notifications_label">Passerelle de notifications LocalMCP</string>
+    <string name="toast_hardware_paused">Contrôle LocalMCP mis en pause</string>
 </resources>

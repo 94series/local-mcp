@@ -17,3 +17,8 @@ Third-Party Attributions:
 - Portions of the Bot system are adapted from stablyai/orca (MIT License,
   Copyright (c) 2026 Lovecast Inc.). See THIRD_PARTY_NOTICES.md for the full
   MIT license text.
+- Portions of the Android phone-control core under
+  android/app/src/main/java/net/localmcp/mobile/phone/ are adapted from
+  HyunSeob/droidpod (MIT License, Copyright (c) 2026 HyunSeob). See
+  THIRD_PARTY_NOTICES.md for the full MIT license text and android/UPSTREAM.md
+  for the file mapping.

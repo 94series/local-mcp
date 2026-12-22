@@ -17,4 +17,7 @@
     <string name="notif_keepalive_exit">退出</string>
     <string name="notif_channel_updates_name">任務完成提醒</string>
     <string name="notif_channel_updates_desc">代理任務結束時的靜音低打擾提醒。</string>
+    <string name="service_accessibility_label">LocalMCP 螢幕控制</string>
+    <string name="service_notifications_label">LocalMCP 通知橋接</string>
+    <string name="toast_hardware_paused">LocalMCP 螢幕控制已暫停</string>
 </resources>

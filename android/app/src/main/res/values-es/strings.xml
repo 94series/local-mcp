@@ -17,4 +17,7 @@
     <string name="notif_keepalive_exit">Salir</string>
     <string name="notif_channel_updates_name">Tareas completadas</string>
     <string name="notif_channel_updates_desc">Avisos silenciosos en segundo plano al finalizar una tarea.</string>
+    <string name="service_accessibility_label">Control de pantalla de LocalMCP</string>
+    <string name="service_notifications_label">Puente de notificaciones de LocalMCP</string>
+    <string name="toast_hardware_paused">Control de LocalMCP en pausa</string>
 </resources>

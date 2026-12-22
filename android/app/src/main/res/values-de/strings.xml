@@ -17,4 +17,7 @@
     <string name="notif_keepalive_exit">Beenden</string>
     <string name="notif_channel_updates_name">Aufgaben abgeschlossen</string>
     <string name="notif_channel_updates_desc">Stille Hintergrundhinweise beim Abschluss einer Agent-Aufgabe.</string>
+    <string name="service_accessibility_label">LocalMCP-Bildschirmsteuerung</string>
+    <string name="service_notifications_label">LocalMCP-Benachrichtigungsbrücke</string>
+    <string name="toast_hardware_paused">LocalMCP-Steuerung pausiert</string>
 </resources>

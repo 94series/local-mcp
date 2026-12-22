@@ -64,6 +64,7 @@
 | :--- | :--- | :--- |
 | **`getpaseo/paseo`** | `Apache-2.0` | ACP 智能体扩展注册表目录参考（本仓库现已扩展至 50 款标准 ACP CLI、全量外壳层引擎 67+ 款）、Codex/OpenCode/Pi 持久双向 RPC/SSE 交互模型及 `/handoff`、`/advisor`、`/committee` 协作预设规范 |
 | **`stablyai/orca`** (`Copyright (c) 2026 Lovecast Inc.`) | `MIT` | Bot 系统适配来源（commit `a3c5d0e`）：24 个内置模板目录、Bot Home 目录约定（`SOUL.md`/`MEMORY.md`/`CLAUDE.md`/`memory/`）、首轮引导、侧边栏文件夹/搜索模型、连接器与导入来源发现/计划结构，以及按会话向各 CLI 注入 MCP 与常驻指令模式（`src/bots/cli-inject.js`），详见仓库根目录 `THIRD_PARTY_NOTICES.md` |
+| **`HyunSeob/droidpod`** (`Copyright (c) 2026 HyunSeob`) | `MIT` | Android 手机被控核心选择性适配来源（commit `d96b593`）：无障碍控件树与选择器、截图几何编码、通知监听与 RemoteInput 快捷回复、敏感应用拦截、暂停纪元保护及 `sent`/`not_sent`/`unknown` RPC 契约（`android/app/src/main/java/net/localmcp/mobile/phone/`），详见仓库根目录 `THIRD_PARTY_NOTICES.md` 与 `android/UPSTREAM.md` |
 
 ---
 

@@ -17,4 +17,7 @@
     <string name="notif_keepalive_exit">終了</string>
     <string name="notif_channel_updates_name">タスク完了通知</string>
     <string name="notif_channel_updates_desc">エージェントのタスク完了時のサイレント通知。</string>
+    <string name="service_accessibility_label">LocalMCP 画面制御</string>
+    <string name="service_notifications_label">LocalMCP 通知ブリッジ</string>
+    <string name="toast_hardware_paused">LocalMCP 画面制御を一時停止しました</string>
 </resources>

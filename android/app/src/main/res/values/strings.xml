@@ -17,4 +17,7 @@
     <string name="notif_keepalive_exit">Exit</string>
     <string name="notif_channel_updates_name">Task Completions</string>
     <string name="notif_channel_updates_desc">Silent background notices when an agent task finishes.</string>
+    <string name="service_accessibility_label">LocalMCP Screen Control</string>
+    <string name="service_notifications_label">LocalMCP Notification Bridge</string>
+    <string name="toast_hardware_paused">LocalMCP control paused</string>
 </resources>
