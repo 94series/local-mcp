@@ -9387,7 +9387,16 @@ async function bootstrap() {
   }).catch(() => {});
 
   void loginReadyPromise.then((ok) => {
-    if (ok && state.authenticated) startLiveTransport();
+    if (ok && state.authenticated) {
+      startLiveTransport();
+      if (
+        state.rightPanelOpen &&
+        ((state.rightTab === "files" && (!state.filesCwd || state.filesError)) ||
+          (state.rightTab === "diff" && !state.diffCwd))
+      ) {
+        void syncRightPanelForSession({ force: true });
+      }
+    }
   });
   if (state.rightPanelOpen) {
     void syncRightPanelForSession();
@@ -13517,7 +13526,7 @@ async function syncRightPanelForSession({ force = false, reloadFiles = false } =
   const projKey = getActiveWorkspaceProjectContextKey();
   if (state.rightTab === "files") {
     const sameProject = Boolean(projKey && state.filesProjectKey === projKey);
-    const hasLoadedContext = Boolean(state.openFile || state.filesEntries.length > 0 || state.filesCwd);
+    const hasLoadedContext = Boolean(state.openFile || state.filesEntries.length > 0 || (state.filesCwd && !state.filesError));
     if (!reloadFiles && sameProject && hasLoadedContext) {
       if (!state.openFile) {
         scheduleSilentFilesRefresh({ minAgeMs: 3000, delayMs: 60 });

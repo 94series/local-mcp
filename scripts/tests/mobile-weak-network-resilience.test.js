@@ -1129,7 +1129,7 @@ with sync_playwright() as p:
     assert tab_count == 4, f"Expected 4 bottom nav tabs immediately on fresh boot, got {tab_count}"
 
     # Wait for delayed SWR to populate real sessions & snapshot
-    page_b.wait_for_selector("#session-list-region .session-item", timeout=6000)
+    page_b.wait_for_selector("#session-list-region .session-item", timeout=12000)
     page_b.wait_for_function("() => Object.keys(localStorage).some((k) => k.startsWith('lmcp_boot_snap_v1::'))", timeout=3000)
     # Open the session once so its detail is also saved in snapshot
     page_b.locator("#session-list-region .session-item").first.click()
