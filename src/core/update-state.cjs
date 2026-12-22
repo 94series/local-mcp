@@ -914,6 +914,9 @@ function buildUnifiedUpdateState({
   const downloading = policyDisabled ? false : Boolean(mergedRaw.downloading);
   const verifying = policyDisabled ? false : Boolean(mergedRaw.verifying);
   const retrying = policyDisabled ? false : Boolean(mergedRaw.retrying);
+  const applying = policyDisabled ? false : Boolean(mergedRaw.applying);
+  const applyingVersion = policyDisabled ? "" : String(mergedRaw.applyingVersion || "").trim().replace(/^v/i, "");
+  const applyStage = policyDisabled ? "" : String(mergedRaw.applyStage || "").trim();
   const error = policyDisabled ? "" : String(mergedRaw.error || "");
 
   const state = deriveUpdateState({
@@ -964,6 +967,9 @@ function buildUnifiedUpdateState({
     downloading,
     verifying,
     retrying,
+    applying,
+    applyingVersion,
+    applyStage,
     downloadProgress: Number(mergedRaw.downloadProgress) || 0,
     downloadedBytes: Number(mergedRaw.downloadedBytes) || 0,
     totalBytes: Number(mergedRaw.totalBytes) || 0,
@@ -1002,6 +1008,9 @@ function buildUnifiedUpdateState({
     notifyAgentOnUpdate: prefs.notifyAgentOnUpdate,
     lastNotifiedVersion: prefs.lastNotifiedVersion,
     activeTaskCount,
+    applying,
+    applyingVersion,
+    applyStage,
     justUpdated,
     updateInfo,
   };

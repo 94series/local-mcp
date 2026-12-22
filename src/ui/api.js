@@ -39,7 +39,7 @@ import {
   parseByteRange,
 } from "../core/file-share-store.js";
 import { createScopedFileShareP2pHandler } from "../core/file-share-p2p.js";
-import { getUnifiedUpdateStatus, recordUiActivityForMcp } from "../core/updater-client.js";
+import { getUnifiedUpdateStatus, invokeSelfUpdate, recordUiActivityForMcp } from "../core/updater-client.js";
 import { acceptWebSocketUpgrade } from "../core/ws-server.js";
 import { extractInlineSkillNames } from "./public/user-message-collapse.js";
 import {
@@ -625,6 +625,7 @@ export function createUiRouter({
   getExternalAuthority = null,
   externalBotSendMail = null,
   externalBotPost = undefined,
+  updateController = null,
 }) {
   const androidUpdateProxy = providedAndroidUpdateProxy || createAndroidUpdateProxy({ now });
   const loginFailures = new Map();
@@ -637,6 +638,57 @@ export function createUiRouter({
     const headerVal = req?.headers?.["x-idempotency-key"] || req?.headers?.["idempotency-key"] || "";
     const raw = body?.clientMsgId || headerVal || "";
     return String(raw).trim().slice(0, 128);
+  }
+
+  function normalizeUiUpdatePayload(rawStatus, fallbackCanApply = typeof process.send === "function") {
+    const base = rawStatus && typeof rawStatus === "object" ? rawStatus : {};
+    const info = base.updateInfo && typeof base.updateInfo === "object" ? base.updateInfo : {};
+    const canApply = typeof base.canApply === "boolean"
+      ? base.canApply
+      : typeof info.canApply === "boolean"
+      ? info.canApply
+      : Boolean(fallbackCanApply);
+    const currentVersion = String(info.currentVersion || base.currentVersion || config.state.version || "").trim();
+    const applying = Boolean(base.applying ?? info.applying);
+    const applyingVersion = String(base.applyingVersion ?? info.applyingVersion ?? "").trim();
+    const applyStage = String(base.applyStage ?? info.applyStage ?? "").trim();
+    const normalizedInfo = {
+      ...info,
+      currentVersion,
+      applying,
+      applyingVersion,
+      applyStage,
+      canApply,
+    };
+    return {
+      ...base,
+      currentVersion,
+      canApply,
+      applying,
+      applyingVersion,
+      applyStage,
+      updateInfo: normalizedInfo,
+    };
+  }
+
+  async function resolveUiUpdateStatus({ live = false, req = null } = {}) {
+    if (updateController && typeof updateController.getStatus === "function") {
+      const custom = await updateController.getStatus({ config, agentHub, live, req });
+      return normalizeUiUpdatePayload(custom, typeof updateController.applyUpdate === "function");
+    }
+    if (live && typeof process.send === "function") {
+      try {
+        const res = await invokeSelfUpdate("status", {
+          config,
+          agentHub,
+          timeoutMs: 3000,
+        });
+        if (res && typeof res === "object" && res.updateInfo) {
+          return normalizeUiUpdatePayload(res, true);
+        }
+      } catch {}
+    }
+    return normalizeUiUpdatePayload(getUnifiedUpdateStatus({ config, agentHub }), typeof process.send === "function");
   }
 
   function pruneSendIdempotencyCache(nowMs = now()) {
@@ -3761,7 +3813,7 @@ export function createUiRouter({
       await sessionCtl.ensureFreshLiveStatuses?.({ maxWaitMs: 150 });
       const listQuery = buildSessionListQuery(url.searchParams);
       const listing = sessionCtl.listSessions({ ...listQuery, detailId: "" });
-      const updateStatus = getUnifiedUpdateStatus({ config, agentHub });
+      const updateStatus = await resolveUiUpdateStatus({ live: false, req });
       const explicitDetailId = String(url.searchParams.get("detailId") || "").trim();
       const autoDetail = url.searchParams.get("autoDetail") === "1";
       const detailLimit = Math.max(1, Math.min(200, Number(url.searchParams.get("detailLimit") || 30) || 30));
@@ -3796,8 +3848,11 @@ export function createUiRouter({
         initialDetail?.id || "",
         initialDetail?.version || "",
         quota?.generatedAt || "",
-        updateStatus?.latestVersion || "",
+        updateStatus?.currentVersion || "",
+        updateStatus?.updateInfo?.latestVersion || updateStatus?.latestVersion || "",
         updateStatus?.state || "",
+        updateStatus?.applying ? "1" : "0",
+        updateStatus?.applyStage || "",
         globalPolicy?.updatedAt || "",
         peerContext?.permission || "",
       ].join("|");
@@ -3820,7 +3875,7 @@ export function createUiRouter({
           ok: true,
           serverName: config.state.serverName,
           deviceId: config.state.deviceId || "",
-          version: config.state.version,
+          version: updateStatus?.currentVersion || config.state.version,
           uiVersion,
           connectionMode: config.state.connectionMode,
           language: config.state.uiLanguage || "auto",
@@ -3879,8 +3934,159 @@ export function createUiRouter({
     }
 
     if (req.method === "GET" && pathname === "/api/ui/update-status") {
-      const updateStatus = getUnifiedUpdateStatus({ config, agentHub });
-      sendJson(res, 200, { ok: true, ...updateStatus }, SECURITY_HEADERS);
+      const updateStatus = await resolveUiUpdateStatus({ live: true, req });
+      sendJson(
+        res,
+        200,
+        { ok: true, ...updateStatus },
+        { ...SECURITY_HEADERS, "Cache-Control": "no-store" }
+      );
+      return true;
+    }
+
+    if (req.method === "POST" && pathname === "/api/ui/update/check") {
+      let body = {};
+      try {
+        body = await readJsonBody(req, 8192);
+      } catch {
+        body = {};
+      }
+      try {
+        let checkRes;
+        if (updateController && typeof updateController.checkUpdate === "function") {
+          checkRes = await updateController.checkUpdate({
+            config,
+            agentHub,
+            req,
+            force: Boolean(body?.force),
+            silent: Boolean(body?.silent),
+          });
+        } else if (
+          Boolean(body?.silent) &&
+          typeof process.send !== "function" &&
+          (process.env.NODE_TEST_CONTEXT || process.env.LOCAL_MCP_DISABLE_AUTO_UPDATE_CHECK === "1")
+        ) {
+          const cached = await resolveUiUpdateStatus({ live: false, req });
+          sendJson(
+            res,
+            200,
+            { ...cached, ok: true, checked: false, skippedInTest: true },
+            { ...SECURITY_HEADERS, "Cache-Control": "no-store" }
+          );
+          return true;
+        } else {
+          checkRes = await invokeSelfUpdate("check", {
+            config,
+            agentHub,
+            force: Boolean(body?.force),
+            timeoutMs: 25000,
+          });
+        }
+        const normalized = normalizeUiUpdatePayload(
+          checkRes,
+          updateController ? typeof updateController.applyUpdate === "function" : typeof process.send === "function"
+        );
+        sendJson(
+          res,
+          200,
+          {
+            ...normalized,
+            ok: checkRes?.ok !== false && !checkRes?.error,
+            checked: true,
+            ...(checkRes?.error ? { error: String(checkRes.error) } : {}),
+          },
+          { ...SECURITY_HEADERS, "Cache-Control": "no-store" }
+        );
+      } catch (err) {
+        const fallbackStatus = await resolveUiUpdateStatus({ live: false, req });
+        sendJson(
+          res,
+          200,
+          {
+            ...fallbackStatus,
+            ok: false,
+            checked: false,
+            error: err instanceof Error ? err.message : String(err),
+          },
+          { ...SECURITY_HEADERS, "Cache-Control": "no-store" }
+        );
+      }
+      return true;
+    }
+
+    if (req.method === "POST" && pathname === "/api/ui/update/apply") {
+      let body = {};
+      try {
+        body = await readJsonBody(req, 8192);
+      } catch {
+        body = {};
+      }
+      try {
+        let applyRes;
+        if (updateController && typeof updateController.applyUpdate === "function") {
+          applyRes = await updateController.applyUpdate({
+            config,
+            agentHub,
+            req,
+            force: body?.force !== false,
+            forceFull: Boolean(body?.forceFull),
+            rotateSource: Boolean(body?.rotateSource),
+            recheck: Boolean(body?.recheck),
+          });
+        } else {
+          applyRes = await invokeSelfUpdate("apply", {
+            config,
+            agentHub,
+            force: body?.force !== false,
+            forceFull: Boolean(body?.forceFull),
+            rotateSource: Boolean(body?.rotateSource),
+            recheck: Boolean(body?.recheck),
+            asyncStart: true,
+            timeoutMs: 30000,
+          });
+        }
+        const normalized = normalizeUiUpdatePayload(
+          applyRes,
+          updateController ? typeof updateController.applyUpdate === "function" : typeof process.send === "function"
+        );
+        const ok = Boolean(applyRes?.ok);
+        const errorText = !ok
+          ? String(applyRes?.error || applyRes?.message || "Failed to start update")
+          : "";
+        sendJson(
+          res,
+          200,
+          {
+            ...normalized,
+            ok,
+            started: Boolean(applyRes?.started ?? (ok && !applyRes?.alreadyLatest)),
+            alreadyLatest: Boolean(applyRes?.alreadyLatest),
+            alreadyInProgress: Boolean(applyRes?.alreadyInProgress),
+            ...(applyRes?.stage ? { stage: String(applyRes.stage) } : {}),
+            ...(applyRes?.previousVersion ? { previousVersion: String(applyRes.previousVersion) } : {}),
+            ...(applyRes?.targetVersion ? { targetVersion: String(applyRes.targetVersion) } : {}),
+            ...(applyRes?.code ? { code: String(applyRes.code) } : {}),
+            ...(applyRes?.reason ? { reason: String(applyRes.reason) } : {}),
+            ...(typeof applyRes?.retryable === "boolean" ? { retryable: applyRes.retryable } : {}),
+            ...(applyRes?.upgradeCommand ? { upgradeCommand: String(applyRes.upgradeCommand) } : {}),
+            ...(applyRes?.manualFallbackUrl ? { manualFallbackUrl: String(applyRes.manualFallbackUrl) } : {}),
+            ...(errorText ? { error: errorText } : {}),
+          },
+          { ...SECURITY_HEADERS, "Cache-Control": "no-store" }
+        );
+      } catch (err) {
+        sendJson(
+          res,
+          200,
+          {
+            ok: false,
+            started: false,
+            retryable: true,
+            error: err instanceof Error ? err.message : String(err),
+          },
+          { ...SECURITY_HEADERS, "Cache-Control": "no-store" }
+        );
+      }
       return true;
     }
 

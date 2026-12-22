@@ -4159,7 +4159,21 @@ async function doOpenDir(){
     this.runtime.on("request-full-apply", (prep) => {
       const wasVisible = Boolean(this.win && !this.win.isDestroyed() && this.win.isVisible());
       void this.launchPreparedFullUpdate({ prep, forceSilent: !wasVisible }).catch((err) => {
-        this.runtime.writeAppLog("error", `MCP localmcp_info full-apply failed: ${err?.message || err}`);
+        const errMsg = err instanceof Error ? err.message : String(err);
+        this.runtime.writeAppLog("error", `MCP localmcp_info full-apply failed: ${errMsg}`);
+        this.runtime.updateInfo = {
+          ...this.runtime.updateInfo,
+          checking: false,
+          downloading: false,
+          verifying: false,
+          retrying: false,
+          applying: false,
+          applyingVersion: "",
+          applyStage: "",
+          error: errMsg,
+        };
+        this.runtime.saveCachedUpdateState?.();
+        this.runtime.emitState?.();
       });
     });
     this.runtime.on("local-port-changed", ({ previousPort, nextPort, ownerKind } = {}) => {
@@ -4575,14 +4589,17 @@ async function doOpenDir(){
         } catch {}
       };
       const prepareMarkers = () => {
-        if (!forceSilent) {
-          this.runtime.updateInfo = {
-            ...this.runtime.updateInfo,
-            applying: true,
-            applyingVersion: targetVersion || this.runtime.updateInfo.latestVersion || "",
-          };
-          this.runtime.emitState();
-        }
+        this.runtime.updateInfo = {
+          ...this.runtime.updateInfo,
+          downloading: false,
+          verifying: false,
+          applying: true,
+          applyingVersion: targetVersion || this.runtime.updateInfo.latestVersion || "",
+          applyStage: "restarting",
+          error: "",
+        };
+        this.runtime.saveCachedUpdateState?.();
+        this.runtime.emitState();
         if (markConnected) {
           writeReconnectMarker(this.runtimePaths.dataDir);
         }

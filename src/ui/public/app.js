@@ -224,6 +224,17 @@ import {
   tagSessionWithDevice,
   toDeviceUiUrl,
 } from "/assets/multi-device-aggregator.js";
+import {
+  cleanVersionString,
+  compareSemverSimple,
+  getHostUpdateVersions,
+  hasHostUpdateAvailable,
+  isHostUpdateInProgress,
+  isUpdateCheckStale,
+  renderHostUpdateBannerMarkup,
+  renderHostUpdateLoadingOverlayMarkup,
+  renderHostUpdatePromptModalMarkup,
+} from "/assets/host-update-module.js";
 
 let workspaceKitMod = null;
 let workspaceKitPromise = null;
@@ -1504,6 +1515,9 @@ const state = {
   envSecretDetected: null,
   lightboxImage: null,
   updateStatus: null,
+  hostUpdatePromptOpen: false,
+  hostUpdateChecking: false,
+  hostUpdateFlow: null,
   modelsLoading: false,
   uiUpdatePending: false,
   uiUpdateAutoReloading: false,
@@ -5770,6 +5784,7 @@ async function unifiedFetch(pathOrUrl, options = {}) {
 }
 
 async function verifyAndHandleHub401(res, data, targetUrl, reason = "http_401") {
+  if (state.hostUpdateFlow?.active) return false;
   if (!state.authenticated && reason !== "bootstrap_401") return false;
   const peerHeader = String(res?.headers?.get?.("x-localmcp-peer-device") || "").trim();
   const errCode = String(data?.code || "").trim().toUpperCase();
@@ -7878,6 +7893,699 @@ function patchMobileAppUpdateSlot() {
     }
   }
   patchMobileBottomNavOnly();
+}
+
+const HOST_UPDATE_DISMISSED_STORAGE_KEY = "lmcp_host_upd_dismissed_v1";
+const hostUpdateAutoCheckedDevices = new Map();
+let hostUpdatePollTimer = null;
+let hostUpdateCompleteTimer = null;
+let hostUpdateFlowSeq = 0;
+
+function getHostUpdateTimings() {
+  const custom =
+    typeof window !== "undefined" && window.__LMCP_UPDATE_TIMINGS && typeof window.__LMCP_UPDATE_TIMINGS === "object"
+      ? window.__LMCP_UPDATE_TIMINGS
+      : {};
+  const num = (key, fallback, minVal = 40) => {
+    const v = Number(custom[key]);
+    return Number.isFinite(v) && v >= minVal ? v : fallback;
+  };
+  return {
+    pollIntervalMs: num("pollIntervalMs", 900, 30),
+    reconnectPollIntervalMs: num("reconnectPollIntervalMs", 1200, 30),
+    applyTimeoutMs: num("applyTimeoutMs", 25_000, 200),
+    statusTimeoutMs: num("statusTimeoutMs", 6_000, 150),
+    downloadStallTimeoutMs: num("downloadStallTimeoutMs", 90_000, 300),
+    downloadMaxTimeoutMs: num("downloadMaxTimeoutMs", 10 * 60 * 1000, 500),
+    reconnectTimeoutMs: num("reconnectTimeoutMs", 180_000, 300),
+    completeHoldMs: num("completeHoldMs", 1200, 50),
+    checkFreshMs: num("checkFreshMs", 15 * 60 * 1000, 1000),
+    unchangedThreshold: Math.max(1, Math.min(10, Math.round(Number(custom.unchangedThreshold) || 3))),
+  };
+}
+
+function getCurrentHostUpdateDeviceKey() {
+  return String(hostUiDeviceId() || state.hostDeviceId || state.deviceId || "self").trim() || "self";
+}
+
+function getCurrentHostUpdateDeviceName(targetDeviceId = "") {
+  const cleanTarget = String(targetDeviceId || "").trim();
+  const hostId = String(hostUiDeviceId() || state.hostDeviceId || state.deviceId || "").trim();
+  const list = Array.isArray(state.peersDevices) ? state.peersDevices : [];
+  if (cleanTarget && cleanTarget !== "self" && (!hostId || cleanTarget !== hostId)) {
+    const peer = list.find((d) => d && d.deviceId === cleanTarget);
+    const peerRaw = peer?.alias || peer?.name || peer?.hostname || cleanTarget;
+    return formatCleanDeviceName(peerRaw) || peerRaw;
+  }
+  const selfRec = list.find((d) => d && (d.isSelf || (hostId && d.deviceId === hostId))) || null;
+  const raw = state.serverName || selfRec?.alias || selfRec?.name || selfRec?.hostname || "";
+  return formatCleanDeviceName(raw) || raw;
+}
+
+function buildHostUpdateFetchOptions(targetDeviceId = "") {
+  const cleanTarget = String(targetDeviceId || "").trim();
+  const hostId = String(hostUiDeviceId() || state.hostDeviceId || state.deviceId || "").trim();
+  if (cleanTarget && cleanTarget !== "self" && (!hostId || cleanTarget !== hostId)) {
+    return { deviceId: cleanTarget };
+  }
+  return { bypassDeviceRewrite: true };
+}
+
+function getHostUpdateDismissToken(deviceKey, latestVersion) {
+  const cleanVer = cleanVersionString(latestVersion);
+  if (!cleanVer) return "";
+  return `${String(deviceKey || "self").trim() || "self"}::${cleanVer}`;
+}
+
+function readHostUpdateDismissedSet() {
+  try {
+    const raw = getSafeSessionStorage()?.getItem(HOST_UPDATE_DISMISSED_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return new Set(Array.isArray(parsed) ? parsed.map(String) : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function writeHostUpdateDismissedSet(set) {
+  try {
+    getSafeSessionStorage()?.setItem(HOST_UPDATE_DISMISSED_STORAGE_KEY, JSON.stringify([...set].slice(-32)));
+  } catch {}
+}
+
+function isHostUpdatePromptDismissed(deviceKey = getCurrentHostUpdateDeviceKey(), updateStatus = state.updateStatus) {
+  const { latestVersion } = getHostUpdateVersions(updateStatus, state.serverVersion);
+  const token = getHostUpdateDismissToken(deviceKey, latestVersion);
+  if (!token) return false;
+  return readHostUpdateDismissedSet().has(token);
+}
+
+function markHostUpdatePromptDismissed(deviceKey = getCurrentHostUpdateDeviceKey(), updateStatus = state.updateStatus) {
+  const { latestVersion } = getHostUpdateVersions(updateStatus, state.serverVersion);
+  const token = getHostUpdateDismissToken(deviceKey, latestVersion);
+  if (!token) return;
+  const set = readHostUpdateDismissedSet();
+  set.add(token);
+  writeHostUpdateDismissedSet(set);
+}
+
+function clearHostUpdatePromptDismissed(deviceKey = getCurrentHostUpdateDeviceKey(), latestVersion = "") {
+  const token = getHostUpdateDismissToken(deviceKey, latestVersion);
+  const set = readHostUpdateDismissedSet();
+  if (token) {
+    set.delete(token);
+  } else {
+    const prefix = `${String(deviceKey || "self").trim() || "self"}::`;
+    for (const item of [...set]) {
+      if (item.startsWith(prefix)) set.delete(item);
+    }
+  }
+  writeHostUpdateDismissedSet(set);
+}
+
+function renderCurrentHostUpdateBannerMarkup() {
+  const deviceKey = getCurrentHostUpdateDeviceKey();
+  return renderHostUpdateBannerMarkup({
+    updateStatus: state.updateStatus,
+    currentVersion: state.serverVersion,
+    deviceName: getCurrentHostUpdateDeviceName(),
+    dismissedModal: isHostUpdatePromptDismissed(deviceKey, state.updateStatus),
+    flow: state.hostUpdateFlow,
+    isDesktopEmbed: IS_DESKTOP_EMBED_SHELL,
+    copy: wbCopy(),
+    icons: ICONS,
+  });
+}
+
+function renderCurrentHostUpdatePromptMarkup() {
+  if (IS_DESKTOP_EMBED_SHELL || state.hostUpdateFlow?.active) return "";
+  return renderHostUpdatePromptModalMarkup({
+    open: Boolean(state.hostUpdatePromptOpen),
+    updateStatus: state.updateStatus,
+    currentVersion: state.serverVersion,
+    deviceName: getCurrentHostUpdateDeviceName(),
+    locale: resolveUiLocale(activeLangPref()),
+    copy: wbCopy(),
+    icons: ICONS,
+  });
+}
+
+function renderCurrentHostUpdateOverlayMarkup() {
+  if (IS_DESKTOP_EMBED_SHELL) return "";
+  return renderHostUpdateLoadingOverlayMarkup({
+    flow: state.hostUpdateFlow,
+    copy: wbCopy(),
+    icons: ICONS,
+  });
+}
+
+function patchHostUpdateUi({ refreshSettingsList = false } = {}) {
+  if (typeof document === "undefined") return;
+  const bannerSlot = document.getElementById("host-update-banner-slot");
+  if (bannerSlot) {
+    bannerSlot.innerHTML = renderCurrentHostUpdateBannerMarkup();
+  }
+  const promptSlot = document.getElementById("host-update-prompt-slot");
+  if (promptSlot) {
+    promptSlot.innerHTML = renderCurrentHostUpdatePromptMarkup();
+  }
+  const overlaySlot = document.getElementById("host-update-overlay-slot");
+  if (overlaySlot) {
+    overlaySlot.innerHTML = renderCurrentHostUpdateOverlayMarkup();
+  }
+  patchMobileBottomNavOnly();
+  if (refreshSettingsList && state.mobileTab === "me") {
+    patchSessionListOnly({ force: true });
+  }
+}
+
+function clearHostUpdateTimers() {
+  if (hostUpdatePollTimer) {
+    clearTimeout(hostUpdatePollTimer);
+    hostUpdatePollTimer = null;
+  }
+  if (hostUpdateCompleteTimer) {
+    clearTimeout(hostUpdateCompleteTimer);
+    hostUpdateCompleteTimer = null;
+  }
+}
+
+function closeHostUpdateOverlay() {
+  hostUpdateFlowSeq += 1;
+  clearHostUpdateTimers();
+  state.hostUpdateFlow = null;
+  patchHostUpdateUi({ refreshSettingsList: true });
+}
+
+function dismissHostUpdatePrompt() {
+  markHostUpdatePromptDismissed(getCurrentHostUpdateDeviceKey(), state.updateStatus);
+  state.hostUpdatePromptOpen = false;
+  patchHostUpdateUi();
+}
+
+function attachInProgressHostUpdateFlow(updateStatus) {
+  if (IS_DESKTOP_EMBED_SHELL || state.hostUpdateFlow?.active) return;
+  const info = updateStatus?.updateInfo || updateStatus || {};
+  const { currentVersion, latestVersion } = getHostUpdateVersions(updateStatus, state.serverVersion);
+  const now = Date.now();
+  const stage =
+    String(updateStatus?.applyStage || info.applyStage || "").trim().toLowerCase() ||
+    (updateStatus?.applying || info.applying
+      ? "installing"
+      : info.verifying
+        ? "verifying"
+        : "downloading");
+  hostUpdateFlowSeq += 1;
+  const flowSeq = hostUpdateFlowSeq;
+  state.hostUpdatePromptOpen = false;
+  state.hostUpdateFlow = {
+    active: true,
+    flowSeq,
+    phase: stage,
+    lastActivePhase: stage,
+    failedPhase: "",
+    deviceId: getCurrentHostUpdateDeviceKey(),
+    deviceName: getCurrentHostUpdateDeviceName(),
+    fromVersion: currentVersion || cleanVersionString(state.serverVersion),
+    toVersion: cleanVersionString(updateStatus?.applyingVersion || info.applyingVersion || latestVersion),
+    percent: Number(info.downloadProgress || 0) || 0,
+    downloadedBytes: Number(info.downloadedBytes || 0) || 0,
+    totalBytes: Number(info.totalBytes || info.expectedBytes || 0) || 0,
+    speedBytesPerSec: Number(info.downloadSpeedBytesPerSec || 0) || 0,
+    sawOffline: false,
+    sawApplying: Boolean(updateStatus?.applying || info.applying || stage === "installing" || stage === "restarting"),
+    offlineSinceAt: 0,
+    applyingSinceAt: stage === "installing" || stage === "restarting" ? now : 0,
+    readySinceAt: 0,
+    unchangedPolls: 0,
+    consecutiveNetErrors: 0,
+    error: "",
+    retryable: true,
+    upgradeCommand: "",
+    manualFallbackUrl: String(info.releaseUrl || info.releasePage || ""),
+    startedAt: now,
+    lastProgressAt: now,
+    retryCount: 0,
+  };
+  patchHostUpdateUi();
+  scheduleHostUpdatePoll(flowSeq, getHostUpdateTimings().pollIntervalMs);
+}
+
+function syncHostUpdateAfterBootstrap({ initial = false } = {}) {
+  if (IS_DESKTOP_EMBED_SHELL || !state.authenticated) return;
+  const deviceKey = getCurrentHostUpdateDeviceKey();
+  if (state.hostUpdateFlow?.active) {
+    patchHostUpdateUi();
+    return;
+  }
+  const upd = state.updateStatus;
+  if (isHostUpdateInProgress(upd)) {
+    attachInProgressHostUpdateFlow(upd);
+    return;
+  }
+  if (hasHostUpdateAvailable(upd, state.serverVersion)) {
+    state.hostUpdatePromptOpen = !isHostUpdatePromptDismissed(deviceKey, upd);
+    patchHostUpdateUi();
+    return;
+  }
+  state.hostUpdatePromptOpen = false;
+  patchHostUpdateUi();
+
+  const policy = String(upd?.policy || upd?.updateInfo?.policy || "").trim().toLowerCase();
+  if (policy === "disabled") return;
+  const timings = getHostUpdateTimings();
+  const lastAutoAt = hostUpdateAutoCheckedDevices.get(deviceKey) || 0;
+  const now = Date.now();
+  if (isUpdateCheckStale(upd, now, timings.checkFreshMs) && now - lastAutoAt > timings.checkFreshMs) {
+    hostUpdateAutoCheckedDevices.set(deviceKey, now);
+    void checkHostUpdate({ silent: true, force: false, expectedDeviceKey: deviceKey });
+  }
+}
+
+async function checkHostUpdate({ silent = false, force = false, expectedDeviceKey = "" } = {}) {
+  if (state.hostUpdateChecking || state.hostUpdateFlow?.active) return null;
+  const deviceAtStart = expectedDeviceKey || getCurrentHostUpdateDeviceKey();
+  state.hostUpdateChecking = !silent;
+  if (!silent) patchHostUpdateUi({ refreshSettingsList: true });
+  try {
+    const res = await apiFetch("/api/ui/update/check", {
+      method: "POST",
+      ...buildHostUpdateFetchOptions(deviceAtStart),
+      body: JSON.stringify({ silent: Boolean(silent), force: Boolean(force) }),
+    });
+    if (getCurrentHostUpdateDeviceKey() !== deviceAtStart) return null;
+    if (res.ok && res.data && typeof res.data === "object") {
+      if (res.data.updateInfo || res.data.state) {
+        state.updateStatus = res.data;
+        if (res.data.currentVersion) {
+          state.serverVersion = cleanVersionString(res.data.currentVersion);
+        }
+      }
+      const hasUpd = hasHostUpdateAvailable(state.updateStatus, state.serverVersion);
+      if (hasUpd) {
+        if (!silent) {
+          clearHostUpdatePromptDismissed(deviceAtStart);
+          state.hostUpdatePromptOpen = true;
+        } else if (!isHostUpdatePromptDismissed(deviceAtStart, state.updateStatus)) {
+          state.hostUpdatePromptOpen = true;
+        }
+      } else if (!silent) {
+        const wb = wbCopy();
+        if (res.data.ok === false && res.data.error) {
+          pushToast((wb.hostUpdateCheckFailedToast || "Update check failed: {reason}").replace("{reason}", String(res.data.error)), true);
+        } else {
+          const curVer = cleanVersionString(state.serverVersion || res.data.currentVersion || "");
+          pushToast((wb.hostUpdateUpToDateToast || "Already up to date (v{ver})").replace("{ver}", curVer || "0.0.0"));
+        }
+      }
+      return res.data;
+    }
+    if (!silent) {
+      const wb = wbCopy();
+      const errText = res.data?.error || wb.errorNetwork || "Network error";
+      pushToast((wb.hostUpdateCheckFailedToast || "Update check failed: {reason}").replace("{reason}", String(errText)), true);
+    }
+    return null;
+  } catch (err) {
+    if (!silent) {
+      const wb = wbCopy();
+      const errText = err instanceof Error ? err.message : String(err);
+      pushToast((wb.hostUpdateCheckFailedToast || "Update check failed: {reason}").replace("{reason}", errText), true);
+    }
+    return null;
+  } finally {
+    const wasChecking = state.hostUpdateChecking;
+    state.hostUpdateChecking = false;
+    if (!silent || wasChecking || state.hostUpdatePromptOpen) {
+      patchHostUpdateUi({ refreshSettingsList: !silent });
+    }
+  }
+}
+
+function failHostUpdateFlow(flowSeq, message, { retryable = true, upgradeCommand = "", manualFallbackUrl = "" } = {}) {
+  const flow = state.hostUpdateFlow;
+  if (!flow || !flow.active || flow.flowSeq !== flowSeq) return;
+  clearHostUpdateTimers();
+  flow.failedPhase = flow.phase && flow.phase !== "error" ? flow.phase : flow.lastActivePhase || "downloading";
+  flow.phase = "error";
+  flow.error = String(message || wbCopy().hostUpdateStageFailed || "Update Failed");
+  flow.retryable = retryable !== false;
+  if (upgradeCommand) flow.upgradeCommand = String(upgradeCommand);
+  if (manualFallbackUrl) flow.manualFallbackUrl = String(manualFallbackUrl);
+  patchHostUpdateUi();
+}
+
+function completeHostUpdateFlow(flowSeq, newVersion, latestStatus = null) {
+  const flow = state.hostUpdateFlow;
+  if (!flow || !flow.active || flow.flowSeq !== flowSeq) return;
+  clearHostUpdateTimers();
+  const cleanNew = cleanVersionString(newVersion || flow.toVersion || state.serverVersion);
+  flow.phase = "completed";
+  flow.percent = 100;
+  flow.toVersion = cleanNew || flow.toVersion;
+  flow.error = "";
+  if (cleanNew) state.serverVersion = cleanNew;
+  if (latestStatus && typeof latestStatus === "object") {
+    state.updateStatus = latestStatus;
+  }
+  clearHostUpdatePromptDismissed(flow.deviceId);
+  patchHostUpdateUi();
+
+  const holdMs = getHostUpdateTimings().completeHoldMs;
+  hostUpdateCompleteTimer = setTimeout(async () => {
+    hostUpdateCompleteTimer = null;
+    if (!state.hostUpdateFlow || state.hostUpdateFlow.flowSeq !== flowSeq) return;
+    state.hostUpdateFlow = null;
+    state.hostUpdatePromptOpen = false;
+    patchHostUpdateUi({ refreshSettingsList: true });
+    try {
+      await loadCockpitBootstrap({ initial: false, force: true });
+    } catch {}
+    if (!isLiveTransportOpen()) {
+      startLiveTransport();
+    }
+    render({ skipHistorySync: true });
+    const finalVer = cleanVersionString(state.serverVersion || cleanNew);
+    if (finalVer) {
+      pushToast((wbCopy().hostUpdateCompletedToast || "Updated to v{ver}").replace("{ver}", finalVer));
+    }
+  }, holdMs);
+}
+
+function scheduleHostUpdatePoll(flowSeq, delayMs) {
+  clearTimeout(hostUpdatePollTimer);
+  hostUpdatePollTimer = setTimeout(() => {
+    hostUpdatePollTimer = null;
+    void pollHostUpdateStatusOnce(flowSeq);
+  }, Math.max(30, Number(delayMs) || 900));
+}
+
+async function pollHostUpdateStatusOnce(flowSeq) {
+  const flow = state.hostUpdateFlow;
+  if (!flow || !flow.active || flow.flowSeq !== flowSeq || flow.phase === "error" || flow.phase === "completed") {
+    return;
+  }
+  const timings = getHostUpdateTimings();
+  const wb = wbCopy();
+  const now = Date.now();
+
+  if (flow.sawApplying || flow.sawOffline || flow.phase === "installing" || flow.phase === "restarting" || flow.phase === "reconnecting") {
+    const phaseAnchor = flow.applyingSinceAt || flow.offlineSinceAt || flow.startedAt;
+    if (now - phaseAnchor > timings.reconnectTimeoutMs) {
+      failHostUpdateFlow(flowSeq, wb.hostUpdateTimeoutReconnect || "Reconnect timed out. Check host status and retry.");
+      return;
+    }
+  } else {
+    if (now - flow.lastProgressAt > timings.downloadStallTimeoutMs || now - flow.startedAt > timings.downloadMaxTimeoutMs) {
+      failHostUpdateFlow(flowSeq, wb.hostUpdateTimeoutDownload || "Download stalled. Check network and retry.");
+      return;
+    }
+  }
+
+  let res = null;
+  let networkFailed = false;
+  const ctl = typeof AbortController === "function" ? new AbortController() : null;
+  const reqTimer = ctl ? setTimeout(() => ctl.abort(), timings.statusTimeoutMs) : null;
+  try {
+    res = await apiFetch(`/api/ui/update-status?t=${Date.now()}`, {
+      method: "GET",
+      ...buildHostUpdateFetchOptions(flow.deviceId),
+      ...(ctl ? { signal: ctl.signal } : {}),
+    });
+    if (!res.ok) {
+      const code = String(res.data?.code || "").toUpperCase();
+      if (
+        res.status === 0 ||
+        res.status === 502 ||
+        res.status === 503 ||
+        res.status === 504 ||
+        code === "PEER_OFFLINE" ||
+        code === "PEER_RECONNECTING" ||
+        code === "PEER_TIMEOUT"
+      ) {
+        networkFailed = true;
+      }
+    }
+  } catch {
+    networkFailed = true;
+  } finally {
+    if (reqTimer) clearTimeout(reqTimer);
+  }
+
+  if (!state.hostUpdateFlow || state.hostUpdateFlow.flowSeq !== flowSeq || !state.hostUpdateFlow.active) {
+    return;
+  }
+
+  if (networkFailed) {
+    flow.consecutiveNetErrors += 1;
+    flow.sawOffline = true;
+    if (!flow.offlineSinceAt) flow.offlineSinceAt = Date.now();
+    if (flow.sawApplying || flow.phase === "installing" || flow.phase === "restarting" || flow.phase === "reconnecting") {
+      flow.phase = flow.consecutiveNetErrors >= 2 || flow.phase === "restarting" || flow.phase === "reconnecting"
+        ? "reconnecting"
+        : "restarting";
+      flow.lastActivePhase = flow.phase;
+    } else if (flow.consecutiveNetErrors >= 2) {
+      flow.phase = "reconnecting";
+      flow.lastActivePhase = "reconnecting";
+    } else {
+      flow.phase = "restarting";
+      flow.lastActivePhase = "restarting";
+    }
+    patchHostUpdateUi();
+    scheduleHostUpdatePoll(flowSeq, timings.reconnectPollIntervalMs);
+    return;
+  }
+
+  flow.consecutiveNetErrors = 0;
+  const data = res?.data && typeof res.data === "object" ? res.data : {};
+  const info = data.updateInfo && typeof data.updateInfo === "object" ? data.updateInfo : data;
+  const liveVer = cleanVersionString(data.currentVersion || info.currentVersion || "");
+  const st = String(data.state || info.state || "").trim().toLowerCase();
+  const checking = Boolean(info.checking || st === "checking");
+  const downloading = Boolean(info.downloading || info.retrying || st === "downloading");
+  const verifying = Boolean(info.verifying || st === "verifying");
+  const applyStage = String(data.applyStage || info.applyStage || "").trim().toLowerCase();
+  const applying = Boolean(data.applying || info.applying || applyStage === "installing" || applyStage === "restarting");
+  const readyToApply = Boolean(info.readyToApply || st === "ready_to_restart");
+  const errText = String(info.downloadError?.message || info.error || data.error || "").trim();
+  const busy = checking || downloading || verifying || applying;
+
+  if (data.updateInfo || data.state) {
+    state.updateStatus = data;
+  }
+  const latestHint = cleanVersionString(data.applyingVersion || info.applyingVersion || info.latestVersion || "");
+  if (latestHint && (!flow.toVersion || compareSemverSimple(latestHint, flow.toVersion) > 0)) {
+    flow.toVersion = latestHint;
+  }
+
+  const versionAdvanced = Boolean(liveVer && flow.fromVersion && compareSemverSimple(liveVer, flow.fromVersion) > 0);
+  const reachedTarget = Boolean(liveVer && flow.toVersion && compareSemverSimple(liveVer, flow.toVersion) >= 0);
+  if ((versionAdvanced || reachedTarget) && !busy) {
+    completeHostUpdateFlow(flowSeq, liveVer, data);
+    return;
+  }
+
+  if ((st === "error" || errText) && !busy) {
+    failHostUpdateFlow(flowSeq, errText || wb.hostUpdateStageFailed || "Update Failed", { retryable: true });
+    return;
+  }
+
+  if (applying) {
+    flow.sawApplying = true;
+    if (!flow.applyingSinceAt) flow.applyingSinceAt = Date.now();
+    flow.unchangedPolls = 0;
+    flow.lastProgressAt = Date.now();
+    flow.phase = applyStage === "restarting" ? "restarting" : "installing";
+    flow.lastActivePhase = flow.phase;
+    patchHostUpdateUi();
+    scheduleHostUpdatePoll(flowSeq, timings.pollIntervalMs);
+    return;
+  }
+
+  if (verifying) {
+    flow.unchangedPolls = 0;
+    flow.lastProgressAt = Date.now();
+    flow.phase = "verifying";
+    flow.lastActivePhase = "verifying";
+    flow.percent = 100;
+    patchHostUpdateUi();
+    scheduleHostUpdatePoll(flowSeq, timings.pollIntervalMs);
+    return;
+  }
+
+  if (downloading) {
+    const nextPct = Math.max(0, Math.min(100, Number(info.downloadProgress || 0) || 0));
+    const nextBytes = Number(info.downloadedBytes || 0) || 0;
+    if (nextPct > flow.percent || nextBytes > flow.downloadedBytes || flow.phase !== "downloading") {
+      flow.lastProgressAt = Date.now();
+    }
+    flow.unchangedPolls = 0;
+    flow.phase = "downloading";
+    flow.lastActivePhase = "downloading";
+    flow.percent = nextPct;
+    flow.downloadedBytes = nextBytes;
+    flow.totalBytes = Number(info.totalBytes || info.expectedBytes || flow.totalBytes || 0) || 0;
+    flow.speedBytesPerSec = Number(info.downloadSpeedBytesPerSec || 0) || 0;
+    patchHostUpdateUi();
+    scheduleHostUpdatePoll(flowSeq, timings.pollIntervalMs);
+    return;
+  }
+
+  if (checking) {
+    flow.unchangedPolls = 0;
+    flow.phase = "checking";
+    flow.lastActivePhase = "checking";
+    patchHostUpdateUi();
+    scheduleHostUpdatePoll(flowSeq, timings.pollIntervalMs);
+    return;
+  }
+
+  if (readyToApply && !flow.sawOffline) {
+    if (!flow.readySinceAt) flow.readySinceAt = Date.now();
+    flow.phase = "installing";
+    flow.lastActivePhase = "installing";
+    patchHostUpdateUi();
+    if (Date.now() - flow.readySinceAt > Math.min(20_000, timings.downloadStallTimeoutMs)) {
+      failHostUpdateFlow(
+        flowSeq,
+        (wb.hostUpdateVersionUnchanged || "Host restarted on v{ver}; update did not apply. Please retry.").replace(
+          "{ver}",
+          liveVer || flow.fromVersion || "0.0.0"
+        ),
+        { retryable: true }
+      );
+      return;
+    }
+    scheduleHostUpdatePoll(flowSeq, timings.pollIntervalMs);
+    return;
+  }
+
+  flow.unchangedPolls += 1;
+  if (flow.unchangedPolls >= timings.unchangedThreshold) {
+    failHostUpdateFlow(
+      flowSeq,
+      (wb.hostUpdateVersionUnchanged || "Host restarted on v{ver}; update did not apply. Please retry.").replace(
+        "{ver}",
+        liveVer || flow.fromVersion || "0.0.0"
+      ),
+      { retryable: true }
+    );
+    return;
+  }
+  patchHostUpdateUi();
+  scheduleHostUpdatePoll(flowSeq, timings.reconnectPollIntervalMs);
+}
+
+async function startHostUpdateFlow({ rotateSource = false, recheck = false } = {}) {
+  if (IS_DESKTOP_EMBED_SHELL) return;
+  closeAllTransientMenus({ patch: true });
+  clearHostUpdateTimers();
+  const timings = getHostUpdateTimings();
+  const { currentVersion, latestVersion } = getHostUpdateVersions(state.updateStatus, state.serverVersion);
+  const info = state.updateStatus?.updateInfo || state.updateStatus || {};
+  const prevRetryCount = Number(state.hostUpdateFlow?.retryCount || 0);
+  const now = Date.now();
+  hostUpdateFlowSeq += 1;
+  const flowSeq = hostUpdateFlowSeq;
+
+  state.hostUpdatePromptOpen = false;
+  state.hostUpdateFlow = {
+    active: true,
+    flowSeq,
+    phase: "starting",
+    lastActivePhase: "downloading",
+    failedPhase: "",
+    deviceId: getCurrentHostUpdateDeviceKey(),
+    deviceName: getCurrentHostUpdateDeviceName(),
+    fromVersion: currentVersion || cleanVersionString(state.serverVersion),
+    toVersion: latestVersion && compareSemverSimple(latestVersion, currentVersion || "0.0.0") > 0 ? latestVersion : "",
+    percent: 0,
+    downloadedBytes: 0,
+    totalBytes: Number(info.expectedBytes || 0) || 0,
+    speedBytesPerSec: 0,
+    sawOffline: false,
+    sawApplying: false,
+    offlineSinceAt: 0,
+    applyingSinceAt: 0,
+    readySinceAt: 0,
+    unchangedPolls: 0,
+    consecutiveNetErrors: 0,
+    error: "",
+    retryable: true,
+    upgradeCommand: "",
+    manualFallbackUrl: String(info.releaseUrl || info.releasePage || ""),
+    startedAt: now,
+    lastProgressAt: now,
+    retryCount: rotateSource ? prevRetryCount + 1 : 0,
+  };
+  patchHostUpdateUi();
+
+  const ctl = typeof AbortController === "function" ? new AbortController() : null;
+  const reqTimer = ctl ? setTimeout(() => ctl.abort(), timings.applyTimeoutMs) : null;
+  let res;
+  try {
+    res = await apiFetch("/api/ui/update/apply", {
+      method: "POST",
+      ...buildHostUpdateFetchOptions(state.hostUpdateFlow?.deviceId),
+      body: JSON.stringify({
+        force: true,
+        rotateSource: Boolean(rotateSource),
+        recheck: Boolean(recheck),
+      }),
+      ...(ctl ? { signal: ctl.signal } : {}),
+    });
+  } catch (err) {
+    if (reqTimer) clearTimeout(reqTimer);
+    const errMsg = err instanceof Error && err.name === "AbortError"
+      ? wbCopy().hostUpdateTimeoutDownload || "Download stalled. Check network and retry."
+      : err instanceof Error
+        ? err.message
+        : wbCopy().errorNetwork || "Network error";
+    failHostUpdateFlow(flowSeq, errMsg, { retryable: true });
+    return;
+  } finally {
+    if (reqTimer) clearTimeout(reqTimer);
+  }
+
+  const flow = state.hostUpdateFlow;
+  if (!flow || !flow.active || flow.flowSeq !== flowSeq) return;
+
+  if (!res.ok) {
+    const errMsg = res.data?.error || res.data?.message || `HTTP ${res.status || "error"}`;
+    failHostUpdateFlow(flowSeq, errMsg, { retryable: true });
+    return;
+  }
+
+  const data = res.data && typeof res.data === "object" ? res.data : {};
+  if (data.updateInfo || data.state) {
+    state.updateStatus = data;
+  }
+  if (data.alreadyLatest) {
+    completeHostUpdateFlow(flowSeq, data.currentVersion || flow.fromVersion, data);
+    return;
+  }
+  if (!data.ok || data.blocked || data.started === false) {
+    failHostUpdateFlow(flowSeq, data.error || data.message || wbCopy().hostUpdateStageFailed || "Update Failed", {
+      retryable: data.retryable !== false,
+      upgradeCommand: data.upgradeCommand || "",
+      manualFallbackUrl: data.manualFallbackUrl || data.releaseUrl || data.releasePage || "",
+    });
+    return;
+  }
+
+  const nextStage = String(data.stage || data.applyStage || "downloading").trim().toLowerCase();
+  flow.phase = nextStage || "downloading";
+  flow.lastActivePhase = flow.phase;
+  if (data.previousVersion) flow.fromVersion = cleanVersionString(data.previousVersion);
+  if (data.targetVersion) flow.toVersion = cleanVersionString(data.targetVersion);
+  if (nextStage === "installing" || nextStage === "restarting") {
+    flow.sawApplying = true;
+    flow.applyingSinceAt = Date.now();
+  }
+  flow.lastProgressAt = Date.now();
+  patchHostUpdateUi();
+  scheduleHostUpdatePoll(flowSeq, timings.pollIntervalMs);
 }
 
 function applyNativeAppUpdateState(rawInput) {
@@ -10501,6 +11209,7 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
     }
   }
   schedulePersistBootSnapshot();
+  syncHostUpdateAfterBootstrap({ initial });
   return true;
 }
 
@@ -14091,6 +14800,7 @@ async function executeScheduledUiReload() {
 }
 
 async function checkUiVersionUpdate(hintVersion = "") {
+  if (state.hostUpdateFlow?.active) return;
   if (!CLIENT_UI_VERSION || uiVersionCheckInflight || uiVersionReloading) return;
   if (hintVersion && hintVersion === CLIENT_UI_VERSION) {
     if (state.uiUpdatePending) dismissUiUpdateBanner();
@@ -15898,11 +16608,11 @@ async function loadAllRoomTriggersForAutomation() {
 }
 
 function hasAnyUpdateAvailable() {
+  const hostUpd = hasHostUpdateAvailable(state.updateStatus, state.serverVersion);
   if (isEmbeddedAndroidShell()) {
-    return Boolean(hasNativeAppUpdateAvailable());
+    return Boolean(hasNativeAppUpdateAvailable() || hostUpd);
   }
-  const upd = state.updateStatus;
-  return Boolean(upd && upd.policy !== "disabled" && (upd.state === "available" || upd.state === "ready_to_restart"));
+  return Boolean(hostUpd);
 }
 
 function resolveConnectTabDotTone() {
@@ -18181,6 +18891,7 @@ function renderSessionListMarkup() {
         devicesCount: Math.max(1, (state.peersDevices || []).length),
         pendingQuestionCount: state.pendingQuestionCount || 0,
         updateStatus: state.updateStatus || null,
+        hostUpdateChecking: Boolean(state.hostUpdateChecking),
         diagnosticChannel: isAndroid
           ? (bridge && typeof bridge.getUpdateChannel === "function" ? String(bridge.getUpdateChannel() || "") : "")
           : state.updateStatus?.channel || "",
@@ -28298,6 +29009,7 @@ function render({ skipHistorySync = false } = {}) {
         </div>
       </header>
       <div id="mobile-app-update-slot">${renderMobileAppUpdateBannerMarkup()}</div>
+      <div id="host-update-banner-slot">${renderCurrentHostUpdateBannerMarkup()}</div>
 
       <div id="cockpit-body" class="${bodyClasses}" style="--left-w:${getEffectivePaneWidths().left}px;--right-w:${getEffectivePaneWidths().right}px;">
         <div class="drawer-backdrop" data-action="close-drawers"></div>
@@ -28456,6 +29168,8 @@ function render({ skipHistorySync = false } = {}) {
       </div>
     </div>
     ${renderModalsMarkup()}
+    <div id="host-update-prompt-slot">${renderCurrentHostUpdatePromptMarkup()}</div>
+    <div id="host-update-overlay-slot">${renderCurrentHostUpdateOverlayMarkup()}</div>
   `;
 
   if (externalDraft) {
@@ -30535,6 +31249,38 @@ document.addEventListener("click", async (e) => {
     const label = next === "stable" ? wb.appUpdateChannelStable || "Stable" : wb.appUpdateChannelPreview || "Preview";
     pushToast(`${wb.appUpdateChannelSwitched || "Update channel: "}${label}`);
     patchMobileAppUpdateSlot();
+    return;
+  }
+
+  if (action === "start-host-update") {
+    void startHostUpdateFlow({ rotateSource: false });
+    return;
+  }
+
+  if (action === "retry-host-update") {
+    void startHostUpdateFlow({ rotateSource: true, recheck: true });
+    return;
+  }
+
+  if (action === "dismiss-host-update-prompt") {
+    dismissHostUpdatePrompt();
+    return;
+  }
+
+  if (action === "dismiss-host-update-prompt-backdrop") {
+    if (e.target === actionEl) {
+      dismissHostUpdatePrompt();
+    }
+    return;
+  }
+
+  if (action === "close-host-update-overlay") {
+    closeHostUpdateOverlay();
+    return;
+  }
+
+  if (action === "check-host-update") {
+    void checkHostUpdate({ silent: false, force: true });
     return;
   }
 
@@ -38332,6 +39078,16 @@ document.addEventListener("input", (e) => {
 });
 
 document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && state.hostUpdatePromptOpen) {
+    e.preventDefault();
+    dismissHostUpdatePrompt();
+    return;
+  }
+  if (e.key === "Escape" && state.hostUpdateFlow?.active && state.hostUpdateFlow.phase === "error") {
+    e.preventDefault();
+    closeHostUpdateOverlay();
+    return;
+  }
   if (e.key === "Escape" && state.sessionMenuId) {
     e.preventDefault();
     closeSessionActionMenu();

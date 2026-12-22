@@ -1002,6 +1002,7 @@ class RuntimeManager extends EventEmitter {
       readySinceAt: "",
       applying: false,
       applyingVersion: "",
+      applyStage: "",
       verifiedSha256: "",
       killSwitch: false,
       rolloutAllowed: true,
@@ -1458,6 +1459,10 @@ class RuntimeManager extends EventEmitter {
           checking: false,
           downloading: false,
           verifying: false,
+          retrying: false,
+          applying: false,
+          applyingVersion: "",
+          applyStage: "",
           error: "",
         },
         currentVersion: this.appVersion,
@@ -1572,6 +1577,22 @@ class RuntimeManager extends EventEmitter {
         sha256Map: this.updateInfo.sha256Map || {},
         killSwitch: Boolean(this.updateInfo.killSwitch),
         checkedAt: this.updateInfo.checkedAt || "",
+        checking: Boolean(this.updateInfo.checking),
+        downloading: Boolean(this.updateInfo.downloading),
+        verifying: Boolean(this.updateInfo.verifying),
+        retrying: Boolean(this.updateInfo.retrying),
+        applying: Boolean(this.updateInfo.applying),
+        applyingVersion: String(this.updateInfo.applyingVersion || ""),
+        applyStage: String(this.updateInfo.applyStage || ""),
+        downloadProgress: Number(this.updateInfo.downloadProgress) || 0,
+        downloadedBytes: Number(this.updateInfo.downloadedBytes) || 0,
+        totalBytes: Number(this.updateInfo.totalBytes) || 0,
+        downloadSpeedBytesPerSec: Number(this.updateInfo.downloadSpeedBytesPerSec) || 0,
+        downloadEtaSeconds: Number(this.updateInfo.downloadEtaSeconds) || 0,
+        downloadError:
+          this.updateInfo.downloadError && typeof this.updateInfo.downloadError === "object"
+            ? { ...this.updateInfo.downloadError }
+            : null,
         error: this.updateInfo.error || "",
         hotSkipReason:
           this.updateInfo.hasUpdate && this.updateInfo.updateMode !== "hot"
@@ -1619,6 +1640,7 @@ class RuntimeManager extends EventEmitter {
       ...unified.updateInfo,
       applying: Boolean(this.updateInfo.applying),
       applyingVersion: String(this.updateInfo.applyingVersion || ""),
+      applyStage: String(this.updateInfo.applyStage || ""),
       readySinceAt: String(this.updateInfo.readySinceAt || ""),
       justUpdated: this.sessionJustUpdatedReceipt || unified.justUpdated,
       state: unified.state,
@@ -1685,6 +1707,7 @@ class RuntimeManager extends EventEmitter {
       readySinceAt: "",
       applying: false,
       applyingVersion: "",
+      applyStage: "",
       updateMode: "",
       verifying: false,
       downloading: false,
@@ -6818,6 +6841,214 @@ class RuntimeManager extends EventEmitter {
         return;
       }
 
+      if (action === "apply" && msg.asyncStart) {
+        if (this.isDownloadActive() || this.updateInfo.applying) {
+          const snap = this.buildUpgradeInfoSnapshot(langPref);
+          const stage =
+            snap.applyStage ||
+            (snap.applying ? "installing" : snap.verifying ? "verifying" : "downloading");
+          reply(true, {
+            ok: true,
+            started: true,
+            alreadyInProgress: true,
+            stage,
+            previousVersion: this.appVersion,
+            targetVersion: snap.applyingVersion || snap.latestVersion || "",
+            mode: "desktop-ipc-async",
+            liveHotSwapSupported,
+            ...snap,
+            mcpRuntime: msg.mcpRuntime || null,
+            updateInfo: snap,
+            upgradeInfo: snap,
+          });
+          return;
+        }
+        if (this.updateInfo.killSwitch) {
+          const snap = this.buildUpgradeInfoSnapshot(langPref);
+          reply(true, {
+            ok: false,
+            started: false,
+            updated: false,
+            blocked: true,
+            reason: "kill_switch_active",
+            mode: "desktop-ipc-async",
+            ...snap,
+            mcpRuntime: msg.mcpRuntime || null,
+            updateInfo: snap,
+            upgradeInfo: snap,
+            message: "远端更新通道当前处于安全熔断状态（killSwitch），已阻止自动更新。",
+          });
+          return;
+        }
+
+        const previousVersion = this.appVersion;
+        const knownTarget = this.updateInfo.hasUpdate ? String(this.updateInfo.latestVersion || "").trim() : "";
+        const initialStage =
+          this.updateInfo.readyToApply && knownTarget
+            ? "installing"
+            : knownTarget && (this.updateInfo.downloadUrl || this.updateInfo.appDeltaUrl)
+            ? "downloading"
+            : "checking";
+
+        this.updateInfo = {
+          ...this.updateInfo,
+          error: "",
+          downloadError: null,
+          checking: initialStage === "checking",
+          downloading: initialStage === "downloading",
+          verifying: false,
+          retrying: false,
+          applying: initialStage === "installing",
+          applyingVersion: knownTarget,
+          applyStage: initialStage,
+        };
+        this.saveCachedUpdateState();
+        this.emitState();
+
+        const initialSnap = this.buildUpgradeInfoSnapshot(langPref);
+        reply(true, {
+          ok: true,
+          started: true,
+          stage: initialStage,
+          previousVersion,
+          targetVersion: knownTarget || initialSnap.latestVersion || "",
+          mode: "desktop-ipc-async",
+          liveHotSwapSupported,
+          ...initialSnap,
+          mcpRuntime: msg.mcpRuntime || null,
+          updateInfo: initialSnap,
+          upgradeInfo: initialSnap,
+        });
+
+        void (async () => {
+          try {
+            let info = this.updateInfo;
+            const needCheck =
+              Boolean(msg.recheck) ||
+              !info.hasUpdate ||
+              !info.latestVersion ||
+              (!info.downloadUrl && !info.appDeltaUrl);
+            if (needCheck) {
+              this.updateInfo = {
+                ...this.updateInfo,
+                checking: true,
+                downloading: false,
+                verifying: false,
+                applying: false,
+                applyStage: "checking",
+                error: "",
+              };
+              this.emitState();
+              info = await this.checkForUpdates({ silent: false, force: true });
+            }
+            if (info.error) {
+              throw new Error(info.error);
+            }
+            if (info.killSwitch) {
+              throw new Error("远端更新通道当前处于安全熔断状态（killSwitch），已阻止自动更新。");
+            }
+            if (!info.hasUpdate && !msg.force) {
+              this.updateInfo = {
+                ...this.updateInfo,
+                checking: false,
+                downloading: false,
+                verifying: false,
+                retrying: false,
+                applying: false,
+                applyingVersion: "",
+                applyStage: "",
+                error: "",
+              };
+              this.saveCachedUpdateState();
+              this.emitState();
+              return;
+            }
+            const targetVersion = String(info.latestVersion || "").trim();
+            this.updateInfo = {
+              ...this.updateInfo,
+              checking: false,
+              applyingVersion: targetVersion,
+              applyStage: this.updateInfo.readyToApply ? "installing" : "downloading",
+              error: "",
+            };
+            this.emitState();
+
+            const prep = await this.downloadAndPrepareUpdate({
+              force: true,
+              forceFull: Boolean(msg.forceFull),
+              rotateSource: Boolean(msg.rotateSource),
+            });
+            if (prep?.cancelled) {
+              this.updateInfo = {
+                ...this.updateInfo,
+                checking: false,
+                downloading: false,
+                verifying: false,
+                retrying: false,
+                applying: false,
+                applyingVersion: "",
+                applyStage: "",
+                error: "更新包下载已取消",
+              };
+              this.saveCachedUpdateState();
+              this.emitState();
+              return;
+            }
+
+            if (this.listenerCount("request-full-apply") <= 0) {
+              throw new Error("当前桌面进程未就绪自动安装器，请稍后重试或手动安装");
+            }
+
+            this.updateInfo = {
+              ...this.updateInfo,
+              checking: false,
+              downloading: false,
+              verifying: false,
+              retrying: false,
+              readyToApply: true,
+              applying: true,
+              applyingVersion: targetVersion,
+              applyStage: "installing",
+              error: "",
+            };
+            this.saveCachedUpdateState();
+            this.emitState();
+
+            clearTimeout(this.hotSwapTimer);
+            this.hotSwapTimer = setTimeout(() => {
+              this.hotSwapTimer = null;
+              if (this.disposed) return;
+              this.updateInfo = {
+                ...this.updateInfo,
+                applying: true,
+                applyingVersion: targetVersion,
+                applyStage: "restarting",
+              };
+              this.saveCachedUpdateState();
+              this.emitState();
+              this.emit("request-full-apply", prep);
+            }, 350);
+            this.hotSwapTimer.unref?.();
+          } catch (bgErr) {
+            const errMsg = bgErr instanceof Error ? bgErr.message : String(bgErr);
+            this.updateInfo = {
+              ...this.updateInfo,
+              checking: false,
+              downloading: false,
+              verifying: false,
+              retrying: false,
+              applying: false,
+              applyingVersion: "",
+              applyStage: "",
+              error: errMsg,
+            };
+            this.saveCachedUpdateState();
+            this.emitState();
+          }
+        })();
+        return;
+      }
+
       const info = await this.checkForUpdates({ silent: false, force: Boolean(msg.force) });
       const upgradeInfo = this.buildUpgradeInfoSnapshot(langPref);
 
@@ -6985,6 +7216,15 @@ class RuntimeManager extends EventEmitter {
       }
 
       if (this.listenerCount("request-full-apply") > 0) {
+        this.updateInfo = {
+          ...this.updateInfo,
+          applying: true,
+          applyingVersion: targetVersion,
+          applyStage: "installing",
+        };
+        this.saveCachedUpdateState();
+        this.emitState();
+        const applyingUpgrade = this.buildUpgradeInfoSnapshot(langPref);
         reply(true, {
           ok: true,
           updated: true,
@@ -6996,10 +7236,10 @@ class RuntimeManager extends EventEmitter {
           sha256: prep.sha256 || "",
           swapDelayMs: 350,
           tunnelWillReconnect,
-          ...freshUpgrade,
+          ...applyingUpgrade,
           mcpRuntime: msg.mcpRuntime || null,
-          updateInfo: freshUpgrade,
-          upgradeInfo: freshUpgrade,
+          updateInfo: applyingUpgrade,
+          upgradeInfo: applyingUpgrade,
           message: `已校验 v${targetVersion} 全量安装包（SHA-256 验证通过），将在 350ms 后启动静默替换并自动恢复连接。`,
         });
 
@@ -7007,6 +7247,14 @@ class RuntimeManager extends EventEmitter {
         this.hotSwapTimer = setTimeout(() => {
           this.hotSwapTimer = null;
           if (this.disposed) return;
+          this.updateInfo = {
+            ...this.updateInfo,
+            applying: true,
+            applyingVersion: targetVersion,
+            applyStage: "restarting",
+          };
+          this.saveCachedUpdateState();
+          this.emitState();
           this.emit("request-full-apply", prep);
         }, 350);
         this.hotSwapTimer.unref?.();

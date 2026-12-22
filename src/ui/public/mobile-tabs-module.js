@@ -1598,6 +1598,7 @@ export function renderMobileMeTabMarkup({
   devicesCount = 1,
   pendingQuestionCount = 0,
   updateStatus = null,
+  hostUpdateChecking = false,
   hasNativeUpdate = false,
   nativeLatestVersion = "",
   currentVersion = "",
@@ -1672,15 +1673,21 @@ export function renderMobileMeTabMarkup({
   const hasDesktopUpdate =
     Boolean(upd && upd.policy !== "disabled" && (upd.state === "available" || upd.state === "ready_to_restart"));
   const hasRowUpdate = isAndroid ? Boolean(hasNativeUpdate) : hasDesktopUpdate;
+  const cleanCurrentVer = String(currentVersion || upd?.updateInfo?.currentVersion || "").replace(/^v/i, "");
+  const desktopLatestVer = String(upd?.updateInfo?.latestVersion || "").replace(/^v/i, "");
   const resolvedVer = isAndroid ? appVersionName || currentVersion : currentVersion;
   const rowLatestVer = isAndroid
     ? String(nativeLatestVersion || "").replace(/^v/i, "")
-    : String(upd?.updateInfo?.latestVersion || "").replace(/^v/i, "");
+    : desktopLatestVer;
   const updateValueText = hasRowUpdate && rowLatestVer
-    ? `v${rowLatestVer}`
-    : resolvedVer
-      ? `v${String(resolvedVer).replace(/^v/i, "")}`
-      : c.meUpToDate || "Up to date";
+    ? !isAndroid && cleanCurrentVer && cleanCurrentVer !== rowLatestVer
+      ? `v${cleanCurrentVer} → v${rowLatestVer}`
+      : `v${rowLatestVer}`
+    : !isAndroid && hostUpdateChecking
+      ? wbCopy.hostUpdateCheckingBtn || "Checking..."
+      : resolvedVer
+        ? `v${String(resolvedVer).replace(/^v/i, "")}`
+        : c.meUpToDate || "Up to date";
   const updateHref = upd?.updateInfo?.releaseUrl || "https://github.com/ssesweb/local-mcp/releases/latest";
 
   const pairedDevicesSectionHtml = renderPairedDevicesSectionMarkup({
@@ -1977,13 +1984,23 @@ export function renderMobileMeTabMarkup({
         <div class="tg-settings-list">
           ${
             isAndroid
-              ? `<div id="me-app-update-slot" class="me-app-update-slot">${appUpdateSlotHtml || ""}</div>`
-              : `<a class="tg-settings-row${hasDesktopUpdate ? " is-highlight" : ""}" href="${esc(updateHref)}" target="_blank" rel="noopener noreferrer">
+              ? `<div id="me-app-update-slot" class="me-app-update-slot">${appUpdateSlotHtml || ""}</div>
+                 ${
+                   hasDesktopUpdate && desktopLatestVer
+                     ? `<button type="button" class="tg-settings-row is-highlight" data-action="start-host-update" data-host-update-settings-row="true">
+                          <span class="tg-settings-row-icon">${icons.download || ""}</span>
+                          <span class="tg-settings-row-label">${esc(wbCopy.hostUpdateNowBtn || "Update Now")}</span>
+                          <span class="tg-settings-row-val is-gold">${esc(cleanCurrentVer ? `v${cleanCurrentVer} → v${desktopLatestVer}` : `v${desktopLatestVer}`)}</span>
+                          <span class="tg-settings-row-chev">${chev}</span>
+                        </button>`
+                     : ""
+                 }`
+              : `<button type="button" class="tg-settings-row${hasDesktopUpdate ? " is-highlight" : ""}" data-action="${hasDesktopUpdate ? "start-host-update" : "check-host-update"}" data-host-update-settings-row="true"${hostUpdateChecking ? " disabled" : ""}>
                   <span class="tg-settings-row-icon">${icons.download || ""}</span>
                   <span class="tg-settings-row-label">${esc(c.meVersionRow || c.meUpdateTag || "Updates")}</span>
                   <span class="tg-settings-row-val${hasDesktopUpdate ? " is-gold" : ""}">${esc(updateValueText)}</span>
                   <span class="tg-settings-row-chev">${chev}</span>
-                </a>
+                </button>
                 ${webReleaseBoxHtml}`
           }
         </div>
