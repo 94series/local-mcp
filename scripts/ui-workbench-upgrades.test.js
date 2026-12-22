@@ -807,6 +807,8 @@ test("UI contract: single-slot mutually-exclusive stop/send button switches on d
   const queueHtml = h.renderQueueBannerMarkup(codexDetail);
   assert.match(queueHtml, /已排队 · 2/);
   assert.match(queueHtml, /First queued prompt/);
+  assert.match(queueHtml, /data-action="edit-queue"/);
+  assert.match(queueHtml, /重新编辑/);
   assert.match(queueHtml, /data-action="clear-queue"/);
 
   // 4. Ready session hides emergency stop button and mode hint, shows send button

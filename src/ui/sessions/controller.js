@@ -1915,6 +1915,34 @@ export function createSessionController({
     }
   }
 
+  function removeQueuedItem({ id, entryId = "" } = {}) {
+    const cleanId = String(id || "").trim();
+    if (!cleanId) throw new Error("Missing session id");
+    const queue = followUpQueues.get(cleanId) || [];
+    if (!queue.length) {
+      return { ok: false, error: "当前没有待发送的排队消息", queuedCount: 0, queuedItems: [] };
+    }
+    const cleanEntryId = String(entryId || "").trim();
+    const targetIdx = cleanEntryId ? queue.findIndex((it) => it && it.id === cleanEntryId) : 0;
+    if (cleanEntryId && targetIdx < 0) {
+      return { ok: false, error: "该排队消息已发送或被移除", queuedCount: queue.length, queuedItems: [...queue] };
+    }
+    const popIdx = targetIdx >= 0 ? targetIdx : 0;
+    const [removed] = queue.splice(popIdx, 1);
+    if (!queue.length) {
+      followUpQueues.delete(cleanId);
+    }
+    emitChange({ type: "session_queued", sessionId: cleanId });
+    return {
+      ok: true,
+      entryId: removed?.id || "",
+      item: removed || null,
+      prompt: String(removed?.prompt || ""),
+      queuedCount: queue.length,
+      queuedItems: [...queue],
+    };
+  }
+
   function clearQueue(id) {
     followUpQueues.delete(id);
     emitChange({ type: "queue_cleared", sessionId: id });
@@ -3184,6 +3212,7 @@ export function createSessionController({
     renameSession,
     setSessionPinned,
     setSessionArchived,
+    removeQueuedItem,
     clearQueue,
     reportVerifiedTaskResult,
     stopSession,

@@ -371,6 +371,108 @@ test("Antigravity existing-session baseline prevents stale old-reply completion 
   assert.equal(completed3.task.result.summary, "Deployed cleanly.");
 });
 
+test("result_verification-only input_required tasks do not block live steer via isWaiting", async (t) => {
+  const dir = await temporary(t);
+  const sessionId = randomUUID();
+  let steerCalls = 0;
+  const mockProvider = {
+    engine: "antigravity",
+    probe: () => ({
+      engine: "antigravity",
+      available: true,
+      installed: true,
+      running: true,
+      foregroundPush: true,
+      steerSupported: true,
+      transport: "agentapi_connectrpc",
+    }),
+    getSessionStatus: async () => ({ status: "busy", busy: true, waiting: false }),
+    steer: async () => {
+      steerCalls += 1;
+      return { delivered: true, steered: true, transport: "agentapi_connectrpc", steerStrategy: "agentapi_inject" };
+    },
+    pushMessage: async () => ({ delivered: true, transport: "agentapi_connectrpc" }),
+    inspectTask: async () => ({ status: "working" }),
+  };
+  const hub = createAgentHub({
+    baseDir: path.join(dir, "hub"),
+    defaultCwd: dir,
+    providers: new Map([["antigravity", mockProvider]]),
+  });
+  t.after(() => hub.close?.());
+
+  const unverifiedTask = hub.store.createTask({
+    engine: "antigravity",
+    sessionId,
+    title: "Prior turn",
+    prompt: "prior",
+    cwd: dir,
+    status: "working",
+  });
+  hub.store.updateTask(unverifiedTask.taskId, {
+    status: "input_required",
+    statusMessage: "Unverified reply",
+    inputRequests: {
+      result_verification: {
+        kind: "result_verification",
+        requestId: randomUUID(),
+        taskId: unverifiedTask.taskId,
+        summary: "Unverified reply",
+      },
+    },
+  });
+  const liveUnverified = await hub._inspectLiveSessionState({
+    engine: "antigravity",
+    sessionId,
+    provider: mockProvider,
+    checkExternalBusy: true,
+    refreshActiveTasks: false,
+  });
+  assert.equal(liveUnverified.isBusy, true);
+  assert.equal(liveUnverified.isWaiting, false);
+
+  const steered = await hub.dispatchTask({
+    target: `antigravity:${sessionId}`,
+    engine: "antigravity",
+    prompt: "follow-up steer",
+    cwd: dir,
+    delivery_mode: "steer",
+    from_agent: "web-ui",
+  });
+  assert.equal(steered.steered, true);
+  assert.equal(Boolean(steered.queued), false);
+  assert.equal(steerCalls, 1);
+
+  // Genuine approval/question input_required task must still set isWaiting=true and fall back to queue.
+  hub.store.updateTask(unverifiedTask.taskId, {
+    inputRequests: {
+      antigravity_permission: {
+        kind: "permission",
+        requestId: "perm-1",
+      },
+    },
+  });
+  const livePerm = await hub._inspectLiveSessionState({
+    engine: "antigravity",
+    sessionId,
+    provider: mockProvider,
+    checkExternalBusy: true,
+    refreshActiveTasks: false,
+  });
+  assert.equal(livePerm.isWaiting, true);
+  const blocked = await hub.dispatchTask({
+    target: `antigravity:${sessionId}`,
+    engine: "antigravity",
+    prompt: "blocked steer",
+    cwd: dir,
+    delivery_mode: "steer",
+    from_agent: "web-ui",
+  });
+  assert.equal(blocked.queued, true);
+  assert.equal(blocked.steerFallback, "waiting_interaction");
+  assert.equal(steerCalls, 1);
+});
+
 test("Antigravity dispatch prefers foreground agentapi without futile --as-user and supports explicit headless agy CLI", async t => {
   const dir = await temporary(t);
   const newSessionId = randomUUID();

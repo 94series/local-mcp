@@ -4099,6 +4099,7 @@ html.dark .md-img-fallback {
   margin-left: auto;
 }
 
+.queue-banner-edit,
 .queue-banner-steer,
 .queue-banner-clear {
   flex-shrink: 0;

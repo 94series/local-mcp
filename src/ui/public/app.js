@@ -1338,6 +1338,7 @@ const state = {
   sending: false,
   sendingSessionId: "",
   steeringQueue: false,
+  editingQueue: false,
   stopping: false,
   filesCwd: "",
   filesSub: "",
@@ -21164,8 +21165,11 @@ function renderQueueBannerMarkup(detail) {
       detail?.status !== "waiting" &&
       canLiveSteerSession(detail)
   );
+  const firstQueueId = String(queuedItems[0]?.id || "");
+  const queueActionBusy = Boolean(state.steeringQueue || state.editingQueue);
+  const editBtnHtml = `<button type="button" class="btn btn-ghost btn-compact queue-banner-edit" data-action="edit-queue" data-entry-id="${esc(firstQueueId)}" ${queueActionBusy ? "disabled" : ""}>${esc(UI_COPY.session.editQueueBtn || "Edit")}</button>`;
   const steerBtnHtml = canSteerQueue
-    ? `<button type="button" class="btn btn-gold btn-compact queue-banner-steer" data-action="steer-queue" data-entry-id="${esc(queuedItems[0]?.id || "")}" ${state.steeringQueue ? "disabled" : ""}>${esc(UI_COPY.session.steerQueueBtn || "Steer Now")}</button>`
+    ? `<button type="button" class="btn btn-gold btn-compact queue-banner-steer" data-action="steer-queue" data-entry-id="${esc(firstQueueId)}" ${queueActionBusy ? "disabled" : ""}>${esc(UI_COPY.session.steerQueueBtn || "Steer Now")}</button>`
     : "";
   return `
     <div class="queue-banner">
@@ -21175,6 +21179,7 @@ function renderQueueBannerMarkup(detail) {
         <div class="queue-banner-previews">${previewLines}${extraCount}</div>
       </div>
       <div class="queue-banner-actions">
+        ${editBtnHtml}
         ${steerBtnHtml}
         <button type="button" class="btn btn-ghost btn-compact queue-banner-clear" data-action="clear-queue">${esc(UI_COPY.session.clearQueue)}</button>
       </div>
@@ -35345,6 +35350,84 @@ document.addEventListener("click", async (e) => {
         putDetailCache(sid, { session: state.activeDetail });
       }
       pushToast(ack.error || UI_COPY.session.steerQueueFailedToast || "Live steer unavailable", true);
+      patchLiveRegions();
+    }
+    return;
+  }
+
+  if (action === "edit-queue" && state.activeDetail) {
+    if (state.editingQueue || state.steeringQueue) return;
+    const sid = state.activeDetail.id;
+    const entryId = String(actionEl.dataset.entryId || "").trim();
+    const curItems = Array.isArray(state.activeDetail.queuedItems) ? state.activeDetail.queuedItems : [];
+    const targetItem =
+      (entryId ? curItems.find((it) => it && it.id === entryId) : null) || curItems[0] || null;
+    if (!targetItem) return;
+    const applyRemovedDraft = (nextItems, restoredPrompt) => {
+      if (state.activeDetail?.id === sid) {
+        state.activeDetail = {
+          ...state.activeDetail,
+          queuedCount: nextItems.length,
+          queuedItems: nextItems,
+        };
+        putDetailCache(sid, { session: state.activeDetail });
+      }
+      const text = String(restoredPrompt || "").trim();
+      if (text) {
+        const curDraft = String(state.draftBySession.get(sid) || "");
+        const nextDraft = curDraft.trim() ? `${curDraft.replace(/\s+$/, "")}\n\n${text}` : text;
+        state.draftBySession.set(sid, nextDraft);
+        const inp = document.getElementById("composer-input");
+        if (inp && state.selectedId === sid) {
+          inp.value = nextDraft;
+          autoResizeComposer(inp);
+          inp.focus();
+          try {
+            inp.setSelectionRange(nextDraft.length, nextDraft.length);
+          } catch {}
+        }
+      }
+      patchLiveRegions();
+      patchComposerSendButton();
+    };
+    if (targetItem._optimistic) {
+      const nextItems = curItems.filter((it) => it && it !== targetItem && (!entryId || it.id !== entryId));
+      applyRemovedDraft(nextItems, targetItem.prompt);
+      return;
+    }
+    state.editingQueue = true;
+    patchLiveRegions();
+    let res = { ok: false, data: {} };
+    try {
+      res = await apiFetch("/api/ui/sessions/queue/remove", {
+        method: "POST",
+        timeoutMs: HTTP_WRITE_TIMEOUT_MS,
+        body: JSON.stringify({
+          id: sid,
+          ...(entryId ? { entryId } : {}),
+        }),
+      });
+    } catch (err) {
+      res = { ok: false, data: { error: err?.message || UI_COPY.session.editQueueFailedToast || "Edit failed" } };
+    } finally {
+      state.editingQueue = false;
+    }
+    const ack = res.data || {};
+    if (res.ok && ack.ok !== false) {
+      const nextItems = Array.isArray(ack.queuedItems)
+        ? ack.queuedItems
+        : curItems.filter((it) => it && it !== targetItem && (!entryId || it.id !== entryId));
+      applyRemovedDraft(nextItems, ack.prompt || targetItem.prompt);
+    } else {
+      if (state.activeDetail?.id === sid && Array.isArray(ack.queuedItems)) {
+        state.activeDetail = {
+          ...state.activeDetail,
+          queuedCount: Number(ack.queuedCount ?? ack.queuedItems.length),
+          queuedItems: ack.queuedItems,
+        };
+        putDetailCache(sid, { session: state.activeDetail });
+      }
+      pushToast(ack.error || UI_COPY.session.editQueueFailedToast || "Unable to edit queued message", true);
       patchLiveRegions();
     }
     return;

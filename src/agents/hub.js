@@ -18,6 +18,13 @@ export function markTaskResultUnverified(store, task, reason = "") {
     inputRequests: { result_verification: { kind: "result_verification", requestId: randomUUID(), taskId: task.taskId, summary: message } },
   });
 }
+
+function isResultVerificationOnlyTask(task) {
+  const reqs = task?.inputRequests;
+  if (!reqs || typeof reqs !== "object") return false;
+  const keys = Object.keys(reqs).filter((k) => Boolean(reqs[k]));
+  return keys.length > 0 && keys.every((k) => k === "result_verification");
+}
 import {
   createOrRegisterAgentProject,
   discoverAgentProjects,
@@ -1335,7 +1342,9 @@ export class AgentHub {
     }
     const extWaiting = Boolean(extStatus?.waiting);
     const extBusy = Boolean(extStatus?.busy);
-    const isWaiting = waitingTasks.length > 0 || extWaiting;
+    // Unverified-reply tasks stay input_required for explicit attribution, not for blocking live mid-turn steering.
+    const blockingWaitingTasks = waitingTasks.filter((t) => !isResultVerificationOnlyTask(t));
+    const isWaiting = blockingWaitingTasks.length > 0 || extWaiting;
     const isBusy = existingTasks.length > 0 || acpBusy || extBusy;
     return {
       existingTasks,

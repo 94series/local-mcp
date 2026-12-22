@@ -2628,6 +2628,24 @@ test("runningSendMode (steer vs queue), multi-engine routing, waiting guard, and
   assert.equal(recoveredSteer.steered, true);
   assert.equal(Boolean(recoveredSteer.queued), false);
   assert.equal(agSteers.length, 3);
+
+  // 9. removeQueuedItem withdraws exact queued entry without touching others and guards missing entryId
+  ctl.clearQueue(`antigravity:${agSid}`);
+  const q1 = await ctl.sendToSession({ id: `antigravity:${agSid}`, prompt: "Queued first", forceQueue: true });
+  const q2 = await ctl.sendToSession({ id: `antigravity:${agSid}`, prompt: "Queued second", forceQueue: true });
+  assert.equal(q1.queued, true);
+  assert.equal(q2.queued, true);
+  const miss = ctl.removeQueuedItem({ id: `antigravity:${agSid}`, entryId: "non-existent" });
+  assert.equal(miss.ok, false);
+  assert.equal(miss.queuedCount, 2);
+  const removedFirst = ctl.removeQueuedItem({ id: `antigravity:${agSid}`, entryId: q1.entryId });
+  assert.equal(removedFirst.ok, true);
+  assert.equal(removedFirst.prompt, "Queued first");
+  assert.equal(removedFirst.queuedCount, 1);
+  assert.equal(removedFirst.queuedItems[0].id, q2.entryId);
+  const removedSecond = ctl.removeQueuedItem({ id: `antigravity:${agSid}`, entryId: q2.entryId });
+  assert.equal(removedSecond.ok, true);
+  assert.equal(removedSecond.queuedCount, 0);
 });
 
 test("Issue #46(a): Codex strips new AGENTS.md instructions, preserves SQLite title, filters subagents and internal dirs", async (t) => {

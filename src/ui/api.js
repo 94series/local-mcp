@@ -5266,6 +5266,25 @@ export function createUiRouter({
       return true;
     }
 
+    if (req.method === "POST" && pathname === "/api/ui/sessions/queue/remove") {
+      try {
+        const body = await readJsonBody(req);
+        const result = sessionCtl.removeQueuedItem({
+          id: String(body.id || ""),
+          entryId: String(body.entryId || ""),
+        });
+        await audit.record({
+          tool: "ui_session_queue_remove",
+          ok: Boolean(result?.ok),
+          authKind: "ui-session",
+        });
+        sendJson(res, 200, result, SECURITY_HEADERS);
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err.message || "撤回排队消息失败" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
     if (req.method === "POST" && pathname === "/api/ui/sessions/clear-queue") {
       try {
         const body = await readJsonBody(req);
