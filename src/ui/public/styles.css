@@ -3647,14 +3647,21 @@ html.dark .md-img-fallback {
 
 /* Live Running Footer Indicator (DSH-style) */
 .timeline-running-bar {
-  display: inline-flex;
+  display: flex;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 8px;
-  padding: 6px 2px 2px;
+  min-height: 30px;
+  height: 30px;
+  max-width: 100%;
+  padding: 0 2px;
   font-size: 13px;
   line-height: 1.4;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  white-space: nowrap;
+  box-sizing: border-box;
 }
 
 .timeline-running-dot {
@@ -3671,6 +3678,7 @@ html.dark .md-img-fallback {
   color: var(--fg);
   opacity: 0.88;
   font-weight: 500;
+  flex-shrink: 0;
 }
 
 .timeline-running-tool {
@@ -3681,6 +3689,8 @@ html.dark .md-img-fallback {
   border-radius: 2px;
   border: 1px solid var(--border);
   background: var(--elevated);
+  min-width: 0;
+  flex: 0 1 auto;
   max-width: 240px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -9050,6 +9060,7 @@ html.dark .toast-item.is-error {
   justify-content: space-between;
   gap: 4px;
   padding: 0 10px 0 8px;
+  height: 30px;
   min-height: 30px;
   background: transparent;
   border-bottom: 0;

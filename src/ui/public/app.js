@@ -533,6 +533,11 @@ function isDrawerRightViewport() {
 
 const STICKY_BOTTOM_THRESHOLD = 96;
 const STICKY_BOTTOM_LEAVE_THRESHOLD = 120;
+const STICKY_BOTTOM_REENGAGE_THRESHOLD = 24;
+const PROJECT_LOAD_MORE_PAGE_SIZE = 30;
+const MOBILE_INITIAL_PER_PROJECT = 10;
+const MOBILE_INITIAL_RECENT_DAYS = 30;
+const MOBILE_INITIAL_UNGROUPED_LIMIT = 25;
 const LEFT_W_STORAGE_KEY = "lmcp_ui_left_w";
 const RIGHT_W_STORAGE_KEY = "lmcp_ui_right_w";
 const SEAM_MIGRATION_KEY = "lmcp_ui_seam_w_v2";
@@ -1218,6 +1223,9 @@ const state = {
   projectsDefaultCollapsed: false,
   projectItemWindow: new Map(), // projectKey -> visible cap
   anchoredProjectOrder: [],
+  anchoredSessionOrder: [],
+  anchoredGroupOpenState: new Map(),
+  anchoredWaitingBannerHtml: null,
   listRefreshPaused: false,
   listHovering: false,
   listPointerDown: false,
@@ -7174,6 +7182,7 @@ function enterBackToListState({ useRender = true } = {}) {
   captureAndPersistActiveTimelineAnchor();
   state.drawerTimelineLock = null;
   state.mobileDetailOpen = false;
+  resetProjectOrderAnchor();
   state.loadingDetailFor = "";
   state.showDetailSkeleton = "";
   clearTimeout(detailSkeletonTimer);
@@ -7197,6 +7206,11 @@ function enterBackToListState({ useRender = true } = {}) {
     }
   } else {
     patchMasterDetailClassesOnly({ skipHistorySync: true });
+    patchSessionListOnly({ force: true });
+    const listEl = document.getElementById("session-list-region");
+    if (listEl && state.sessionListScrollTop > 0) {
+      listEl.scrollTop = state.sessionListScrollTop;
+    }
   }
 }
 
@@ -10612,9 +10626,10 @@ function buildSessionListQueryParams({ offset = 0, limit = 0, projectOverride = 
     params.set("limit", state.searchQuery.trim() ? "60" : "30");
   }
   if (!projectOverride && effectiveView === "projects") {
-    params.set("perProject", "5");
-    params.set("recentDays", "7");
-    params.set("ungroupedLimit", "20");
+    const mobileList = isPhoneViewport();
+    params.set("perProject", String(mobileList ? MOBILE_INITIAL_PER_PROJECT : 5));
+    params.set("recentDays", String(mobileList ? MOBILE_INITIAL_RECENT_DAYS : 7));
+    params.set("ungroupedLimit", String(mobileList ? MOBILE_INITIAL_UNGROUPED_LIMIT : 20));
   }
   return params;
 }
@@ -11354,8 +11369,105 @@ function isLeftListRefreshFrozen() {
   return Boolean(state.listRefreshPaused || isLeftListAutoFrozen());
 }
 
+function getSessionOrderKey(s) {
+  if (!s) return "";
+  return String(s.compositeId || s.id || "").trim();
+}
+
+function isListOrderAnchorActive() {
+  return !state.searchQuery.trim() && !state.showArchived && state.mobileTab === "messages";
+}
+
 function resetProjectOrderAnchor() {
   state.anchoredProjectOrder = [];
+  state.anchoredSessionOrder = [];
+  if (state.anchoredGroupOpenState instanceof Map) state.anchoredGroupOpenState.clear();
+  else state.anchoredGroupOpenState = new Map();
+  state.anchoredWaitingBannerHtml = null;
+}
+
+function appendSessionsToOrderAnchor(list, deviceId = "") {
+  if (!Array.isArray(list) || list.length === 0) return;
+  if (!Array.isArray(state.anchoredSessionOrder) || state.anchoredSessionOrder.length === 0) return;
+  const seen = new Set(state.anchoredSessionOrder);
+  const devMeta = deviceId ? getDeviceMetaById(deviceId) : null;
+  for (const raw of list) {
+    const s = devMeta && raw && !raw.compositeId ? tagSessionWithDevice(raw, devMeta) : raw;
+    const k = getSessionOrderKey(s);
+    if (k && !seen.has(k)) {
+      seen.add(k);
+      state.anchoredSessionOrder.push(k);
+    }
+  }
+}
+
+function bareSessionOrderId(key) {
+  const str = String(key || "").trim();
+  const sep = str.indexOf("::");
+  return sep >= 0 ? str.slice(sep + 2) : str;
+}
+
+function anchorOrderedSessionsForView(items) {
+  const list = Array.isArray(items) ? items : [];
+  if (list.length === 0 || !isListOrderAnchorActive()) return list;
+  if (!Array.isArray(state.anchoredSessionOrder) || state.anchoredSessionOrder.length === 0) {
+    return list;
+  }
+  const byKey = new Map();
+  const byBareId = new Map();
+  for (const s of list) {
+    const k = getSessionOrderKey(s);
+    if (k) byKey.set(k, s);
+    if (s?.id && !byBareId.has(s.id)) byBareId.set(s.id, s);
+  }
+  const ordered = [];
+  const used = new Set();
+  for (const k of state.anchoredSessionOrder) {
+    let s = byKey.get(k);
+    if (!s) {
+      const bare = bareSessionOrderId(k);
+      if (bare) s = byBareId.get(bare);
+    }
+    if (s && !used.has(s)) {
+      used.add(s);
+      ordered.push(s);
+    }
+  }
+  if (ordered.length === 0 && list.length > 0) {
+    resetProjectOrderAnchor();
+    return list;
+  }
+  return ordered;
+}
+
+function commitVisibleSessionOrderAnchor(items) {
+  if (!isListOrderAnchorActive()) return;
+  if (state.listLoading || state.listFetching) return;
+  if (Array.isArray(state.anchoredSessionOrder) && state.anchoredSessionOrder.length > 0) return;
+  const keys = [];
+  const seen = new Set();
+  for (const s of Array.isArray(items) ? items : []) {
+    const k = getSessionOrderKey(s);
+    if (k && !seen.has(k)) {
+      seen.add(k);
+      keys.push(k);
+    }
+  }
+  if (keys.length > 0) {
+    state.anchoredSessionOrder = keys;
+  }
+}
+
+function anchorProjectGroupOpenState(groupKey, defaultOpen) {
+  if (!groupKey || !isListOrderAnchorActive()) return defaultOpen;
+  if (!(state.anchoredGroupOpenState instanceof Map)) {
+    state.anchoredGroupOpenState = new Map();
+  }
+  if (state.anchoredGroupOpenState.has(groupKey)) {
+    return Boolean(state.anchoredGroupOpenState.get(groupKey));
+  }
+  state.anchoredGroupOpenState.set(groupKey, Boolean(defaultOpen));
+  return Boolean(defaultOpen);
 }
 
 function anchorOrderedProjectGroups(rawGroups) {
@@ -11377,10 +11489,17 @@ function anchorOrderedProjectGroups(rawGroups) {
   }
   for (const g of list) {
     if (!seen.has(g.key)) {
+      if (isListOrderAnchorActive() && Array.isArray(state.anchoredSessionOrder) && state.anchoredSessionOrder.length > 0) {
+        continue;
+      }
       seen.add(g.key);
       state.anchoredProjectOrder.push(g.key);
       ordered.push(g);
     }
+  }
+  if (ordered.length === 0 && list.length > 0) {
+    state.anchoredProjectOrder = list.map((g) => g.key);
+    return list;
   }
   return ordered;
 }
@@ -11421,7 +11540,7 @@ function flushPendingListUpdates({ force = false } = {}) {
   }
   if (hadPending) {
     state.pendingListPatch = false;
-    patchSessionListOnly({ force: true });
+    patchSessionListOnly({ force: Boolean(force) });
     return true;
   }
   return false;
@@ -11513,10 +11632,17 @@ async function refreshSessionsSlice({ skipPatch = false, background = false } = 
           if (enginesChanged) metaChanged = true;
         }
         const hostMeta = getDeviceMetaById(hostId);
+        const prevHostEntry = state.devicePayloadById.get(hostId);
+        const prevHostSessions = Array.isArray(prevHostEntry?.payload?.sessions) ? prevHostEntry.payload.sessions : [];
+        const incomingHostSessions = res.data.sessions || [];
+        const nextHostSessions =
+          background && prevHostSessions.length > 0 && isListOrderAnchorActive()
+            ? mergeSessionRecords(prevHostSessions, incomingHostSessions, { prepend: true })
+            : incomingHostSessions;
         state.devicePayloadById.set(hostId, {
           deviceMeta: hostMeta,
           payload: {
-            sessions: res.data.sessions || [],
+            sessions: nextHostSessions,
             projects: Array.isArray(res.data.projects) ? res.data.projects : state.peerContextById.get(hostId)?.projects || [],
             stats: res.data.stats || null,
             hasMore: Boolean(res.data.hasMore),
@@ -11534,6 +11660,9 @@ async function refreshSessionsSlice({ skipPatch = false, background = false } = 
           }
         } else {
           state.pendingListSnapshot = null;
+          if (!background) {
+            resetProjectOrderAnchor();
+          }
           recomputeAggregatedSessions();
           if (metaChanged) {
             patchShellRegionsAfterSWR({ syncHeaderMeta: true, timelineChanged: false, forceList: !skipPatch && !background });
@@ -11594,7 +11723,7 @@ async function loadMoreRecentSessions() {
     const targetDevId = state.deviceFilters.length === 1 ? state.deviceFilters[0] : hostUiDeviceId() || "local";
     const devEntry = state.devicePayloadById.get(targetDevId);
     const devOffset = Array.isArray(devEntry?.payload?.sessions) ? devEntry.payload.sessions.length : state.nextOffset;
-    const params = buildSessionListQueryParams({ offset: devOffset, limit: 20, targetDeviceId: targetDevId });
+    const params = buildSessionListQueryParams({ offset: devOffset, limit: PROJECT_LOAD_MORE_PAGE_SIZE, targetDeviceId: targetDevId });
     const res = await apiFetch(`/api/ui/sessions?${params.toString()}`, { deviceId: targetDevId });
     if (res.ok) {
       const more = res.data.sessions || [];
@@ -11610,6 +11739,7 @@ async function loadMoreRecentSessions() {
         ok: true,
         fetchedAt: Date.now(),
       });
+      appendSessionsToOrderAnchor(more, targetDevId);
       recomputeAggregatedSessions();
     }
   } finally {
@@ -11618,19 +11748,27 @@ async function loadMoreRecentSessions() {
   }
 }
 
-async function loadMoreProjectSessions(projectKey, pageSize = 15) {
+async function loadMoreProjectSessions(projectKey, pageSize = PROJECT_LOAD_MORE_PAGE_SIZE) {
   if (!projectKey || state.loadingProjectKey === projectKey) return;
   const grp = state.stats?.projectGroups?.find((g) => g.key === projectKey);
   const parsedKey = parseDeviceProjectKey(projectKey);
   const targetDevId = String(grp?.sourceDeviceId || parsedKey.deviceId || hostUiDeviceId() || "local").trim();
   const rawProjectOverride = String(grp?.rawKey || grp?.rawPath || parsedKey.rawKey || projectKey).trim();
-  const loadedInProj = state.sessions.filter((s) => (s.projectKey || "__ungrouped__") === projectKey);
+  const devEntryBefore = state.devicePayloadById.get(targetDevId);
+  const devSessionsBefore = Array.isArray(devEntryBefore?.payload?.sessions) ? devEntryBefore.payload.sessions : [];
+  const loadedInProj = devSessionsBefore.length > 0
+    ? devSessionsBefore.filter((s) => {
+        const k = s?.projectKey || "__ungrouped__";
+        return k === projectKey || k === rawProjectOverride || (grp?.isUngrouped && !s?.projectKey);
+      })
+    : state.sessions.filter((s) => (s.projectKey || "__ungrouped__") === projectKey);
   state.loadingProjectKey = projectKey;
   patchSessionListOnly({ force: true });
   try {
+    const useFullPrefix = loadedInProj.length <= 150;
     const params = buildSessionListQueryParams({
-      offset: loadedInProj.length,
-      limit: pageSize,
+      offset: useFullPrefix ? 0 : loadedInProj.length,
+      limit: useFullPrefix ? loadedInProj.length + pageSize : pageSize,
       projectOverride: rawProjectOverride,
       targetDeviceId: targetDevId,
     });
@@ -11648,6 +11786,7 @@ async function loadMoreProjectSessions(projectKey, pageSize = 15) {
         ok: true,
         fetchedAt: Date.now(),
       });
+      appendSessionsToOrderAnchor(more, targetDevId);
       recomputeAggregatedSessions();
       const updatedGrp = state.stats?.projectGroups?.find((g) => g.key === projectKey);
       if (updatedGrp) {
@@ -15898,7 +16037,7 @@ function applySessionDelta(delta, { deviceId = "" } = {}) {
         Number(existing.queuedCount || 0) !== Number(nextQueued || 0) ||
         Boolean(existing.canStop) !== Boolean(nextCanStop)
       ) {
-        state.sessions[idx] = {
+        const patchedSess = {
           ...existing,
           status: nextSt,
           canStop: nextCanStop,
@@ -15906,6 +16045,13 @@ function applySessionDelta(delta, { deviceId = "" } = {}) {
           ...(delta.stopMode ? { stopMode: delta.stopMode } : {}),
           ...(delta.updatedAt ? { updatedAt: delta.updatedAt } : {}),
         };
+        state.sessions[idx] = patchedSess;
+        const devKey = deltaDeviceId || resolveSessionDeviceId(existing);
+        const devEntry = devKey ? state.devicePayloadById.get(devKey) : null;
+        if (devEntry?.payload && Array.isArray(devEntry.payload.sessions)) {
+          const pIdx = devEntry.payload.sessions.findIndex((s) => s && s.id === existing.id);
+          if (pIdx >= 0) devEntry.payload.sessions[pIdx] = { ...devEntry.payload.sessions[pIdx], ...patchedSess };
+        }
         if (!state.listRefreshPaused) {
           patchSessionListOnly();
         } else {
@@ -19212,20 +19358,31 @@ function renderSessionListMarkup() {
     const groupLimit = Math.max(20, Number(state.visibleProjectGroupLimit || 20));
     const groups = allGroups.slice(0, groupLimit);
     const sentinelNeeded = allGroups.length > groups.length;
+    const anchorCollectList = [];
+    const hasExistingSessionAnchor = Array.isArray(state.anchoredSessionOrder) && state.anchoredSessionOrder.length > 0;
+    const anchorActive = isListOrderAnchorActive();
 
     const groupHtml = groups
       .map((g) => {
         const groupBots = botsByGroup.get(g.key) || [];
-        const items = byGroup.get(g.key) || [];
+        const rawItems = byGroup.get(g.key) || [];
+        const items = anchorActive && hasExistingSessionAnchor ? anchorOrderedSessionsForView(rawItems) : rawItems;
         const projectPinnedCount = items.reduce((acc, s) => acc + (getSessionPinScope(s) === "project" ? 1 : 0), 0);
-        const defaultCap = g.isUngrouped ? 20 : 12;
+        const defaultCap = g.isUngrouped
+          ? (isPhoneViewport() ? MOBILE_INITIAL_UNGROUPED_LIMIT : 20)
+          : (isPhoneViewport() ? 15 : 12);
         const projCap = Math.max(defaultCap, projectPinnedCount, Number(state.projectItemWindow?.get(g.key) || defaultCap));
         const visibleItems = items.slice(0, projCap);
+        if (anchorActive && !hasExistingSessionAnchor) {
+          anchorCollectList.push(...visibleItems);
+        }
         const grpRunningCount = Number(g.runningCount || 0);
         const grpWaitingCount = Number(g.waitingCount || 0);
         const grpActiveCount = g.activeCount !== undefined ? Number(g.activeCount || 0) : grpRunningCount + grpWaitingCount;
         const defaultOpen = state.projectsDefaultCollapsed ? false : groupBots.length > 0 || visibleItems.length > 0 || grpActiveCount > 0;
-        const isOpen = state.expandedProjects.has(g.key) ? Boolean(state.expandedProjects.get(g.key)) : defaultOpen;
+        const isOpen = state.expandedProjects.has(g.key)
+          ? Boolean(state.expandedProjects.get(g.key))
+          : anchorProjectGroupOpenState(g.key, defaultOpen);
         const label = g.isUngrouped ? wbCopy().ungroupedProject || "Other Sessions" : g.name || shortPath(g.path);
         const liftedInGroup = (globalPinnedCountByGroup.get(g.key) || 0) + (archivedCountByGroup.get(g.key) || 0) + (dedupedCountByGroup.get(g.key) || 0);
         const sessionTotal = hasClientFilter
@@ -19314,13 +19471,19 @@ function renderSessionListMarkup() {
         `;
       })
       .join("");
+    if (anchorActive && !hasExistingSessionAnchor && anchorCollectList.length > 0) {
+      commitVisibleSessionOrderAnchor([...globalPinnedItems, ...anchorCollectList]);
+    }
     const finalProjHtml = sentinelNeeded
       ? `${pinnedSectionHtml}${groupHtml}<div id="session-list-sentinel" class="session-list-sentinel" aria-hidden="true"></div>${archivedToggleHtml}`
       : `${pinnedSectionHtml}${groupHtml}${archivedToggleHtml}`;
     return pinnedBotsHtml + roomsHtml + finalProjHtml;
   }
 
-  const filtered = getFilteredSessions();
+  const rawFiltered = getFilteredSessions();
+  const filtered = isListOrderAnchorActive() && Array.isArray(state.anchoredSessionOrder) && state.anchoredSessionOrder.length > 0
+    ? anchorOrderedSessionsForView(rawFiltered)
+    : rawFiltered;
   if (filtered.length === 0) {
     if (pinnedBotsHtml || roomsHtml) return pinnedBotsHtml + roomsHtml + archivedToggleHtml;
     return `
@@ -19333,6 +19496,9 @@ function renderSessionListMarkup() {
 
   const recentLimit = Math.max(40, Number(state.visibleRecentLimit || 40));
   const visibleSlice = filtered.slice(0, recentLimit);
+  if (isListOrderAnchorActive() && (!Array.isArray(state.anchoredSessionOrder) || state.anchoredSessionOrder.length === 0)) {
+    commitVisibleSessionOrderAnchor(visibleSlice);
+  }
   const windowTruncated = filtered.length > visibleSlice.length;
   const filteredTotal = state.stats?.filteredTotal ?? filtered.length;
   const remaining = Math.max(0, filteredTotal - visibleSlice.length);
@@ -24141,7 +24307,7 @@ function didUserScrollAwayFromSticky(tl, refTop, refClientH = null, refScrollH =
   return curTop < refTop - 24 && distNow > STICKY_BOTTOM_LEAVE_THRESHOLD;
 }
 
-function scheduleStickyBottomSettle({ persist = false, smooth = false, settleDelayMs = 150 } = {}) {
+function scheduleStickyBottomSettle({ persist = false, smooth = false, settleDelayMs = 150, force = false } = {}) {
   cancelStickyBottomSettle();
   const sid = state.selectedId;
   let lastAppliedTop = null;
@@ -24152,7 +24318,8 @@ function scheduleStickyBottomSettle({ persist = false, smooth = false, settleDel
     if (isOverlayDrawerActive() || isHorizontalSwipeActive || state.drawerTimelineLock) return;
     const tl = document.getElementById("timeline-region");
     if (!tl || !isElementLaidOut(tl)) return;
-    if (checkUserScrollAway && nowPerfMs() - Number(tl.__lastUserInteractMs || 0) < 600) {
+    const userRecentlyInteracted = Boolean(tl.__isUserTouching) || nowPerfMs() - Number(tl.__lastUserInteractMs || 0) < 1000;
+    if (!force && userRecentlyInteracted) {
       cancelStickyBottomSettle();
       return;
     }
@@ -24222,7 +24389,7 @@ function observeTimelineResize(tl) {
       lastObservedClientHeight = curCh;
       lastObservedScrollHeight = curSh;
       if (state.stickyBottom && !isOverlayDrawerActive() && !isHorizontalSwipeActive && !state.drawerTimelineLock) {
-        if (nowPerfMs() - Number(liveTl.__lastUserInteractMs || 0) < 600) {
+        if (Boolean(liveTl.__isUserTouching) || nowPerfMs() - Number(liveTl.__lastUserInteractMs || 0) < 1000) {
           updateScrollBottomPill();
           return;
         }
@@ -24273,6 +24440,7 @@ function bindTimelineScrollTracker() {
   let lastTop = tl.scrollTop;
   let lastClientH = Number(tl.clientHeight || 0);
   let lastScrollH = Number(tl.scrollHeight || 0);
+  let touchStartY = null;
   tl.__setLastTop = (v) => {
     lastTop = Number(v) || 0;
     lastClientH = Number(tl.clientHeight || 0);
@@ -24299,7 +24467,32 @@ function bindTimelineScrollTracker() {
     tl.__programmaticScrollUntil = 0;
     tl.__programmaticScrollMode = "";
   };
-  tl.addEventListener("touchstart", clearProgrammaticScroll, { passive: true });
+  const onTouchStart = (ev) => {
+    tl.__isUserTouching = true;
+    touchStartY = ev.touches?.[0]?.clientY ?? null;
+    clearProgrammaticScroll();
+  };
+  const onTouchMove = (ev) => {
+    tl.__isUserTouching = true;
+    tl.__lastUserInteractMs = nowPerfMs();
+    cancelStickyBottomSettle();
+    const curY = ev.touches?.[0]?.clientY;
+    if (touchStartY !== null && Number.isFinite(curY) && curY - touchStartY > 4) {
+      if (state.stickyBottom) {
+        state.stickyBottom = false;
+        updateScrollBottomPill();
+      }
+    }
+  };
+  const onTouchEnd = () => {
+    tl.__isUserTouching = false;
+    touchStartY = null;
+    tl.__lastUserInteractMs = nowPerfMs();
+  };
+  tl.addEventListener("touchstart", onTouchStart, { passive: true });
+  tl.addEventListener("touchmove", onTouchMove, { passive: true });
+  tl.addEventListener("touchend", onTouchEnd, { passive: true });
+  tl.addEventListener("touchcancel", onTouchEnd, { passive: true });
   tl.addEventListener("pointerdown", clearProgrammaticScroll, { passive: true });
   tl.addEventListener(
     "scroll",
@@ -24340,15 +24533,23 @@ function bindTimelineScrollTracker() {
         state.drawerTimelineLock = null;
       }
       cancelPendingDrawerRestoreVerify();
-      if (dist <= STICKY_BOTTOM_THRESHOLD) {
+      const recentUserInteract = Boolean(tl.__isUserTouching) || now - Number(tl.__lastUserInteractMs || 0) < 1500;
+      if (dist <= STICKY_BOTTOM_REENGAGE_THRESHOLD && !scrolledUp && !tl.__isUserTouching) {
         state.stickyBottom = true;
         state.hasUnreadBelow = false;
         tl.__lastStickyAppliedTop = curTop;
         tl.__lastStickyAppliedClientH = curCh;
         tl.__lastStickyAppliedScrollH = curSh;
-      } else if (scrolledUp && !layoutViewportShrank && !layoutContentShrank && dist > STICKY_BOTTOM_LEAVE_THRESHOLD) {
+      } else if (
+        scrolledUp &&
+        !layoutViewportShrank &&
+        !layoutContentShrank &&
+        (dist > STICKY_BOTTOM_REENGAGE_THRESHOLD || recentUserInteract)
+      ) {
         state.stickyBottom = false;
         cancelStickyBottomSettle();
+      } else if (recentUserInteract && dist > STICKY_BOTTOM_REENGAGE_THRESHOLD) {
+        tl.__lastUserInteractMs = now;
       }
       lastTop = curTop;
       updateScrollBottomPill();
@@ -24876,10 +25077,14 @@ function patchSessionListOnly({ force = false } = {}) {
   }
   const statusBarEl = document.getElementById("status-summary-bar");
   if (statusBarEl) {
-    const nextSummaryHtml = renderStatusSummaryBarMarkup();
-    if (statusBarEl.innerHTML !== nextSummaryHtml) {
-      statusBarEl.innerHTML = nextSummaryHtml;
-      statusBarEl.hidden = !nextSummaryHtml;
+    const canUpdateBanner = force || !isListOrderAnchorActive() || state.anchoredWaitingBannerHtml === null;
+    if (canUpdateBanner) {
+      const nextSummaryHtml = renderStatusSummaryBarMarkup();
+      state.anchoredWaitingBannerHtml = nextSummaryHtml;
+      if (statusBarEl.innerHTML !== nextSummaryHtml) {
+        statusBarEl.innerHTML = nextSummaryHtml;
+        statusBarEl.hidden = !nextSummaryHtml;
+      }
     }
   }
   const batchEl = document.getElementById("batch-bar-region");
@@ -25023,6 +25228,18 @@ function patchProseElementInPlace(curEl, nextEl) {
     ) {
       return;
     }
+  }
+  const pureTextBlock =
+    curEl.tagName === nextEl.tagName &&
+    /^(P|H1|H2|H3|H4|H5|H6|BLOCKQUOTE|UL|OL)$/.test(curEl.tagName || "") &&
+    !curEl.querySelector("img, figure, video, pre, .md-code-card") &&
+    !nextEl.querySelector("img, figure, video, pre, .md-code-card");
+  if (pureTextBlock) {
+    if (curEl.className !== nextEl.className) curEl.className = nextEl.className;
+    if (curEl.innerHTML !== nextEl.innerHTML) {
+      curEl.innerHTML = nextEl.innerHTML;
+    }
+    return;
   }
   if (curEl.outerHTML !== nextEl.outerHTML) {
     curEl.replaceWith(nextEl.cloneNode(true));
@@ -29392,6 +29609,7 @@ function render({ skipHistorySync = false } = {}) {
       busy = true;
       show(wbCopy().pullRefreshing);
       try {
+        resetProjectOrderAnchor();
         await Promise.all([refreshSessionsSlice(), refreshRoomsList({ silent: true })]);
       } catch {
         pushToast(wbCopy().errorNetwork, true);
@@ -29982,6 +30200,9 @@ document.addEventListener("click", async (e) => {
     if (!["connect", "messages", "contacts", "automation", "me"].includes(rawTab)) return;
     const nextTab = rawTab === "automation" ? "me" : rawTab;
     const changed = state.mobileTab !== nextTab || (rawTab === "automation" && state.meSubView !== "automation");
+    if (changed && nextTab === "messages") {
+      resetProjectOrderAnchor();
+    }
     state.mobileTab = nextTab;
     state.meParentView = rawTab === "automation" ? "policy" : "";
     state.meSubView = rawTab === "automation" ? "automation" : "";
@@ -33119,7 +33340,7 @@ document.addEventListener("click", async (e) => {
     state.expandedProjects.set(key, nextOpen);
     patchLiveRegions({ forceList: true });
     if (nextOpen && loadedItems.length === 0 && grp && grp.totalCount > 0) {
-      await loadMoreProjectSessions(key, 10);
+      await loadMoreProjectSessions(key, PROJECT_LOAD_MORE_PAGE_SIZE);
     }
     return;
   }
@@ -33128,14 +33349,18 @@ document.addEventListener("click", async (e) => {
     const key = actionEl.dataset.projectKey || "";
     if (!key) return;
     const grp = state.stats?.projectGroups?.find((g) => g.key === key);
-    const defaultCap = grp?.isUngrouped ? 20 : 12;
+    const defaultCap = grp?.isUngrouped
+      ? (isPhoneViewport() ? MOBILE_INITIAL_UNGROUPED_LIMIT : 20)
+      : (isPhoneViewport() ? 15 : 12);
     const curCap = Math.max(defaultCap, Number(state.projectItemWindow.get(key) || defaultCap));
     const loadedInProj = state.sessions.filter((s) => (s.projectKey || "__ungrouped__") === key).length;
-    state.projectItemWindow.set(key, curCap + 20);
+    state.projectItemWindow.set(key, Math.max(curCap, loadedInProj) + PROJECT_LOAD_MORE_PAGE_SIZE);
     if (loadedInProj > curCap) {
+      const projItems = state.sessions.filter((s) => (s.projectKey || "__ungrouped__") === key);
+      appendSessionsToOrderAnchor(projItems, grp?.sourceDeviceId || "");
       patchSessionListOnly({ force: true });
     } else {
-      await loadMoreProjectSessions(key, 15);
+      await loadMoreProjectSessions(key, PROJECT_LOAD_MORE_PAGE_SIZE);
     }
     return;
   }

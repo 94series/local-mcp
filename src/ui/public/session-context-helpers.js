@@ -214,13 +214,19 @@ export function restoreTimelineReadingPosition(tl, anchor, { forceAnchor = false
       const elTop = Number(elRect.top || 0);
       const curDelta = elTop - tlTop;
       const shift = curDelta - Number(anchor.anchorOffset || 0);
-      const nextTop = Math.max(0, Math.min(maxTop, Number(tl.scrollTop || 0) + shift));
-      tl.scrollTop = nextTop;
+      const curTop = Number(tl.scrollTop || 0);
+      const nextTop = Math.max(0, Math.min(maxTop, curTop + shift));
+      if (Math.abs(nextTop - curTop) > 0.5) {
+        tl.scrollTop = nextTop;
+      }
       return true;
     }
   }
+  const curTop = Number(tl.scrollTop || 0);
   const clamped = Math.max(0, Math.min(maxTop, Number(anchor.scrollTop || 0)));
-  tl.scrollTop = clamped;
+  if (Math.abs(clamped - curTop) > 0.5) {
+    tl.scrollTop = clamped;
+  }
   return true;
 }
 
