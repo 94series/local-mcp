@@ -12,6 +12,24 @@ export function normalizeHttpOrigin(raw) {
   }
 }
 
+export function normalizeBackupOrigins(raw, { primaryOrigin = "", maxItems = 8 } = {}) {
+  const items = Array.isArray(raw)
+    ? raw
+    : typeof raw === "string"
+    ? raw.split(/[\s,]+/)
+    : [];
+  const primary = normalizeHttpOrigin(primaryOrigin);
+  const limit = Math.max(0, Number(maxItems) || 8);
+  const out = [];
+  for (const item of items) {
+    const origin = normalizeHttpOrigin(item);
+    if (!origin || origin === primary || out.includes(origin)) continue;
+    out.push(origin);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
 export function extractRequestOrigin(req, fallbackPort = 8787, config = null) {
   const headers = req?.headers || {};
   const configured = normalizeHttpOrigin(config?.state?.publicMcpUrl || "");
@@ -66,15 +84,44 @@ export function resolveWorkbenchOrigin({ config, authContext = null } = {}) {
 export function buildRemoteWorkbenchLinks({ config, authContext = null } = {}) {
   const publicOrigin = resolveWorkbenchOrigin({ config, authContext });
   const deviceId = String(config?.state?.deviceId || "").trim();
+  const suffix = deviceId ? `/remote/chat/${encodeURIComponent(deviceId)}` : "/remote/chat";
   const portalUrl = `${publicOrigin}/`;
-  const workbenchUrl = deviceId ? `${publicOrigin}/remote/chat/${encodeURIComponent(deviceId)}` : `${publicOrigin}/remote/chat`;
+  const workbenchUrl = `${publicOrigin}${suffix}`;
   const sessionUrlTemplate = `${workbenchUrl}/{engine}/session/{sessionId}`;
+  const backupOrigins = normalizeBackupOrigins(config?.state?.publicMcpBackupUrls || [], {
+    primaryOrigin: publicOrigin,
+  });
+  const backupPortalUrls = backupOrigins.map((origin) => `${origin}/`);
+  const backupWorkbenchUrls = backupOrigins.map((origin) => `${origin}${suffix}`);
+  const backupSessionUrlTemplates = backupWorkbenchUrls.map((url) => `${url}/{engine}/session/{sessionId}`);
   return {
     publicOrigin,
     deviceId,
     portalUrl,
     workbenchUrl,
     sessionUrlTemplate,
+    backupOrigins,
+    backupPortalUrls,
+    backupWorkbenchUrls,
+    backupSessionUrlTemplates,
+  };
+}
+
+export function buildPublicMcpEndpointCandidates({ config, authContext = null } = {}) {
+  const mcpPathRaw = String(config?.state?.mcpPath || "/mcp").trim() || "/mcp";
+  const mcpPath = mcpPathRaw.startsWith("/") ? mcpPathRaw : `/${mcpPathRaw}`;
+  const primaryOrigin = resolveWorkbenchOrigin({ config, authContext });
+  const backupOrigins = normalizeBackupOrigins(config?.state?.publicMcpBackupUrls || [], {
+    primaryOrigin,
+  });
+  const primaryUrl = `${primaryOrigin}${mcpPath}`;
+  const backupUrls = backupOrigins.map((origin) => `${origin}${mcpPath}`);
+  return {
+    primaryOrigin,
+    backupOrigins,
+    primaryUrl,
+    backupUrls,
+    candidates: [primaryUrl, ...backupUrls],
   };
 }
 
@@ -84,4 +131,21 @@ export function buildRemoteSessionUrl({ config, authContext = null, engine = "",
   if (!cleanEngine || !cleanSessionId) return "";
   const { workbenchUrl } = buildRemoteWorkbenchLinks({ config, authContext });
   return `${workbenchUrl}/${encodeURIComponent(cleanEngine)}/session/${encodeURIComponent(cleanSessionId)}`;
+}
+
+export function buildRemoteSessionUrls({ config, authContext = null, engine = "", sessionId = "" } = {}) {
+  const cleanEngine = String(engine || "").trim().toLowerCase();
+  const cleanSessionId = String(sessionId || "").trim();
+  if (!cleanEngine || !cleanSessionId) {
+    return { primaryUrl: "", backupUrls: [], candidates: [] };
+  }
+  const { workbenchUrl, backupWorkbenchUrls } = buildRemoteWorkbenchLinks({ config, authContext });
+  const tail = `/${encodeURIComponent(cleanEngine)}/session/${encodeURIComponent(cleanSessionId)}`;
+  const primaryUrl = `${workbenchUrl}${tail}`;
+  const backupUrls = backupWorkbenchUrls.map((base) => `${base}${tail}`);
+  return {
+    primaryUrl,
+    backupUrls,
+    candidates: [primaryUrl, ...backupUrls],
+  };
 }

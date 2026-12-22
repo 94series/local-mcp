@@ -734,6 +734,14 @@ async function route(req, res) {
         (h) => `http://${port === 80 ? h : `${h}:${port}`}`
       );
       if (config.state.publicMcpUrl) allowed.push(new URL(config.state.publicMcpUrl).origin.toLowerCase());
+      if (Array.isArray(config.state.publicMcpBackupUrls)) {
+        for (const backupUrl of config.state.publicMcpBackupUrls) {
+          try {
+            const origin = new URL(backupUrl).origin.toLowerCase();
+            if (origin && !allowed.includes(origin)) allowed.push(origin);
+          } catch {}
+        }
+      }
       if (!isUiRoute && !isPreviewRoute && /^https?:\/\//i.test(originVal) && !allowed.includes(originVal)) {
         return sendJson(res, 403, { error: "Invalid origin" });
       }

@@ -30,6 +30,7 @@ export function readActiveMobileDevice() {
           origin: String(parsed.origin || "").replace(/\/+$/, ""),
           publicUrl: String(parsed.publicUrl || "").replace(/\/+$/, ""),
           lanCandidates: Array.isArray(parsed.lanCandidates) ? parsed.lanCandidates : [],
+          backupOrigins: Array.isArray(parsed.backupOrigins) ? parsed.backupOrigins : [],
           token: String(parsed.token || ""),
           peerToken: String(parsed.peerToken || ""),
           lastActiveAt: Number(parsed.lastActiveAt || 0),
@@ -48,6 +49,7 @@ export function readActiveMobileDevice() {
       origin: baseUrl,
       publicUrl: "",
       lanCandidates: [],
+      backupOrigins: [],
       token: String(typeof bridge.getAuthToken === "function" ? bridge.getAuthToken() : bridge.authToken || ""),
       peerToken: "",
       lastActiveAt: Date.now(),
@@ -85,6 +87,11 @@ export function collectMobileEndpointCandidates(device = readActiveMobileDevice(
     }
   }
   pushOrigin(device.publicUrl);
+  if (Array.isArray(device.backupOrigins)) {
+    for (const backup of device.backupOrigins) {
+      pushOrigin(backup);
+    }
+  }
   return out;
 }
 
@@ -286,6 +293,7 @@ export function listSavedMobileDevices() {
         origin: String(d.origin || "").trim().replace(/\/+$/, ""),
         publicUrl: String(d.publicUrl || "").trim().replace(/\/+$/, ""),
         lanCandidates: Array.isArray(d.lanCandidates) ? d.lanCandidates : [],
+        backupOrigins: Array.isArray(d.backupOrigins) ? d.backupOrigins : [],
         token: String(d.token || "").trim(),
         peerToken: String(d.peerToken || "").trim(),
         lastActiveAt: Number(d.lastActiveAt || 0),

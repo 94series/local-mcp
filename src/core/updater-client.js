@@ -207,6 +207,7 @@ export function buildMcpRuntimeInfo({ config, toolCount = 0, toolsHash = "", aut
     connectionMode: String(state.connectionMode || "tunnel"),
     tunnelMode: String(state.tunnelMode || (state.connectionMode === "local" ? "local" : "")),
     publicMcpUrl: String(state.publicMcpUrl || ""),
+    publicMcpBackupUrls: Array.isArray(state.publicMcpBackupUrls) ? [...state.publicMcpBackupUrls] : [],
     callerIdentity: authContext?.caller || null,
   };
 }

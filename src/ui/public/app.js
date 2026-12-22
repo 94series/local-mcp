@@ -65,6 +65,8 @@ import {
   writeMobileClipboardText,
 } from "/assets/mobile-bridge.js";
 import {
+  collectEndpointOriginCandidates,
+  fetchWithOriginFallback,
   parseMobileConnectInput,
   probeBestMobileOrigin,
   probeMatchingMobileOrigin,
@@ -7733,7 +7735,13 @@ async function switchSavedMobileDeviceInApp(deviceId) {
     render({ skipHistorySync: true });
     return true;
   }
-  const bestOrigin = await probeBestMobileOrigin(saved.lanCandidates || [], saved.origin || saved.publicUrl || "");
+  const switchCandidates = collectEndpointOriginCandidates({
+    lanCandidates: saved.lanCandidates || [],
+    primaryOrigin: saved.origin || "",
+    publicUrl: saved.publicUrl || "",
+    backupOrigins: saved.backupOrigins || [],
+  });
+  const bestOrigin = await probeBestMobileOrigin(switchCandidates, saved.origin || saved.publicUrl || "");
   const chosenOrigin = bestOrigin || saved.origin || saved.publicUrl || "";
   if (chosenOrigin) abortAttachmentUploads();
   if (!chosenOrigin || !selectMobileDeviceEndpoint(cleanId, chosenOrigin)) {
@@ -7765,18 +7773,36 @@ async function performInAppMobileConnect(rawEndpoint, rawKey = "") {
   state.connectError = "";
   patchSessionListOnly({ force: true });
   try {
-    const chosenOrigin = (await probeBestMobileOrigin(parsed.lanCandidates || [], parsed.origin)) || parsed.origin;
+    const connectCandidates = collectEndpointOriginCandidates({
+      lanCandidates: parsed.lanCandidates || [],
+      primaryOrigin: parsed.origin,
+      publicUrl: parsed.publicUrl || "",
+      backupOrigins: parsed.backupOrigins || [],
+    });
+    const probedOrigin = (await probeBestMobileOrigin(connectCandidates, parsed.origin)) || parsed.origin;
+    const orderedCandidates = collectEndpointOriginCandidates({
+      primaryOrigin: probedOrigin,
+      lanCandidates: parsed.lanCandidates || [],
+      publicUrl: parsed.publicUrl || "",
+      backupOrigins: parsed.backupOrigins || [],
+    });
+    let chosenOrigin = probedOrigin;
     let token = "";
     let deviceId = parsed.deviceId || "";
     let alias = parsed.alias || "";
 
     if (parsed.secretKey) {
-      const loginRes = await fetch(`${chosenOrigin}/api/ui/login`, {
-        method: "POST",
-        credentials: "omit",
-        headers: { "Content-Type": "application/json", "X-LocalMCP-Client": "mobile-app" },
-        body: JSON.stringify({ key: parsed.secretKey }),
-      });
+      const { response: loginRes, origin: hitOrigin } = await fetchWithOriginFallback(
+        orderedCandidates,
+        "/api/ui/login",
+        {
+          method: "POST",
+          credentials: "omit",
+          headers: { "Content-Type": "application/json", "X-LocalMCP-Client": "mobile-app" },
+          body: JSON.stringify({ key: parsed.secretKey }),
+        }
+      );
+      chosenOrigin = hitOrigin;
       const loginData = await loginRes.json().catch(() => ({}));
       if (!loginRes.ok || !loginData?.ok) {
         throw new Error(loginData?.error || `HTTP ${loginRes.status}`);
@@ -7785,11 +7811,16 @@ async function performInAppMobileConnect(rawEndpoint, rawKey = "") {
       if (loginData.deviceId) deviceId = String(loginData.deviceId);
       if (loginData.serverName) alias = String(loginData.serverName);
     } else if (parsed.token) {
-      const checkRes = await fetch(`${chosenOrigin}/api/ui/session-check`, {
-        method: "GET",
-        credentials: "omit",
-        headers: { Authorization: `Bearer ${parsed.token}`, "X-LocalMCP-Client": "mobile-app" },
-      });
+      const { response: checkRes, origin: hitOrigin } = await fetchWithOriginFallback(
+        orderedCandidates,
+        "/api/ui/session-check",
+        {
+          method: "GET",
+          credentials: "omit",
+          headers: { Authorization: `Bearer ${parsed.token}`, "X-LocalMCP-Client": "mobile-app" },
+        }
+      );
+      chosenOrigin = hitOrigin;
       const checkData = await checkRes.json().catch(() => ({}));
       if (!checkRes.ok || !checkData?.authenticated) {
         state.connectEndpointDraft = chosenOrigin;
@@ -7804,11 +7835,16 @@ async function performInAppMobileConnect(rawEndpoint, rawKey = "") {
       if (checkData.deviceId) deviceId = String(checkData.deviceId);
       if (checkData.serverName) alias = String(checkData.serverName);
     } else {
-      const checkRes = await fetch(`${chosenOrigin}/api/ui/session-check`, {
-        method: "GET",
-        credentials: "omit",
-        headers: { "X-LocalMCP-Client": "mobile-app" },
-      });
+      const { response: checkRes, origin: hitOrigin } = await fetchWithOriginFallback(
+        orderedCandidates,
+        "/api/ui/session-check",
+        {
+          method: "GET",
+          credentials: "omit",
+          headers: { "X-LocalMCP-Client": "mobile-app" },
+        }
+      );
+      chosenOrigin = hitOrigin;
       const checkData = await checkRes.json().catch(() => ({}));
       if (!checkRes.ok) throw new Error(`HTTP ${checkRes.status}`);
       if (checkData.deviceId) deviceId = String(checkData.deviceId);
@@ -7832,6 +7868,7 @@ async function performInAppMobileConnect(rawEndpoint, rawKey = "") {
       origin: chosenOrigin,
       publicUrl: parsed.publicUrl || (chosenOrigin.startsWith("https://") ? chosenOrigin : ""),
       lanCandidates: parsed.lanCandidates || [],
+      backupOrigins: parsed.backupOrigins || [],
       token,
       peerToken: "",
       lastActiveAt: Date.now(),
@@ -29019,7 +29056,7 @@ document.addEventListener("click", async (e) => {
       const saved = isEmbeddedAndroidShell() ? listSavedMobileDevices().find((d) => d.deviceId === id) : null;
       let data;
       if (saved) {
-        const origin = await probeMatchingMobileOrigin([...(saved.lanCandidates || []), saved.publicUrl], saved.origin, saved.deviceId);
+        const origin = await probeMatchingMobileOrigin([...(saved.lanCandidates || []), saved.publicUrl, ...(saved.backupOrigins || [])], saved.origin, saved.deviceId);
         if (!origin || !saved.token) throw new Error("unavailable");
         const response = await fetch(`${origin}/api/ui/connection-info`, {
           credentials: "omit",

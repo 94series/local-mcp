@@ -10,6 +10,7 @@ import { getStandardSkillCandidates } from "./context-discovery.js";
 import { resolveOrCreateDeviceId } from "./device-id.js";
 import { normalizeDefaultShell } from "./shell-resolve.js";
 import { resolveBotDataDir } from "../bots/catalog.js";
+import { normalizeBackupOrigins, normalizeHttpOrigin } from "./remote-links.js";
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(MODULE_DIR, "..", "..");
@@ -518,6 +519,9 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env, co
     mcpPath: String(env.MCP_PATH ?? "/mcp").trim() || "/mcp",
     secretKey: resolveOrCreateSecretKey(),
     publicMcpUrl: String(env.PUBLIC_MCP_URL ?? "").trim(),
+    publicMcpBackupUrls: normalizeBackupOrigins(env.PUBLIC_MCP_BACKUP_URLS ?? "", {
+      primaryOrigin: normalizeHttpOrigin(env.PUBLIC_MCP_URL ?? ""),
+    }),
     customIconPath: expandHome(String(env.LOCAL_MCP_CUSTOM_ICON ?? "").trim()),
     tunnelMode: String(env.TUNNEL_MODE || "").trim().toLowerCase(),
     frpProxyType: String(env.FRP_PROXY_TYPE || "http").trim().toLowerCase() || "http",
@@ -600,6 +604,9 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env, co
       state.controlPin = String(pick("LOCAL_CONTROL_PIN") ?? "");
       state.requireOAuthApprovalPin = pick("OAUTH_REQUIRE_APPROVAL_PIN") === "1";
       state.publicMcpUrl = String(pick("PUBLIC_MCP_URL") ?? "").trim();
+      state.publicMcpBackupUrls = normalizeBackupOrigins(pick("PUBLIC_MCP_BACKUP_URLS") ?? "", {
+        primaryOrigin: normalizeHttpOrigin(state.publicMcpUrl),
+      });
       state.customIconPath = expandHome(String(pick("LOCAL_MCP_CUSTOM_ICON") ?? "").trim());
       state.primarySkillDir = expandHome(pick("PRIMARY_SKILL_DIR") || "");
       state.disabledSkills = String(pick("DISABLED_SKILLS") || "")

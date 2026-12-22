@@ -178,11 +178,32 @@ export function parseMobileConnectInput(rawText, manualKey = "", copy = {}) {
 
       const u = new URL(candidate);
       if (u.protocol === "http:" && !isPrivateOrLoopbackHost(u.hostname)) return { error: errHttps };
+      const rawBackup =
+        payload.backupOrigins ||
+        payload.altOrigins ||
+        payload.fallbackOrigins ||
+        payload.fallback ||
+        "";
+      const backupItems = Array.isArray(rawBackup) ? rawBackup : String(rawBackup || "").split(/[\s,]+/);
+      const backupOrigins = [];
+      for (const item of backupItems) {
+        const s = String(item || "").trim();
+        if (!s) continue;
+        try {
+          const bu = new URL(/^https?:\/\//i.test(s) ? s : `${isPrivateOrLoopbackHost(s.split(":")[0]) ? "http://" : "https://"}${s}`);
+          if (bu.protocol !== "https:" && bu.protocol !== "http:") continue;
+          if (bu.protocol === "http:" && !isPrivateOrLoopbackHost(bu.hostname)) continue;
+          if (bu.username || bu.password) continue;
+          if (bu.origin !== u.origin && !backupOrigins.includes(bu.origin)) backupOrigins.push(bu.origin);
+        } catch {}
+        if (backupOrigins.length >= 8) break;
+      }
       const chatSegs = parseRemoteChatPathname(u.pathname, u.searchParams);
       return {
         origin: u.origin,
         publicUrl: u.protocol === "https:" ? u.origin : "",
         lanCandidates,
+        backupOrigins,
         secretKey: keyOverride || String(payload.key || payload.secret || ""),
         token: String(payload.token || ""),
         inviteToken: String(payload.inviteToken || payload.code || ""),
@@ -220,10 +241,29 @@ export function parseMobileConnectInput(rawText, manualKey = "", copy = {}) {
     }
     const extractedToken = String(parsed.searchParams.get("token") || "").trim();
     const pathSegs = parseRemoteChatPathname(parsed.pathname, parsed.searchParams);
+    const backupRaw =
+      parsed.searchParams.get("backup") ||
+      parsed.searchParams.get("alt") ||
+      parsed.searchParams.get("fallback") ||
+      "";
+    const backupOrigins = [];
+    for (const item of String(backupRaw || "").split(/[\s,]+/)) {
+      const s = item.trim();
+      if (!s) continue;
+      try {
+        const bu = new URL(/^https?:\/\//i.test(s) ? s : `${isPrivateOrLoopbackHost(s.split(":")[0]) ? "http://" : "https://"}${s}`);
+        if (bu.protocol !== "https:" && bu.protocol !== "http:") continue;
+        if (bu.protocol === "http:" && !isPrivateOrLoopbackHost(bu.hostname)) continue;
+        if (bu.username || bu.password) continue;
+        if (bu.origin !== parsed.origin && !backupOrigins.includes(bu.origin)) backupOrigins.push(bu.origin);
+      } catch {}
+      if (backupOrigins.length >= 8) break;
+    }
     return {
       origin: parsed.origin,
       publicUrl: parsed.protocol === "https:" ? parsed.origin : "",
       lanCandidates: parsed.protocol === "http:" ? [parsed.origin] : [],
+      backupOrigins,
       secretKey: extractedKey,
       token: extractedToken,
       inviteToken: "",
@@ -334,4 +374,106 @@ export async function probeMatchingMobileOrigin(candidates, fallbackOrigin, expe
   } finally {
     controllers.forEach((controller) => controller.abort());
   }
+}
+
+export function collectEndpointOriginCandidates({
+  primaryOrigin = "",
+  publicUrl = "",
+  lanCandidates = [],
+  backupOrigins = [],
+} = {}) {
+  const out = [];
+  const push = (raw) => {
+    const clean = String(raw || "").trim();
+    if (!clean) return;
+    try {
+      const u = new URL(clean);
+      if ((u.protocol !== "http:" && u.protocol !== "https:") || u.username || u.password) return;
+      const origin = u.origin.replace(/\/+$/, "");
+      if (origin && !out.includes(origin)) out.push(origin);
+    } catch {}
+  };
+  for (const lan of Array.isArray(lanCandidates) ? lanCandidates : []) push(lan);
+  push(primaryOrigin);
+  push(publicUrl);
+  for (const backup of Array.isArray(backupOrigins) ? backupOrigins : []) push(backup);
+  return out;
+}
+
+const FAILOVER_HTTP_STATUSES = new Set([502, 503, 504]);
+
+export async function fetchWithOriginFallback(
+  originCandidates,
+  requestPath = "/",
+  fetchInit = {},
+  {
+    fetchImpl = globalThis.fetch,
+    perOriginTimeoutMs = 8000,
+    shouldFailover = (res) => Boolean(res && FAILOVER_HTTP_STATUSES.has(Number(res.status))),
+  } = {}
+) {
+  const candidates = [];
+  for (const raw of Array.isArray(originCandidates) ? originCandidates : []) {
+    const clean = String(raw || "").trim().replace(/\/+$/, "");
+    if (!clean || !/^https?:\/\//i.test(clean) || candidates.includes(clean)) continue;
+    candidates.push(clean);
+  }
+  if (candidates.length === 0) {
+    throw new Error("No valid endpoint origins available");
+  }
+  if (typeof fetchImpl !== "function") {
+    throw new Error("Fetch API unavailable");
+  }
+  const suffix = String(requestPath || "/").startsWith("/") ? String(requestPath || "/") : `/${requestPath}`;
+  const timeoutMs = Math.max(200, Number(perOriginTimeoutMs) || 8000);
+  const attempts = [];
+  let lastError = null;
+  let lastResponse = null;
+  let lastOrigin = candidates[0];
+
+  for (let i = 0; i < candidates.length; i += 1) {
+    const origin = candidates[i];
+    const hasMore = i < candidates.length - 1;
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = ctrl
+      ? setTimeout(() => {
+          try {
+            ctrl.abort(new Error(`Origin timeout after ${timeoutMs}ms`));
+          } catch {}
+        }, timeoutMs)
+      : null;
+    try {
+      const res = await fetchImpl(`${origin}${suffix}`, {
+        ...fetchInit,
+        ...(ctrl && !fetchInit?.signal ? { signal: ctrl.signal } : {}),
+      });
+      if (timer) clearTimeout(timer);
+      const failover = hasMore && typeof shouldFailover === "function" && shouldFailover(res);
+      attempts.push({ origin, ok: Boolean(res?.ok), status: Number(res?.status || 0), failover });
+      if (!failover) {
+        return { response: res, origin, attempts };
+      }
+      lastResponse = res;
+      lastOrigin = origin;
+      try {
+        await res?.body?.cancel?.();
+      } catch {}
+    } catch (err) {
+      if (timer) clearTimeout(timer);
+      lastError = err;
+      lastOrigin = origin;
+      attempts.push({
+        origin,
+        ok: false,
+        status: 0,
+        failover: hasMore,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  if (lastResponse) {
+    return { response: lastResponse, origin: lastOrigin, attempts };
+  }
+  throw lastError || new Error("All endpoint origins failed");
 }
