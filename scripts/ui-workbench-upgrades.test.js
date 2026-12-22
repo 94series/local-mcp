@@ -847,7 +847,7 @@ test("UI contract: ring popover quota mapping and loading/unavailable hints avoi
     "formatQuotaResetDisplay",
     "engineLabel",
     "localizeQuotaBucketLabel",
-    `${quotaCode}; return { resolveQuotaBucketFraction, resolveEngineQuotaSummary, renderRingPopoverMarkup };`
+    `${quotaCode}; return { resolveQuotaBucketFraction, collapseQuotaGroupBuckets, resolveEngineQuotaSummary, renderRingPopoverMarkup };`
   );
   const h = loadQuotaHelpers(
     state,
@@ -902,6 +902,66 @@ test("UI contract: ring popover quota mapping and loading/unavailable hints avoi
   assert.match(okPop, /99% 剩余/);
   assert.match(okPop, /Claude \/ GPT · 每周/);
   assert.match(okPop, /100% 剩余/);
+
+  // 4. collapseQuotaGroupBuckets collapses 17 per-model variants echoing summary windows (Gemini 19->2)
+  const reset5h = "2026-12-22T11:06:13Z";
+  const gemini19 = [
+    { id: "gemini-weekly", name: "Weekly Limit Remaining", window: "weekly", remainingPercent: 78.6, resetAt: "2026-12-28T01:22:04Z" },
+    { id: "gemini-5h", name: "Five Hour Limit Remaining", window: "5h", remainingPercent: 99.6, resetAt: reset5h },
+    ...["high", "xhigh", "medium", "low"].map((e, i) => ({ id: `gemini-${i}-neon-${e}`, name: "Gemini Neon", window: "Quota", remainingPercent: 99.7, resetAt: reset5h })),
+    ...["medium", "high", "low"].map((e, i) => ({ id: `gemini-${4 + i}-carbon-${e}`, name: "Gemini Carbon", window: "Quota", remainingPercent: 99.7, resetAt: reset5h })),
+    ...["high", "xhigh", "medium", "low"].map((e, i) => ({ id: `gemini-${7 + i}-helium-${e}`, name: "Gemini Helium", window: "Quota", remainingPercent: 99.7, resetAt: reset5h })),
+    ...["high", "xhigh", "medium", "low"].map((e, i) => ({ id: `gemini-${11 + i}-hydrogen-${e}`, name: "Gemini Hydrogen", window: "Quota", remainingPercent: 99.7, resetAt: reset5h })),
+    { id: "gemini-15-orch-neon", name: "Orchestrator (Neon)", window: "Quota", remainingPercent: 99.7, resetAt: reset5h },
+    { id: "gemini-16-orch-carbon", name: "Orchestrator (Carbon)", window: "Quota", remainingPercent: 99.7, resetAt: reset5h },
+  ];
+  assert.equal(gemini19.length, 19);
+  const collapsedGemini = h.collapseQuotaGroupBuckets(gemini19);
+  assert.deepEqual(
+    collapsedGemini.map((b) => b.id),
+    ["gemini-weekly", "gemini-5h"]
+  );
+
+  // 5. Distinct 0% exhausted models and null unknown models are preserved and deduplicated
+  const mixedWithAnomalies = [
+    { id: "gw", window: "weekly", remainingPercent: 79, resetAt: "2026-12-28T01:22:04Z" },
+    { id: "g5", window: "5h", remainingPercent: 99.6, resetAt: reset5h },
+    { id: "m-echo", name: "Gemini Neon", window: "Quota", remainingPercent: 99.7, resetAt: reset5h },
+    { id: "m-zero-1", name: "Gemini Neon", window: "Quota", remainingPercent: 0, resetAt: reset5h },
+    { id: "m-zero-2", name: "Gemini Neon", window: "Quota", remainingPercent: 0, resetAt: reset5h },
+    { id: "m-null-1", name: "Gemini Carbon", window: "Quota", remainingPercent: null, resetAt: reset5h },
+    { id: "m-null-2", name: "Gemini Carbon", window: "Quota", remainingPercent: null, resetAt: reset5h },
+  ];
+  assert.deepEqual(
+    h.collapseQuotaGroupBuckets(mixedWithAnomalies).map((b) => [b.id, b.remainingPercent]),
+    [
+      ["gw", 79],
+      ["g5", 99.6],
+      ["m-zero-1", 0],
+      ["m-null-1", null],
+    ]
+  );
+
+  // 6. Without summary windows, duplicate effort variants deduplicate by label + pct + resetAt
+  const noSummaryBuckets = [
+    { id: "n1", name: "Gemini Neon", window: "Quota", remainingPercent: 100, resetAt: reset5h },
+    { id: "n2", name: "Gemini Neon", window: "Quota", remainingPercent: 100, resetAt: reset5h },
+    { id: "c1", name: "Gemini Carbon", window: "Quota", remainingPercent: 100, resetAt: reset5h },
+    { id: "c2", name: "Gemini Carbon", window: "Quota", remainingPercent: 100, resetAt: reset5h },
+  ];
+  assert.deepEqual(
+    h.collapseQuotaGroupBuckets(noSummaryBuckets).map((b) => b.name),
+    ["Gemini Neon", "Gemini Carbon"]
+  );
+
+  // 7. Ring popover uses collapsed buckets so duplicate Gemini Neon rows never leak into summary
+  state.quotaData = {
+    engines: [{ engine: "antigravity", quotaStatus: "ok", groups: [{ name: "Gemini Models", buckets: gemini19 }] }],
+  };
+  const dedupPop = h.renderRingPopoverMarkup(agDetail);
+  assert.match(dedupPop, /Gemini · 每周/);
+  assert.match(dedupPop, /Gemini · 5小时/);
+  assert.doesNotMatch(dedupPop, /Gemini Neon/);
 });
 
 test("Antigravity M535 default model mapping, tier ordering, and dropdown default label display", async (t) => {
