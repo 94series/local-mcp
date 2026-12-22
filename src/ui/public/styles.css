@@ -7904,11 +7904,16 @@ html.dark .toast-item.is-error {
 }
 
 .session-pane-collapse-btn,
+.session-pane-refresh-btn,
 .session-pane-more-btn {
   width: 32px;
   height: 32px;
   padding: 0;
   position: relative;
+}
+
+.session-pane-refresh-btn.is-spinning svg {
+  animation: lmcp-spin 0.9s linear infinite;
 }
 
 .session-pane-more-wrap {
@@ -19109,9 +19114,16 @@ html[data-embed-shell="desktop"] .filter-bar {
 .room-tile-avatar.is-oba,
 .room-agent-avatar.is-oba,
 .session-avatar.is-oba {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex: 0 0 24px;
+  border-radius: 3px;
   padding: 0;
   overflow: visible;
-  background: var(--elevated);
+  background: transparent;
 }
 
 .oba-avatar-shell {

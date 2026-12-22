@@ -365,17 +365,21 @@ test("minimal bot UI, engine config copy, top pinning, agent bot_create/dispatch
   });
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.locator('[data-action="mobile-switch-tab"][data-mobile-tab="messages"]').first().click();
+  const pinnedBotRow = page.locator(`.pinned-bots-section [data-bot-pin-row][data-bot-id="${manualBot.botId}"]`).first();
+  await pinnedBotRow.waitFor({ timeout: 5000 });
+  const avatarDisplay = await pinnedBotRow.locator(".session-avatar.is-oba").evaluate((el) => getComputedStyle(el).display);
+  assert.notEqual(avatarDisplay, "none", "bot avatar icon in pinned sidebar row must be visible");
   const projSection = page.locator(".project-section").filter({ hasText: "proj-alpha" }).first();
   await projSection.waitFor({ timeout: 5000 });
   const projItems = projSection.locator(".project-section-body .session-item");
-  await projItems.nth(1).waitFor({ timeout: 5000 });
-  assert.equal(await projItems.nth(0).getAttribute("data-bot-id"), manualBot.botId);
-  assert.equal(await projItems.nth(1).getAttribute("data-id"), "codex:ordinary-alpha-1");
-  // Re-open the bound bot session directly from project group and confirm header shows bot name + composer ready
-  await projItems.nth(0).click();
+  await projItems.nth(0).waitFor({ timeout: 5000 });
+  assert.equal(await projItems.count(), 1);
+  assert.equal(await projItems.nth(0).getAttribute("data-id"), "codex:ordinary-alpha-1");
+  // Re-open the bound bot session directly from the top pinned bots section and confirm header shows bot name + composer ready
+  await pinnedBotRow.click();
   await page.locator("#composer-input").waitFor({ timeout: 5000 });
   assert.match(await page.locator("#detail-header-region .detail-title").innerText(), /Manual UI Bot/);
-  if (evidenceDir) await page.screenshot({ path: path.join(evidenceDir, "04-bot-first-in-project-group.png") });
+  if (evidenceDir) await page.screenshot({ path: path.join(evidenceDir, "04-bot-pinned-top-with-icon.png") });
 
   // 2. Agent self-registration via MCP bot_create + agent_dispatch -> reply
   const agentCreateCall = await registry.callTool(

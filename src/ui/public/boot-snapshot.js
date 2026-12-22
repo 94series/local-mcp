@@ -44,6 +44,8 @@ function getStorageSnapshotMemo(storage) {
 
 export const MAX_SNAPSHOT_SESSIONS = 40;
 export const MAX_SNAPSHOT_ROOMS = 30;
+export const MAX_SNAPSHOT_BOTS = 100;
+export const MAX_SNAPSHOT_BOT_FOLDERS = 30;
 export const MAX_SNAPSHOT_PROJECTS = 60;
 export const MAX_SNAPSHOT_PEERS = 30;
 export const MAX_SNAPSHOT_QUESTIONS = 30;
@@ -213,6 +215,46 @@ function compactRoomDetailForSnapshot(rd) {
   };
 }
 
+function compactBotSummary(bot) {
+  if (!bot || typeof bot !== "object" || !bot.botId) return null;
+  const rt = bot.runtime && typeof bot.runtime === "object"
+    ? {
+        deviceId: String(bot.runtime.deviceId || ""),
+        engine: String(bot.runtime.engine || ""),
+        sessionId: String(bot.runtime.sessionId || ""),
+        lastInteraction: Number(bot.runtime.lastInteraction || 0) || 0,
+      }
+    : null;
+  return {
+    botId: String(bot.botId),
+    name: String(bot.name || ""),
+    description: compactText(String(bot.description || ""), 240),
+    avatar: bot.avatar && typeof bot.avatar === "object" ? bot.avatar : String(bot.avatar || ""),
+    avatarState: String(bot.avatarState || ""),
+    defaultEngine: String(bot.defaultEngine || ""),
+    defaultCwd: String(bot.defaultCwd || ""),
+    folderId: String(bot.folderId || ""),
+    sortOrder: Number.isFinite(bot.sortOrder) ? bot.sortOrder : undefined,
+    enabled: bot.enabled !== false,
+    runtimeKind: String(bot.runtimeKind || ""),
+    online: typeof bot.online === "boolean" ? bot.online : undefined,
+    lastActiveAt: Number(bot.lastActiveAt || 0) || 0,
+    updatedAt: Number(bot.updatedAt || 0) || 0,
+    createdAt: Number(bot.createdAt || 0) || 0,
+    ...(rt ? { runtime: rt } : {}),
+  };
+}
+
+function compactBotFolder(folder) {
+  if (!folder || typeof folder !== "object" || !folder.id) return null;
+  return {
+    id: String(folder.id),
+    name: String(folder.name || ""),
+    collapsed: Boolean(folder.collapsed),
+    sortOrder: Number.isFinite(folder.sortOrder) ? folder.sortOrder : 0,
+  };
+}
+
 function parseSnapshotRecord(raw, expectedScopeKey = "", maxAgeMs = BOOT_SNAPSHOT_MAX_AGE_MS) {
   if (!raw || typeof raw !== "string") return null;
   let parsed = null;
@@ -336,6 +378,12 @@ export function writeBootSnapshotSync(storage, hints = {}, snapshotInput = {}) {
       ? snapshotInput.sessions.slice(0, MAX_SNAPSHOT_SESSIONS).map(compactSessionSummary).filter(Boolean)
       : [],
     rooms: Array.isArray(snapshotInput.rooms) ? snapshotInput.rooms.slice(0, MAX_SNAPSHOT_ROOMS) : [],
+    botList: Array.isArray(snapshotInput.botList)
+      ? snapshotInput.botList.slice(0, MAX_SNAPSHOT_BOTS).map(compactBotSummary).filter(Boolean)
+      : [],
+    botFolders: Array.isArray(snapshotInput.botFolders)
+      ? snapshotInput.botFolders.slice(0, MAX_SNAPSHOT_BOT_FOLDERS).map(compactBotFolder).filter(Boolean)
+      : [],
     botTemplates: Array.isArray(snapshotInput.botTemplates) ? snapshotInput.botTemplates.slice(0, 30) : [],
     pendingQuestions: Array.isArray(snapshotInput.pendingQuestions)
       ? snapshotInput.pendingQuestions.slice(0, MAX_SNAPSHOT_QUESTIONS)

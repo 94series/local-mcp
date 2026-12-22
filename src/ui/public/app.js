@@ -1763,6 +1763,13 @@ function applyBootSnapshotToState(snap, { routeDeviceId = "", hasPendingRoute = 
   state.rooms = [];
   state.activeRoomId = "";
   state.activeRoomDetail = null;
+  const isSnapRemote = Boolean(
+    routeDeviceId && state.hostDeviceId && routeDeviceId !== state.hostDeviceId
+  );
+  if (!isSnapRemote) {
+    if (Array.isArray(snap.botList)) state.botList = snap.botList;
+    if (Array.isArray(snap.botFolders)) state.botFolders = snap.botFolders;
+  }
   if (Array.isArray(snap.botTemplates)) state.botTemplates = snap.botTemplates;
   if (Array.isArray(snap.pendingQuestions)) state.pendingQuestions = snap.pendingQuestions;
   if (snap.pendingQuestionCount !== undefined) {
@@ -1843,10 +1850,12 @@ function persistBootSnapshotNow() {
   if (
     !state.serverName &&
     !state.hostDeviceId &&
-    (!Array.isArray(state.sessions) || state.sessions.length === 0)
+    (!Array.isArray(state.sessions) || state.sessions.length === 0) &&
+    (!Array.isArray(state.botList) || state.botList.length === 0)
   ) {
     return false;
   }
+  const remoteSelected = isRemoteDeviceSelected();
   return writeBootSnapshotSync(storage, collectBootSnapshotHints(), {
     hostDeviceId: state.hostDeviceId,
     activeDeviceId: state.activeDeviceId,
@@ -1867,6 +1876,8 @@ function persistBootSnapshotNow() {
     nextOffset: state.nextOffset,
     sessions: state.sessions,
     rooms: [],
+    botList: remoteSelected ? [] : state.botList,
+    botFolders: remoteSelected ? [] : state.botFolders,
     botTemplates: state.botTemplates,
     pendingQuestions: state.pendingQuestions,
     pendingQuestionCount: state.pendingQuestionCount,
@@ -10657,6 +10668,7 @@ async function bootstrap() {
         const reloadOk = await loadCockpitData({ initial: true, targetId: state.selectedId });
         state.listLoading = false;
         if (reloadOk && state.authenticated) {
+          void refreshBotList();
           patchShellRegionsAfterSWR({
             syncHeaderMeta: true,
             timelineChanged: Boolean(state.activeDetail),
@@ -15195,12 +15207,15 @@ async function syncVisibleCockpitState({ reason = "pulse" } = {}) {
         reason === "endpoint_switch" ||
         reason === "delta_init";
       const listPromise = refreshSessionsSlice({ skipPatch: true, background: true });
+      const botPromise = !isRemoteDeviceSelected() && forceDetail
+        ? refreshBotList()
+        : Promise.resolve();
       let detailChanged = false;
       if (state.selectedId && !isDraftSessionId(state.selectedId)) {
         const detailRes = await fetchSessionDetail(state.selectedId, { silent: true, forceFresh: forceDetail });
         detailChanged = Boolean(detailRes && !detailRes.unchanged && !detailRes.aborted);
       }
-      await listPromise;
+      await Promise.all([listPromise, botPromise]);
 
       const nextListSig = state.sessions.map((s) => `${s.id}:${s.status}:${s.updatedAt}`).join("|");
       const nextTurnsSig = state.activeDetail ? computeTurnsSignature(state.activeDetail) : "";
@@ -19495,26 +19510,26 @@ function renderSessionListMarkup() {
     !state.searchQuery.trim() &&
     !state.showArchived;
   const sidebarBots = getFilteredSidebarBots({ restrictToProjectFilters: !isAllProjectsSelected() });
-  const hasProjectAssignedBots = sidebarBots.some((b) => Boolean(normalizeWorkspacePathKey(b.defaultCwd || "")));
   const useProjectSections =
     canUseProjectSections &&
-    ((Array.isArray(state.stats?.projectGroups) && state.stats.projectGroups.length > 0) || hasProjectAssignedBots);
-  const pinnedBotsHtml = useProjectSections
-    ? renderPinnedBotsSectionMarkup({ onlyUnassigned: true })
-    : renderPinnedBotsSectionMarkup({ restrictToProjectFilters: !isAllProjectsSelected() });
-    const hostId = hostUiDeviceId();
-    const hostExcludedByDevFilter = Boolean(!isAllDevicesSelected() && hostId && !state.deviceFilters.includes(hostId));
-    const roomsHtml = hostExcludedByDevFilter
-      ? ""
-      : renderRoomsListSectionMarkup({
-          rooms: state.rooms,
-          activeRoomId: state.activeRoomId,
-          scope: state.listScope,
-          searchQuery: state.searchQuery,
-          formatRelativeTime: formatCompactSidebarTime,
-          copy: roomCopy(),
-          icons: ICONS,
-        });
+    Array.isArray(state.stats?.projectGroups) &&
+    state.stats.projectGroups.length > 0;
+  const pinnedBotsHtml = renderPinnedBotsSectionMarkup({
+    restrictToProjectFilters: !isAllProjectsSelected(),
+  });
+  const hostId = hostUiDeviceId();
+  const hostExcludedByDevFilter = Boolean(!isAllDevicesSelected() && hostId && !state.deviceFilters.includes(hostId));
+  const roomsHtml = hostExcludedByDevFilter
+    ? ""
+    : renderRoomsListSectionMarkup({
+        rooms: state.rooms,
+        activeRoomId: state.activeRoomId,
+        scope: state.listScope,
+        searchQuery: state.searchQuery,
+        formatRelativeTime: formatCompactSidebarTime,
+        copy: roomCopy(),
+        icons: ICONS,
+      });
   if (state.listScope === "groups") {
     return roomsHtml;
   }
@@ -19577,39 +19592,8 @@ function renderSessionListMarkup() {
   if (useProjectSections) {
     const filtered = getFilteredSessions({ pinSortMode: "global" });
     const rawProjectGroups = Array.isArray(state.stats?.projectGroups) ? [...state.stats.projectGroups] : [];
-    const botsByGroup = new Map();
     const botBoundSessionIds = new Set();
-    const groupKeyByNorm = new Map();
-    for (const g of rawProjectGroups) {
-      if (!g || g.isUngrouped) continue;
-      const np = normalizeWorkspacePathKey(g.path || "");
-      const nk = normalizeWorkspacePathKey(g.key || "");
-      if (np) groupKeyByNorm.set(np, g.key);
-      if (nk) groupKeyByNorm.set(nk, g.key);
-    }
     for (const bot of sidebarBots) {
-      const normBot = normalizeWorkspacePathKey(bot.defaultCwd || "");
-      if (!normBot) continue;
-      let targetKey = matchBotProjectGroupKey(bot, rawProjectGroups);
-      if (!targetKey) {
-        targetKey = groupKeyByNorm.get(normBot) || normBot;
-        if (!rawProjectGroups.some((g) => g && g.key === targetKey)) {
-          rawProjectGroups.push({
-            key: targetKey,
-            path: bot.defaultCwd,
-            name: botProjectLabel(bot.defaultCwd),
-            isUngrouped: false,
-            totalCount: 0,
-            runningCount: 0,
-            waitingCount: 0,
-            activeCount: 0,
-            _syntheticBotGroup: true,
-          });
-          groupKeyByNorm.set(normBot, targetKey);
-        }
-      }
-      if (!botsByGroup.has(targetKey)) botsByGroup.set(targetKey, []);
-      botsByGroup.get(targetKey).push(bot);
       if (bot.runtime?.engine && bot.runtime?.sessionId) {
         botBoundSessionIds.add(`${bot.runtime.engine}:${bot.runtime.sessionId}`);
       }
@@ -19649,8 +19633,6 @@ function renderSessionListMarkup() {
     const hasClientFilter =
       !isAllEnginesSelected() || state.runningOnly || Boolean(state.statusFilter) || state.hiddenSessionIds.size > 0;
     const filteredGroups = rawProjectGroups.filter((g) => {
-      const groupBots = botsByGroup.get(g.key) || [];
-      if (groupBots.length > 0) return true;
       if (g.totalCount <= 0) return false;
       const items = byGroup.get(g.key) || [];
       if (hasClientFilter) return items.length > 0;
@@ -19708,7 +19690,6 @@ function renderSessionListMarkup() {
 
     const groupHtml = groups
       .map((g) => {
-        const groupBots = botsByGroup.get(g.key) || [];
         const rawItems = byGroup.get(g.key) || [];
         const items = anchorActive && hasExistingSessionAnchor
           ? sortSessionsByPinScope(anchorOrderedSessionsForView(rawItems), { includeProjectScope: true })
@@ -19725,7 +19706,7 @@ function renderSessionListMarkup() {
         const grpRunningCount = Number(g.runningCount || 0);
         const grpWaitingCount = Number(g.waitingCount || 0);
         const grpActiveCount = g.activeCount !== undefined ? Number(g.activeCount || 0) : grpRunningCount + grpWaitingCount;
-        const defaultOpen = state.projectsDefaultCollapsed ? false : groupBots.length > 0 || visibleItems.length > 0 || grpActiveCount > 0;
+        const defaultOpen = state.projectsDefaultCollapsed ? false : visibleItems.length > 0 || grpActiveCount > 0;
         const isOpen = state.expandedProjects.has(g.key)
           ? Boolean(state.expandedProjects.get(g.key))
           : anchorProjectGroupOpenState(g.key, defaultOpen);
@@ -19734,7 +19715,7 @@ function renderSessionListMarkup() {
         const sessionTotal = hasClientFilter
           ? items.length
           : Math.max(items.length, Math.max(0, (g.totalCount || 0) - liftedInGroup));
-        const effectiveTotal = sessionTotal + groupBots.length;
+        const effectiveTotal = sessionTotal;
         const remaining = Math.max(0, sessionTotal - visibleItems.length);
         const isLoading = state.loadingProjectKey === g.key;
         const remTpl = (wbCopy().remainingCount || "{n} more").replace("{n}", String(remaining));
@@ -19797,7 +19778,6 @@ function renderSessionListMarkup() {
             ${
               isOpen
                 ? `<div class="project-section-body">
-                    ${groupBots.map((b) => renderBotSidebarRowMarkup(b, { inProjectGroup: true })).join("")}
                     ${visibleItems.map((s) => renderSessionItemMarkup(s, { inProjectGroup: !g.isUngrouped })).join("")}
                     ${
                       remaining > 0 || isLoading
@@ -25444,6 +25424,17 @@ function tryPatchSessionListInPlace(listEl, nextHtml) {
   const nextHasSentinel = Boolean(nextRoot.querySelector("#session-list-sentinel"));
   if (curHasSentinel !== nextHasSentinel) return false;
 
+  const curPinned = listEl.querySelector(".pinned-bots-section");
+  const nextPinned = nextRoot.querySelector(".pinned-bots-section");
+  if (Boolean(curPinned) !== Boolean(nextPinned)) return false;
+  if (curPinned && nextPinned && curPinned.outerHTML !== nextPinned.outerHTML) return false;
+
+  const curBotRows = Array.from(listEl.querySelectorAll("[data-bot-pin-row]")).map((el) => el.getAttribute("data-bot-id") || "");
+  const nextBotRows = Array.from(nextRoot.querySelectorAll("[data-bot-pin-row]")).map((el) => el.getAttribute("data-bot-id") || "");
+  if (curBotRows.length !== nextBotRows.length || curBotRows.some((id, idx) => id !== nextBotRows[idx])) {
+    return false;
+  }
+
   for (let i = 0; i < curSections.length; i += 1) {
     const cs = curSections[i];
     const ns = nextSections[i];
@@ -27634,6 +27625,9 @@ async function switchActiveDevice(nextDeviceId, { preserveTab = false } = {}) {
 
   if (cleanId === hostId) {
     await refreshSessionsSlice({ background: false });
+    if (!isRemoteDeviceSelected()) {
+      void refreshBotList();
+    }
   } else {
     await refreshAggregatedPeerSessions({ forceDeviceIds: [cleanId], background: false, patchAfter: true });
     void ensureDeviceContextLoaded(cleanId);
@@ -28281,38 +28275,125 @@ function scheduleExternalBotDetailPoll() {
     if (state.externalBotDetail === detail) scheduleExternalBotDetailPoll();
   }, 4000);
 }
+let manualListRefreshInFlight = null;
+
+function computeBotListSignature(bots, folders) {
+  const safeBots = Array.isArray(bots) ? bots : [];
+  const safeFolders = Array.isArray(folders) ? folders : [];
+  const bSig = safeBots
+    .map((b) =>
+      [
+        b?.botId || "",
+        b?.name || "",
+        b?.avatarState || "",
+        b?.defaultEngine || "",
+        b?.defaultCwd || "",
+        b?.folderId || "",
+        b?.sortOrder ?? "",
+        b?.enabled === false ? 0 : 1,
+        b?.online === false ? 0 : b?.online === true ? 1 : "",
+        b?.runtime?.engine || "",
+        b?.runtime?.sessionId || "",
+        b?.lastActiveAt || b?.updatedAt || 0,
+      ].join(":")
+    )
+    .join("|");
+  const fSig = safeFolders
+    .map((f) => `${f?.id || ""}:${f?.name || ""}:${f?.collapsed ? 1 : 0}:${f?.sortOrder ?? ""}`)
+    .join("|");
+  return `${bSig}##${fSig}`;
+}
+
+async function manualRefreshSessionList({ showToastOnDone = false } = {}) {
+  if (manualListRefreshInFlight) return manualListRefreshInFlight;
+  const run = (async () => {
+    const refreshBtns = Array.from(document.querySelectorAll('[data-action="refresh-session-list"]'));
+    for (const btn of refreshBtns) {
+      btn.classList.add("is-spinning");
+      btn.setAttribute("aria-busy", "true");
+    }
+    try {
+      const tasks = [
+        refreshSessionsSlice(),
+        refreshRoomsList({ silent: true }),
+      ];
+      if (!isRemoteDeviceSelected()) {
+        tasks.push(refreshBotList());
+        tasks.push(refreshPendingQuestions({ silent: true }));
+      }
+      await Promise.all(tasks);
+      if (showToastOnDone) {
+        pushToast(UI_COPY.nav.refresh || "Refresh");
+      }
+    } catch {
+      pushToast(wbCopy().errorNetwork, true);
+    } finally {
+      for (const btn of refreshBtns) {
+        btn.classList.remove("is-spinning");
+        btn.removeAttribute("aria-busy");
+      }
+    }
+  })().finally(() => {
+    manualListRefreshInFlight = null;
+  });
+  manualListRefreshInFlight = run;
+  return run;
+}
+
 async function refreshBotList() {
   const deviceId = state.activeDeviceId || state.deviceId || "";
   if (isRemoteDeviceSelected()) {
+    const hadBots = state.botList.length > 0;
     state.botList = [];
-    if (state.mobileTab === "contacts") patchSessionListOnly({ force: true });
+    if (hadBots && (state.mobileTab === "contacts" || state.mobileTab === "messages")) {
+      patchSessionListOnly({ force: true });
+    }
     return;
   }
+  const prevSig = computeBotListSignature(state.botList, state.botFolders);
+  let nextSig = prevSig;
   try {
     const res = await apiFetch("/api/ui/bots");
     if (isRemoteDeviceSelected() || (deviceId && (state.activeDeviceId || state.deviceId || "") !== deviceId)) return;
-    state.botList = res.ok && Array.isArray(res.data?.bots) ? res.data.bots : [];
-    state.botFolders = res.ok && Array.isArray(res.data?.folders) ? res.data.folders : state.botFolders;
+    if (!res.ok || !Array.isArray(res.data?.bots)) {
+      // Keep existing bots on transient errors instead of wiping them from view.
+      return;
+    }
+    state.botList = res.data.bots;
+    if (Array.isArray(res.data?.folders)) {
+      state.botFolders = res.data.folders;
+    }
+    nextSig = computeBotListSignature(state.botList, state.botFolders);
+    schedulePersistBootSnapshot();
   } catch {
     if (isRemoteDeviceSelected() || (deviceId && (state.activeDeviceId || state.deviceId || "") !== deviceId)) return;
-    state.botList = [];
+    return;
   }
-  if (state.mobileTab === "contacts" || state.mobileTab === "messages" || state.botList.some((b) => b?.runtime?.sessionId)) {
-    patchSessionListOnly({ force: true });
-    if (isContactsDetailPaneActive()) {
-      const detailEl = document.getElementById("detail-pane-region");
-      if (detailEl) {
-        detailEl.innerHTML = renderDesktopContactDetailMarkup({
-          ...buildContactsRenderProps(),
-          showBackButton: !isContactsMasterDetailActive(),
-        });
-        syncBotAvatarHosts(detailEl);
+  const listEl = document.getElementById("session-list-region");
+  const missingBotRowsInDom =
+    state.mobileTab === "messages" &&
+    state.listScope !== "groups" &&
+    !state.showArchived &&
+    state.botList.length > 0 &&
+    Boolean(listEl && !listEl.querySelector("[data-bot-pin-row]"));
+  if (nextSig !== prevSig || missingBotRowsInDom) {
+    if (state.mobileTab === "contacts" || state.mobileTab === "messages" || state.botList.some((b) => b?.runtime?.sessionId)) {
+      patchSessionListOnly({ force: true });
+      if (isContactsDetailPaneActive()) {
+        const detailEl = document.getElementById("detail-pane-region");
+        if (detailEl) {
+          detailEl.innerHTML = renderDesktopContactDetailMarkup({
+            ...buildContactsRenderProps(),
+            showBackButton: !isContactsMasterDetailActive(),
+          });
+          syncBotAvatarHosts(detailEl);
+        }
       }
     }
-  }
-  if (state.activeRoomId) {
-    syncBotAvatarHosts(document.getElementById("detail-pane-region"));
-    syncBotAvatarHosts(document.getElementById("right-pane-region"));
+    if (state.activeRoomId) {
+      syncBotAvatarHosts(document.getElementById("detail-pane-region"));
+      syncBotAvatarHosts(document.getElementById("right-pane-region"));
+    }
   }
 }
 
@@ -29569,6 +29650,14 @@ function renderSessionPaneMorePopoverMarkup() {
   return `<div class="combo-popover session-pane-more-popover" id="session-pane-more-popover" role="menu">
     <button
       type="button"
+      class="topbar-more-item"
+      data-action="refresh-session-list"
+      aria-label="${esc(UI_COPY.nav.refresh || "Refresh")}"
+    >
+      <span class="topbar-more-item-main">${ICONS.refresh}<span>${esc(UI_COPY.nav.refresh || "Refresh")}</span></span>
+    </button>
+    <button
+      type="button"
       id="list-pause-btn"
       class="topbar-more-item${paused ? " is-active" : ""}"
       data-action="toggle-list-pause"
@@ -29881,6 +29970,13 @@ function render({ skipHistorySync = false } = {}) {
                         aria-label="${esc(state.pcSidebarCollapsed ? UI_COPY.nav.expandSidebar : UI_COPY.nav.collapseSidebar)}"
                       >${ICONS.sidebar}</button>
                       <div class="session-pane-toprow-actions">
+                        <button
+                          type="button"
+                          class="btn btn-icon session-pane-refresh-btn"
+                          data-action="refresh-session-list"
+                          data-tip="${esc(UI_COPY.nav.refresh || "Refresh")}"
+                          aria-label="${esc(UI_COPY.nav.refresh || "Refresh")}"
+                        >${ICONS.refresh}</button>
                         ${sessionPaneMoreMarkup}
                         ${
                           state.capabilities?.agents
@@ -30132,7 +30228,7 @@ function render({ skipHistorySync = false } = {}) {
     let ready = false;
     let busy = false;
     const indicator = document.getElementById("pull-refresh-indicator");
-    const blocked = () => window.innerWidth > 639 || state.mobileFilterExpanded || state.tabletDrawerOpen ||
+    const blocked = () => state.mobileFilterExpanded || state.tabletDrawerOpen ||
       Boolean(document.querySelector(".is-axis-locked-x, .modal-backdrop, .drawer.is-open, [aria-modal='true']"));
     const show = (text) => {
       if (!indicator) return;
@@ -30160,9 +30256,7 @@ function render({ skipHistorySync = false } = {}) {
       show(wbCopy().pullRefreshing);
       try {
         resetProjectOrderAnchor();
-        await Promise.all([refreshSessionsSlice(), refreshRoomsList({ silent: true })]);
-      } catch {
-        pushToast(wbCopy().errorNetwork, true);
+        await manualRefreshSessionList();
       } finally {
         busy = false;
         show("");
@@ -33837,6 +33931,13 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
+  if (action === "refresh-session-list") {
+    state.sessionPaneMenuOpen = false;
+    patchSessionPaneMenuOnly();
+    await manualRefreshSessionList();
+    return;
+  }
+
   if (action === "toggle-list-pause") {
     state.listRefreshPaused = !state.listRefreshPaused;
     patchListPauseButtonOnly();
@@ -33844,6 +33945,7 @@ document.addEventListener("click", async (e) => {
       resetProjectOrderAnchor();
       flushPendingListUpdates({ force: true });
       void refreshSessionsSlice();
+      if (!isRemoteDeviceSelected()) void refreshBotList();
     }
     return;
   }
