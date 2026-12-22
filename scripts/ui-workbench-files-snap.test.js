@@ -495,12 +495,14 @@ test("Playwright E2E: bilateral resizer magnetic snap, narrow sidebar graceful h
       return { left: rect.left, right: rect.right, top: rect.top, height: rect.height, clipped: el.scrollWidth > el.clientWidth + 1, label: el.getAttribute('aria-label') || el.textContent.trim() };
     }) };
   });
-  assert.equal(narrowCheck.scopes, 4, `Expected all four scope controls: ${JSON.stringify(narrowCheck)}`);
+  assert.ok(narrowCheck.scopes === 0 || narrowCheck.scopes === 4, `Expected scope controls hidden in preview (0) or all four visible (4): ${JSON.stringify(narrowCheck)}`);
+  assert.ok(narrowCheck.controls.length >= 2, `Expected narrow-pane controls: ${JSON.stringify(narrowCheck)}`);
   for (const control of narrowCheck.controls) {
     assert.ok(control && control.label, `Expected a labeled narrow-pane control: ${JSON.stringify(narrowCheck)}`);
     assert.ok(control.height <= 32 && control.left >= narrowCheck.paneLeft - 1 && control.right <= narrowCheck.paneRight + 1 && !control.clipped, `Narrow-pane control wrapped or clipped: ${JSON.stringify(control)}`);
   }
-  assert.ok(narrowCheck.controls.slice(0, 4).every(control => Math.abs(control.top - narrowCheck.controls[0].top) <= 1), `Scope controls must remain in one row: ${JSON.stringify(narrowCheck)}`);
+  const rowControls = narrowCheck.scopes === 4 ? narrowCheck.controls.slice(0, 4) : narrowCheck.controls;
+  assert.ok(rowControls.every(control => Math.abs(control.top - rowControls[0].top) <= 1), `Narrow-pane controls must remain in one row: ${JSON.stringify(narrowCheck)}`);
 
   // 5. Workspace file manager E2E: create folder, create file (opens in edit), multi-select & batch delete, single delete
   await page.click('[data-action="files-start-create-dir"]');

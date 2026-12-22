@@ -709,6 +709,8 @@ async def run_all():
                         await page.set_viewport_size({"width": vw, "height": vh})
                         await page.goto(session_url, wait_until="load")
                         await page.wait_for_selector("#permission-region", timeout=10000, state="attached")
+                        await page.wait_for_selector(".turn, #composer-input", timeout=10000, state="attached")
+                        await page.wait_for_timeout(180)
                         long_cmd = "\\n".join([f"echo step_{i:02d} --arg=abcdefghijklmnopqrstuvwxyz0123456789" for i in range(1, 46)])
                         await page.evaluate("""(cmd) => {
                             const region = document.getElementById('permission-region');
@@ -730,6 +732,28 @@ async def run_all():
                             region.querySelector('.permission-meta').textContent = cmd;
                         }""", long_cmd)
                         await page.wait_for_timeout(60)
+                        has_meta = await page.evaluate("() => Boolean(document.querySelector('#permission-region .permission-meta'))")
+                        if not has_meta:
+                            await page.evaluate("""(cmd) => {
+                                const region = document.getElementById('permission-region');
+                                if (!region) throw new Error('missing #permission-region');
+                                region.innerHTML = [
+                                  '<div class="permission-banner" data-perm-id="perm_long_98">',
+                                  '  <div class="permission-head">',
+                                  '    <span class="permission-tag">权限请求</span>',
+                                  '    <span class="permission-kind">execute</span>',
+                                  '  </div>',
+                                  '  <div class="permission-title">Run long shell command</div>',
+                                  '  <pre class="permission-meta"></pre>',
+                                  '  <div class="permission-actions">',
+                                  '    <button type="button" class="btn btn-gold" data-test-perm="allow">允许一次</button>',
+                                  '    <button type="button" class="btn btn-danger" data-test-perm="deny">拒绝</button>',
+                                  '  </div>',
+                                  '</div>'
+                                ].join('');
+                                region.querySelector('.permission-meta').textContent = cmd;
+                            }""", long_cmd)
+                            await page.wait_for_timeout(60)
                         metrics = await page.evaluate("""() => {
                             const meta = document.querySelector('#permission-region .permission-meta');
                             const banner = document.querySelector('#permission-region .permission-banner');

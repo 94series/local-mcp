@@ -27559,6 +27559,7 @@ function renderSessionPaneMorePopoverMarkup() {
   const paused = Boolean(state.listRefreshPaused);
   const pauseLabel = paused ? UI_COPY.session.resumeRefresh || "Resume refresh" : UI_COPY.session.pauseRefresh || "Pause refresh";
   const batchLabel = state.batchMode ? UI_COPY.session.batchDone || "Done" : UI_COPY.session.batchSelect || "Select";
+  const templatesLabel = roomCopy().templatesTitle || "Bot Templates";
   return `<div class="combo-popover session-pane-more-popover" id="session-pane-more-popover" role="menu">
     <button
       type="button"
@@ -27568,6 +27569,14 @@ function renderSessionPaneMorePopoverMarkup() {
       aria-label="${esc(pauseLabel)}"
     >
       <span class="topbar-more-item-main">${paused ? ICONS.play : ICONS.pause}<span>${esc(pauseLabel)}</span></span>
+    </button>
+    <button
+      type="button"
+      class="topbar-more-item"
+      data-action="room-open-templates-modal"
+      aria-label="${esc(templatesLabel)}"
+    >
+      <span class="topbar-more-item-main">${ICONS.sliders || ""}<span>${esc(templatesLabel)}</span></span>
     </button>
     <button
       type="button"
