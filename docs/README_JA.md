@@ -50,6 +50,20 @@
 https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md を読み込み、この端末に LocalMCP を自動導入・設定（固定 URL 含む）して起動してください
 ```
 
+- **CLI ワンコマンド起動**（Node >= 24 を自動検出し、未導入・旧版なら検証済み公式ポータブル版を `~/.local-mcp/node/` に自動導入、管理者権限不要）：
+
+```powershell
+# Windows (PowerShell)
+irm https://localmcp.net/cli.ps1 | iex
+```
+
+```sh
+# macOS / Linux
+curl -fsSL https://localmcp.net/cli.sh | sh
+```
+
+  <sub>中国ミラー予備：<code>irm https://dl-cn.localmcp.quietphoenix.top/scripts/cli.ps1 | iex</code> · <code>curl -fsSL https://dl-cn.localmcp.quietphoenix.top/scripts/cli.sh | sh</code> · GitHub Raw：<code>https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/cli.{ps1,sh}</code></sub>
+
 - **CLI・ヘッドレスサーバー（Node >= 24）**：`npx localmcp-cli`（[CLI_JA.md](CLI_JA.md)）· [AI ドキュメント（`llms.txt`）](https://localmcp.net/llms.txt) · [GitHub Releases & SHA-256](https://github.com/ssesweb/local-mcp/releases/latest)
 
 ## 3ステップ導入ガイド

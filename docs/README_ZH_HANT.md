@@ -50,6 +50,20 @@
 閱讀 https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md ，為目前裝置自動安裝、設定（含固定網址）並啟動 LocalMCP
 ```
 
+- **一鍵啟動命令列**（自動偵測 Node >= 24；缺失或過舊自動下載並校驗官方可攜版至使用者目錄 `~/.local-mcp/node/`，無需系統管理員權限）：
+
+```powershell
+# Windows（PowerShell）
+irm https://localmcp.net/cli.ps1 | iex
+```
+
+```sh
+# macOS / Linux
+curl -fsSL https://localmcp.net/cli.sh | sh
+```
+
+  <sub>國內加速備用：<code>irm https://dl-cn.localmcp.quietphoenix.top/scripts/cli.ps1 | iex</code> · <code>curl -fsSL https://dl-cn.localmcp.quietphoenix.top/scripts/cli.sh | sh</code> · GitHub Raw：<code>https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/cli.{ps1,sh}</code></sub>
+
 - **命令列與無頭伺服器（Node >= 24）**：`npx localmcp-cli`（[CLI_ZH.md](CLI_ZH.md)）· [AI 文件（`llms.txt`）](https://localmcp.net/llms.txt) · [GitHub Releases & SHA-256](https://github.com/ssesweb/local-mcp/releases/latest)
 
 ## 三步快速接入

@@ -50,6 +50,20 @@
 https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md 문서를 읽고 이 기기에 LocalMCP를 자동 설치·설정(고정 주소 포함)하고 시작해 주세요
 ```
 
+- **CLI 한 줄 실행** (Node >= 24 자동 확인, 없거나 구버전이면 검증된 포터블 Node를 `~/.local-mcp/node/`에 자동 설치, 관리자 권한 불필요):
+
+```powershell
+# Windows (PowerShell)
+irm https://localmcp.net/cli.ps1 | iex
+```
+
+```sh
+# macOS / Linux
+curl -fsSL https://localmcp.net/cli.sh | sh
+```
+
+  <sub>중국 미러 대체: <code>irm https://dl-cn.localmcp.quietphoenix.top/scripts/cli.ps1 | iex</code> · <code>curl -fsSL https://dl-cn.localmcp.quietphoenix.top/scripts/cli.sh | sh</code> · GitHub Raw: <code>https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/cli.{ps1,sh}</code></sub>
+
 - **헤드리스 CLI (Node >= 24)**: `npx localmcp-cli` ([CLI.md](CLI.md)) · [AI 문서 (`llms.txt`)](https://localmcp.net/llms.txt) · [GitHub Releases 및 SHA-256](https://github.com/ssesweb/local-mcp/releases/latest)
 
 ## 3단계 빠른 시작

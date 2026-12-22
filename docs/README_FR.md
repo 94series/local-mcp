@@ -50,6 +50,20 @@
 Lis https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md pour installer, configurer (domaine fixe inclus) et démarrer LocalMCP automatiquement sur cette machine
 ```
 
+- **Démarrage CLI en une commande** (vérifie Node >= 24, télécharge Node portable vérifié dans `~/.local-mcp/node/` si absent ou ancien, sans admin) :
+
+```powershell
+# Windows (PowerShell)
+irm https://localmcp.net/cli.ps1 | iex
+```
+
+```sh
+# macOS / Linux
+curl -fsSL https://localmcp.net/cli.sh | sh
+```
+
+  <sub>Miroir CN de secours : <code>irm https://dl-cn.localmcp.quietphoenix.top/scripts/cli.ps1 | iex</code> · <code>curl -fsSL https://dl-cn.localmcp.quietphoenix.top/scripts/cli.sh | sh</code> · GitHub Raw : <code>https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/cli.{ps1,sh}</code></sub>
+
 - **CLI Headless (Node >= 24)** : `npx localmcp-cli` ([CLI.md](CLI.md)) · [Docs IA (`llms.txt`)](https://localmcp.net/llms.txt) · [GitHub Releases & SHA-256](https://github.com/ssesweb/local-mcp/releases/latest)
 
 ## Démarrage Rapide

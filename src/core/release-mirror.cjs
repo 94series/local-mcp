@@ -10,6 +10,8 @@ const MIRROR_ROOT_FILES = new Set([
   "/version.json",
   "/scripts/install.ps1",
   "/scripts/install.sh",
+  "/scripts/cli.ps1",
+  "/scripts/cli.sh",
 ]);
 
 function hasUnsafeUrlPath(raw) {

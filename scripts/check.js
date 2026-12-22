@@ -203,7 +203,7 @@ if (existsSync(webDistDir)) {
 }
 
 if (process.platform === "win32") {
-  for (const psFile of ["scripts/install.ps1", "scripts/windows-prelogin-service.ps1", "desktop/win-uninstall-cleanup.ps1"]) {
+  for (const psFile of ["scripts/install.ps1", "scripts/cli.ps1", "scripts/windows-prelogin-service.ps1", "desktop/win-uninstall-cleanup.ps1"]) {
     if (!existsSync(psFile)) continue;
     const astRes = spawnSync(
       "powershell.exe",
@@ -451,6 +451,7 @@ for (const platform of ["win32", "darwin", "linux"]) {
     { name: "buildMacAppRelaunchScript", content: hotUpdater.buildMacAppRelaunchScript(), strictSh: true },
     { name: "buildMacUninstallScript", content: hotUpdater.buildMacUninstallScript(), strictSh: true },
     { name: "scripts/install.sh", content: readFileSync(path.resolve("scripts/install.sh"), "utf8"), strictSh: false },
+    { name: "scripts/cli.sh", content: readFileSync(path.resolve("scripts/cli.sh"), "utf8"), strictSh: true },
   ];
 
   const resolvePosixSh = () => {
