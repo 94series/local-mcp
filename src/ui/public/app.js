@@ -35159,6 +35159,7 @@ document.addEventListener("click", async (e) => {
     activePrefetchCtl?.abort();
     clearBootSnapshot(getSafeLocalStorage(), collectBootSnapshotHints());
     void clearMsgCacheForScope(msgCacheScopeForDevice());
+    try { navigator.serviceWorker?.controller?.postMessage?.({ type: "lmcp-clear-media-cache" }); } catch {}
     await apiFetch("/api/ui/logout", { method: "POST" });
     stopLiveTransport();
     abortOlderLoad();
