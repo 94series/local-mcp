@@ -136,6 +136,19 @@ test("direct messages reach an external bot and return its reply while rooms sta
     assert.ok(paired.signingSecret.length >= 32);
     assert.equal(paired.signatureHeader, "X-LocalMCP-Signature-256");
 
+    const listed = await (await fetch(`${base}/api/ui/bots`, { headers: owner })).json();
+    const listedBot = listed.bots.find((item) => item.botId === created.bot.botId);
+    assert.equal(listedBot?.name, "AtaGrok");
+    assert.equal(listedBot?.source, "bot.example");
+    assert.deepEqual(listedBot?.contactTransports, [
+      { type: "webhook", address: "https://bot.example/wake" },
+      { type: "signal_poll", address: "/api/external-bots/signal" },
+    ]);
+    const listedJson = JSON.stringify(listedBot);
+    assert.equal(listedJson.includes("receiver-bearer"), false);
+    assert.equal(listedJson.includes(paired.signingSecret), false);
+    assert.equal(listedJson.includes("bearer"), false);
+
     registry = createToolRegistry({
       config,
       auth,

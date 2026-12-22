@@ -65,7 +65,7 @@ export function createExternalBotTools({ getExternalAuthority, projectBotReply, 
 const BOT_CREATE_JSON_KEYS = new Set([
   "requestId", "name", "avatar", "description", "permissions", "transports", "email",
   "engine", "defaultEngine", "cwd", "defaultCwd", "soul", "memory",
-  "model", "defaultModel", "effort", "defaultEffort", "runtimeKind",
+  "model", "defaultModel", "effort", "defaultEffort", "runtimeKind", "source",
 ]);
 
 export function createOwnerBotTool({ getExternalBotAdapter, getBotStore = null, getSessionController = null, getAgentHub = null, agentHub = null, getOwnerId = null, onBotsChanged = null, config }) {
@@ -120,6 +120,7 @@ export function createOwnerBotTool({ getExternalBotAdapter, getBotStore = null, 
           ...(input.cwd ?? input.defaultCwd ? { defaultCwd: String(input.cwd ?? input.defaultCwd ?? "").trim() } : {}),
           ...(input.soul !== undefined ? { soul: String(input.soul) } : {}),
           ...(input.memory !== undefined ? { memory: String(input.memory) } : {}),
+          ...(typeof input.source === "string" && input.source.trim() ? { source: input.source.trim() } : {}),
           transports: hasTransports ? input.transports : [{ type: "signal_poll" }],
         };
         if (extPayload.defaultCwd && typeof config?.resolveAllowedPath === "function") {

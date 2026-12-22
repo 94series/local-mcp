@@ -16,6 +16,8 @@
 
 Bot 收到唤醒后调用 `bot_inbox_claim`，传入引用或留空以领取下一条。每次领取建议生成独立的 `claimId`；如果响应中断，使用相同 `claimId` 重试可恢复同一条任务。开始处理时调用 `bot_heartbeat` 并传入 `deliveryId`；空闲时定期调用心跳，最近两分钟内收到心跳才显示在线。完成后调用 `bot_reply`，提交 `done` 或 `failed` 和结果。没有获授相应工具权限的 Bot 不能调用该工具。
 
+通讯录会显示外部 Bot 的头像、名称、来源和对应地址。来源可在创建时选填 `source`；未填写时按唤醒方式自动推导。Webhook 只展示地址，不展示 Bearer 或签名密钥；信号轮询只展示路径 `/api/external-bots/signal`。
+
 配对完成后，所有者或本机 MCP 客户端可以直接给外部 Bot 发消息，不必先建群聊。`agent_dispatch` 的 `target` 或 `agent_notify` 的 `to_agent` 填 Bot ID 即可；也可用 `POST /api/ui/bots/<botId>/messages`。系统会写入该 Bot 的直投收件箱并按已配置的唤醒方式通知对方。调用方可带 `wait_seconds`（最多 20 秒）等待回复，或用返回的 `deliveryId` / `taskId` 再调 `agent_result` 或 `GET /api/ui/bots/<botId>/deliveries/<deliveryId>` 取回结果。
 
 全部唤醒方式失败或发送途中服务中断时，服务恢复后会检查权限并重试未领取的投递。中断时对端可能已经收到唤醒，因此同一引用可能重复出现；Bot 应使用领取接口和 `claimId` 处理重复唤醒。

@@ -53,12 +53,32 @@ test("external Bot payload preserves selected delivery order and drops unadverti
 });
 
 test("external Bot contacts do not expose local session or edit actions", () => {
-  const markup = renderMobileContactsTabMarkup({ bots: [{ botId: "remote-1", name: "Outside", runtimeKind: "external", avatar: "https://example.test/avatar.png", description: "Remote agent" }] });
+  const markup = renderMobileContactsTabMarkup({
+    bots: [{
+      botId: "remote-1",
+      name: "Outside",
+      runtimeKind: "external",
+      avatar: "https://example.test/avatar.png",
+      description: "Remote agent",
+      source: "Grok Bot",
+      contactTransports: [{ type: "webhook", address: "https://example.test/hook" }],
+    }],
+  });
   assert.match(markup, /Outside/);
   assert.match(markup, /https:\/\/example\.test\/avatar\.png/);
-  assert.match(markup, /Remote agent/);
+  assert.match(markup, /Grok Bot · Webhook/);
+  assert.match(markup, /https:\/\/example\.test\/hook/);
   assert.match(markup, /data-action="chat-bot" data-bot-id="remote-1"/);
   assert.doesNotMatch(markup, /data-action="edit-bot"/);
+  assert.doesNotMatch(markup, /private-bearer|signingSecret/);
+});
+
+test("external Bot creation keeps source optional and omits a mandatory source field", () => {
+  const caps = externalBotCapabilities(capabilities);
+  const copy = Object.fromEntries(["botName", "externalBotAvatar", "externalBotDescription", "externalBotRuntime", "externalBotExternal", "externalBotAdapters", "externalBotWebhook", "externalBotWebhookUrl", "externalBotBearer", "externalBotBearerHint", "externalBotEmail", "externalBotEmailAddress", "externalBotSignal", "externalBotTools", "externalBotCreate", "externalBotPriority", "cancelBtn", "externalBotSource"].map((key) => [key, key]));
+  const html = renderExternalBotCreate({ copy, capabilities: caps, escape: (value) => String(value) });
+  assert.doesNotMatch(html, /name="source"/);
+  assert.doesNotMatch(html, /externalBotSource/);
 });
 
 test("external Bot creation does not expose failed or expired one-time guides", () => {

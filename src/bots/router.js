@@ -11,6 +11,7 @@ import { parseConnectorEvent } from "./connectors.js";
 import { BOT_IMPORT_EXPORT_PROMPT, applyImportPlan, buildImportPlan, findBotImportSources } from "./importer.js";
 import { buildBotPreamble, engineSupportsNativeLocalMcp, resolveLocalMcpHostEndpoint } from "./cli-inject.js";
 import { sendExternalDirectMessage } from "./direct-inbox.js";
+import { attachExternalContactProfile } from "./contact-profile.js";
 
 function deliveryResult(delivery) {
   const status = delivery.status === "running" && !delivery.task_id ? "uncertain" : delivery.status;
@@ -275,12 +276,13 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
         const rawBots = store.list();
         let extMap = null;
         let extInboxMap = null;
+        let extAdapter = null;
         if (typeof getExternalBotAdapter === "function" && rawBots.some((b) => b.runtimeKind === "external")) {
           try {
-            const adapter = await getExternalBotAdapter();
-            const extList = await adapter?.listBots?.();
+            extAdapter = await getExternalBotAdapter();
+            const extList = await extAdapter?.listBots?.();
             if (Array.isArray(extList)) extMap = new Map(extList.map((item) => [item.botId, item]));
-            const inboxMap = adapter?.latestInboxStates?.();
+            const inboxMap = extAdapter?.latestInboxStates?.();
             if (inboxMap instanceof Map) extInboxMap = inboxMap;
           } catch {}
         }
@@ -303,7 +305,11 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
             Number(bot.updatedAt) || 0,
             Number(bot.createdAt) || 0
           );
-          return { ...bot, runtime, avatarState, lastActiveAt };
+          const listed = { ...bot, runtime, avatarState, lastActiveAt };
+          if (bot.runtimeKind !== "external") return listed;
+          let transports = [];
+          try { transports = typeof extAdapter?.contactTransports === "function" ? extAdapter.contactTransports(bot.botId) : []; } catch {}
+          return attachExternalContactProfile(listed, { source: bot.source, transports });
         });
         bots.sort((a, b) => (b.lastActiveAt - a.lastActiveAt) || String(a.name || "").localeCompare(String(b.name || "")) || String(a.botId || "").localeCompare(String(b.botId || "")));
         sendJson(res, 200, { ok: true, bots, folders: store.folders.list() });
@@ -443,7 +449,15 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
           const sessionKey = runtime?.engine && runtime?.sessionId ? `${runtime.engine}:${runtime.sessionId}` : "";
           const session = sessionKey ? sessionCtl?.resolveSessionTarget?.(sessionKey)?.session || null : null;
           const avatarState = mapBotRuntimeToAvatarState({ bot, runtime, delivery, session, task });
-          sendJson(res, 200, { ok: true, bot, runtime, avatarState, soul: store.readDocument(id, "SOUL.md"), memory: store.readDocument(id, "MEMORY.md"), agents: store.readDocument(id, "AGENTS.md"), automations: store.readAutomations(id), memoryTopics: store.listMemoryTopics(id), connectors: store.connectors.list(id), workers: store.workers.list(id), firstRunGreeting: bot.firstRun ? buildFirstRunGreeting(bot) : null });
+          let listedBot = bot;
+          if (bot.runtimeKind === "external" && typeof getExternalBotAdapter === "function") {
+            try {
+              const adapter = await getExternalBotAdapter();
+              const transports = typeof adapter?.contactTransports === "function" ? adapter.contactTransports(id) : [];
+              listedBot = attachExternalContactProfile(bot, { source: bot.source, transports });
+            } catch {}
+          }
+          sendJson(res, 200, { ok: true, bot: listedBot, runtime, avatarState, soul: store.readDocument(id, "SOUL.md"), memory: store.readDocument(id, "MEMORY.md"), agents: store.readDocument(id, "AGENTS.md"), automations: store.readAutomations(id), memoryTopics: store.listMemoryTopics(id), connectors: store.connectors.list(id), workers: store.workers.list(id), firstRunGreeting: bot.firstRun ? buildFirstRunGreeting(bot) : null });
           return true;
         }
         if (match[2] === "connectors" && req.method === "GET") {

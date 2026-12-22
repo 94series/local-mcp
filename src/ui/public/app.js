@@ -202,6 +202,7 @@ import {
   renderMobileMeTabMarkup,
   renderMobileQuickAddPopoverMarkup,
   resolveSelectedContactKey,
+  resolveExternalBotContactFields,
   sortBotsByRecent,
   renderDeviceTypeIconSvg,
   resolveDeviceIconKind,
@@ -28234,8 +28235,9 @@ function renderModalsMarkup() {
               showStateDot: true,
               copy: c,
             })}</span>`;
+            const externalContact = bot.runtimeKind === "external" ? resolveExternalBotContactFields(bot, c) : null;
             return bot.runtimeKind === "external"
-              ? `<div class="mobile-contact-row is-split"><button type="button" class="mobile-contact-main-btn" data-action="chat-bot" data-bot-id="${esc(bot.botId)}" ${bot.enabled === false ? "disabled" : ""}>${avatarHtml}<span class="mobile-contact-body"><span class="mobile-contact-title">${esc(bot.name || bot.botId)}</span><span class="mobile-contact-meta">${esc(c.externalBotExternal || "External Bot")} · ${esc(stateLabel)}${bot.description ? ` · ${esc(bot.description)}` : ""}</span></span></button>${state.externalBotCaps ? `<button type="button" class="btn btn-compact" data-action="open-external-bot-details" data-bot-id="${esc(bot.botId)}">${esc(c.externalBotDetails)}</button>` : ""}</div>`
+              ? `<div class="mobile-contact-row is-split"><button type="button" class="mobile-contact-main-btn" data-action="chat-bot" data-bot-id="${esc(bot.botId)}" ${bot.enabled === false ? "disabled" : ""}>${avatarHtml}<span class="mobile-contact-body"><span class="mobile-contact-title">${esc(bot.name || bot.botId)}</span><span class="mobile-contact-meta">${esc(externalContact.sourceText)}</span>${externalContact.addressText ? `<span class="mobile-contact-meta mobile-contact-address">${esc(externalContact.addressText)}</span>` : ""}</span></button>${state.externalBotCaps ? `<button type="button" class="btn btn-compact" data-action="open-external-bot-details" data-bot-id="${esc(bot.botId)}">${esc(c.externalBotDetails)}</button>` : ""}</div>`
               : `<div class="mobile-contact-row is-split"><button type="button" class="mobile-contact-main-btn" data-action="chat-bot" data-bot-id="${esc(bot.botId)}" ${bot.enabled === false ? "disabled" : ""}>${avatarHtml}<span class="mobile-contact-body"><span class="mobile-contact-title">${esc(bot.name || bot.botId)}</span><span class="mobile-contact-meta">${esc(bot.enabled === false ? c.botUnavailable || "Bot is not ready" : bot.defaultEngine ? engineLabel(bot.defaultEngine) : "Bot")} · ${esc(stateLabel)}</span></span></button><button type="button" class="btn btn-compact" data-action="edit-bot" data-bot-id="${esc(bot.botId)}">${esc(c.botEdit || "Edit Bot")}</button></div>`;
           }).join("")}</div></div>
           <div class="modal-foot"><button type="button" class="btn btn-gold" data-action="create-bot">${esc(state.externalBotCaps ? `${c.botCreate} (${c.externalBotLocal})` : c.botCreate || "Create Bot")}</button>${state.externalBotCaps ? `<button type="button" class="btn" data-action="create-external-bot">${esc(c.externalBotCreate)}</button>` : ""}</div>`}

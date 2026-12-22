@@ -181,7 +181,7 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
       return base;
     });
   }
-  function create({ botId, id = botId || randomUUID(), ownerId = "", name, avatar = "", description = "", purpose = "", templateId = "", folderId = "", sortOrder = null, firstRun = null, importedFrom = null, homeDeviceId = deviceId, defaultEngine = "", defaultModel = "", defaultEffort = "", defaultCwd = "", defaultDistillEngine = "", permissions = { engineModes: {} }, skills = [], mcpServers = [], enabled = true, guardrails = {}, runtimeKind = "local", requestId = "", configHash = "" }) {
+  function create({ botId, id = botId || randomUUID(), ownerId = "", name, avatar = "", description = "", purpose = "", templateId = "", folderId = "", sortOrder = null, firstRun = null, importedFrom = null, homeDeviceId = deviceId, defaultEngine = "", defaultModel = "", defaultEffort = "", defaultCwd = "", defaultDistillEngine = "", permissions = { engineModes: {} }, skills = [], mcpServers = [], enabled = true, guardrails = {}, runtimeKind = "local", requestId = "", configHash = "", source = "" }) {
     validId(id);
     if (homeDeviceId !== deviceId) throw new Error("Only the home device can create a bot");
     if (get(id)) throw new Error("Bot already exists");
@@ -200,6 +200,8 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
       ...(importedFrom.agent ? { agent: String(importedFrom.agent).trim().slice(0, 200) } : {}),
       ...(importedFrom.name ? { name: String(importedFrom.name).trim().slice(0, 200) } : {}),
     } : null;
+    const cleanSource = String(source || "").trim();
+    if (cleanSource && (cleanSource.length > 64 || /[\x00-\x1f\x7f]/.test(cleanSource))) throw new Error("Invalid bot source");
     if (requestId) {
       if (typeof requestId !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(requestId) || !/^[a-f0-9]{64}$/.test(String(configHash || ""))) {
         throw new Error("Invalid bot request identity");
@@ -241,6 +243,7 @@ export function createBotStore({ dataDir, deviceId, now = () => Date.now() }) {
       createdAt,
       updatedAt: createdAt,
       ...(runtimeKind === "external" ? { runtimeKind } : {}),
+      ...(cleanSource ? { source: cleanSource } : {}),
     };
     mkdirSync(dir(id));
     mkdirSync(path.join(dir(id), "memory"), { recursive: true });
