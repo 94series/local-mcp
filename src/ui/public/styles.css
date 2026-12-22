@@ -6118,6 +6118,16 @@ html.dark .md-img-fallback {
   font-size: 13.5px;
 }
 
+.wb-b-bar{display:flex;align-items:center;gap:6px;padding:5px 8px;border-bottom:1px solid var(--border);background:var(--surface);font-size:13px;flex-shrink:0}
+.wb-b-bar.is-h{justify-content:space-between;color:var(--muted)}
+.wb-b-url{flex:1;min-width:0;height:30px;padding:0 8px;border:1px solid var(--border);border-radius:3px;background:var(--bg);color:var(--fg);font-size:13px}
+.wb-b-url:focus{outline:none;border-color:var(--accent)}
+.wb-b-st{position:relative;flex:1;min-height:0;display:flex;flex-direction:column;background:var(--bg)}
+.wb-b-st.is-fb{align-items:center;justify-content:center;padding:20px}
+.wb-b-fr{width:100%;height:100%;flex:1;border:0;background:#fff}
+.wb-b-c{display:flex;flex-direction:column;align-items:center;gap:10px;max-width:400px;text-align:center;color:var(--muted);font-size:13px}
+.wb-b-u{color:var(--fg);word-break:break-all}
+
 @keyframes wb-spin {
   from {
     transform: rotate(0deg);

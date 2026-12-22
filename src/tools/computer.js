@@ -61,6 +61,9 @@ const CORE_TARGET_FIELDS = Object.freeze([
   "window_id",
   "app",
   "target",
+  "dest",
+  "line",
+  "session_id",
   "background",
   "x",
   "y",
@@ -111,6 +114,9 @@ const CORE_SCHEMA_PROPERTIES = Object.freeze({
   window_id: { type: "integer", minimum: 1 },
   app: { type: "string", minLength: 1 },
   target: { type: "string", minLength: 1 },
+  dest: { type: "string", enum: ["system", "workbench"] },
+  line: { type: "integer" },
+  session_id: { type: "string" },
   background: { type: "boolean" },
   x: { type: "integer" },
   y: { type: "integer" },
@@ -179,6 +185,15 @@ function validateMergedArgs(merged) {
   if (merged.max_results !== undefined && (!Number.isInteger(merged.max_results) || merged.max_results < 1 || merged.max_results > 1000)) {
     throw new Error("Invalid maximum result count.");
   }
+  if (merged.dest !== undefined && merged.dest !== "system" && merged.dest !== "workbench") {
+    throw new Error("Invalid dest.");
+  }
+  if (merged.line !== undefined && (!Number.isInteger(merged.line) || merged.line < 1)) {
+    throw new Error("Invalid line.");
+  }
+  if (merged.session_id !== undefined && (typeof merged.session_id !== "string" || !merged.session_id.trim())) {
+    throw new Error("Invalid session_id.");
+  }
 }
 
 function buildTargetArgs(merged) {
@@ -186,7 +201,17 @@ function buildTargetArgs(merged) {
   for (const [key, value] of Object.entries(merged)) {
     if (value === undefined) continue;
     if (key in known) continue;
-    if (key === "target" || key === "background" || key === "holdMs" || key === "restoreClipboard" || key === "tool" || key === "wait_ms") {
+    if (
+      key === "target" ||
+      key === "dest" ||
+      key === "line" ||
+      key === "session_id" ||
+      key === "background" ||
+      key === "holdMs" ||
+      key === "restoreClipboard" ||
+      key === "tool" ||
+      key === "wait_ms"
+    ) {
       continue;
     }
     known[key] = value;
@@ -273,7 +298,7 @@ export function createComputerTool({
       if (typeof merged.target !== "string" || !merged.target.trim()) {
         throw new Error("target is required for open.");
       }
-      return invoke(openTarget, { ...pick(merged, ["target", "background"]), ...pin(args) }, context);
+      return invoke(openTarget, { ...pick(merged, ["target", "dest", "line", "session_id", "title", "background"]), ...pin(args) }, context);
     }
 
     auth.requireCapability("ALLOW_GUI", config.state.allowGui, args.control_pin, context.authContext);

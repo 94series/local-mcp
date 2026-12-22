@@ -981,7 +981,7 @@ export function createUiRouter({
     }
   }
 
-  function createLiveClientMeta({ kind, transport, clientId, sessionId = "", terminalId = "", workspaceCwd = "" }) {
+  function createLiveClientMeta({ kind, transport, clientId, sessionId = "", terminalId = "", workspaceCwd = "", isOwner = true }) {
     const meta = {
       id: clientId,
       kind,
@@ -991,6 +991,7 @@ export function createUiRouter({
       p2pRouteKind: "",
       secretKey: String(config.state.secretKey || ""),
       connectionMode: config.state.connectionMode,
+      isOwner: Boolean(isOwner),
       sessionId: String(sessionId || "").trim(),
       terminalId: String(terminalId || "").trim(),
       workspaceCwd: String(workspaceCwd || "").trim(),
@@ -2128,18 +2129,22 @@ export function createUiRouter({
     }
     revokeStaleLiveClients();
     if (sseClients.size === 0 && wsClients.size === 0) return;
-    const json = JSON.stringify(event);
+    const ownerOnly = Boolean(event?.ownerOnly);
+    const outEvent = ownerOnly ? (() => { const { ownerOnly: _o, ...rest } = event; return rest; })() : event;
+    const json = JSON.stringify(outEvent);
     const sseData = `data: ${json}\n\n`;
     const isShellTargetEvent =
-      (event?.type === "shell_output" || event?.type === "shell_exit") && Boolean(event?.shellId);
+      (outEvent?.type === "shell_output" || outEvent?.type === "shell_exit") && Boolean(outEvent?.shellId);
 
     for (const meta of Array.from(wsClients.values())) {
-      if (isShellTargetEvent && meta.terminalId && meta.terminalId !== event.shellId) continue;
-      sendToLiveClient(meta, event, sseData, json);
+      if (ownerOnly && !meta.isOwner) continue;
+      if (isShellTargetEvent && meta.terminalId && meta.terminalId !== outEvent.shellId) continue;
+      sendToLiveClient(meta, outEvent, sseData, json);
     }
     for (const meta of Array.from(sseClients.values())) {
-      if (isShellTargetEvent && meta.terminalId && meta.terminalId !== event.shellId) continue;
-      sendToLiveClient(meta, event, sseData, json);
+      if (ownerOnly && !meta.isOwner) continue;
+      if (isShellTargetEvent && meta.terminalId && meta.terminalId !== outEvent.shellId) continue;
+      sendToLiveClient(meta, outEvent, sseData, json);
     }
   }
 
@@ -6925,6 +6930,7 @@ export function createUiRouter({
         sessionId: subscribedSessionId,
         terminalId: subscribedTerminalId,
         workspaceCwd: subscribedWorkspaceCwd,
+        isOwner: Boolean(isOwner && !peerContext && !peerAuth && !internalP2pAuth),
       });
       sseClients.set(res, meta);
       sseClientsById.set(clientId, meta);
@@ -7232,6 +7238,7 @@ export function createUiRouter({
       sessionId: subscribedSessionId,
       terminalId: subscribedTerminalId,
       workspaceCwd: subscribedWorkspaceCwd,
+      isOwner: Boolean(!peerContext && wsAuth.authenticated && wsAuth.session?.kind !== "peer" && !wsPeerAuth),
     });
 
     const ws = acceptWebSocketUpgrade(req, socket, head, {
@@ -7316,6 +7323,7 @@ export function createUiRouter({
       sessionId: subscribedSessionId,
       terminalId: subscribedTerminalId,
       workspaceCwd: subscribedWorkspaceCwd,
+      isOwner: false,
     });
     wsClients.set(virtualWs, meta);
 

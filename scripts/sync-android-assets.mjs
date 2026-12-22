@@ -97,8 +97,16 @@ export async function syncAndroidAssets({
     if (!fs.existsSync(connectSrc)) {
       throw new Error(`Missing Android shell onboarding page: ${connectSrc}`);
     }
-    const connectSize = copyFileEnsured(connectSrc, path.join(stageDir, "connect.html"));
-    recordCopied("connect.html", connectSize);
+    const connectCompact = fs
+      .readFileSync(connectSrc, "utf8")
+      .replace(/\r\n/g, "\n")
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .join("\n");
+    const connectBuf = Buffer.from(connectCompact, "utf8");
+    fs.writeFileSync(path.join(stageDir, "connect.html"), connectBuf);
+    recordCopied("connect.html", connectBuf.length, connectBuf);
 
     for (const rel of BUNDLED_DIST_ASSETS) {
       const src = path.join(publicDistDir, rel);

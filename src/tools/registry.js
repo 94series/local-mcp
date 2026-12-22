@@ -80,6 +80,7 @@ export function createToolRegistry({
   projectBotReply = null,
   replyTicketStore = null,
   onReplyTicketsChanged = null,
+  broadcastEvent = null,
 }) {
   const resolveLoadedHub = () =>
     typeof getLoadedAgentHub === "function" ? getLoadedAgentHub() : agentHub;
@@ -92,6 +93,7 @@ export function createToolRegistry({
     getToolMeta: (authContext) => getToolMetaImpl(authContext),
     onToolsChanged,
     peerGateway,
+    broadcastEvent,
   });
   const diagTools = createDiagnosticsTools({ config, auth });
   const fsTools = createFilesystemTools({ config, auth });

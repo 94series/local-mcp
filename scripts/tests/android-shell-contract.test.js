@@ -378,7 +378,8 @@ test("sync-android-assets.mjs produces complete offline web shell payload inside
   assert.match(stylesCss, /--safe-bottom/);
   const navHelpers = readRepoFile("src/ui/public/mobile-nav-helpers.js");
   assert.match(navHelpers, /ANDROID_EDGE_GUARD_PX\s*=\s*20/);
-  assert.ok(result.totalBytes < 3 * 1024 * 1024, `Embedded web payload unexpectedly large: ${result.totalBytes} bytes`);
+  // Relaxed from 3 MiB to 10 MiB per user decision on 2026-12-22.
+  assert.ok(result.totalBytes < 10 * 1024 * 1024, `Embedded web payload unexpectedly large: ${result.totalBytes} bytes`);
 });
 
 test("Server supports Android appassets.androidplatform.net CORS, 30-day sliding Bearer renewal, and WS token auth", async (t) => {

@@ -1,11 +1,11 @@
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { childEnvironment, platformLabel } from "../core/config.js";
+import { childEnvironment, isSensitiveReadOnlyPath, platformLabel } from "../core/config.js";
 import { buildDefaultHints, discoverLocalSkills, loadGuideState } from "../core/context-discovery.js";
 import { CONTROL_SECURITY_SCHEMES, okResult, toolMeta, truncateText } from "../core/protocol.js";
 import { buildRemoteWorkbenchLinks } from "../core/remote-links.js";
@@ -1007,6 +1007,7 @@ export function createSystemTools({
   getToolMeta = null,
   onToolsChanged = null,
   peerGateway = null,
+  broadcastEvent = null,
   execFileFn = execFileAsync,
   runPowerShellFn = runPowerShell,
 }) {
@@ -1637,6 +1638,10 @@ $bitmap.Dispose()
         type: "object",
         properties: {
           target: { type: "string", minLength: 1 },
+          dest: { type: "string", enum: ["system", "workbench"] },
+          line: { type: "integer", minimum: 1 },
+          session_id: { type: "string", minLength: 1 },
+          title: { type: "string", maxLength: 120 },
           background: { type: "boolean" },
           control_pin: { type: "string" },
         },
@@ -1646,9 +1651,82 @@ $bitmap.Dispose()
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true, idempotentHint: false },
       _meta: toolMeta("Opening local target", "Local target opened", CONTROL_SECURITY_SCHEMES),
       async handler(args, { authContext }) {
-        auth.requireCapability("ALLOW_OPEN", config.state.allowOpen, args.control_pin, authContext);
         const rawTarget = String(args.target || "").trim();
         if (!rawTarget) throw new Error("target is required.");
+        const dest = String(args.dest || "system").trim().toLowerCase();
+        if (dest === "workbench") {
+          const kind = String(authContext?.kind || "").toLowerCase();
+          if (kind === "external-bot" || kind === "peer" || kind === "anonymous" || authContext?.readOnly) {
+            throw new Error("Workbench preview push is restricted to Owner sessions.");
+          }
+          const title = typeof args.title === "string" ? args.title.trim().slice(0, 120) : "";
+          const sessionId = typeof args.session_id === "string" ? args.session_id.trim() : "";
+          const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(rawTarget) && !/^[a-zA-Z]:[\\/]/.test(rawTarget);
+          if (hasScheme) {
+            auth.requireCapability("ALLOW_OPEN", config.state.allowOpen, args.control_pin, authContext);
+            let parsedUrl;
+            try {
+              parsedUrl = new URL(rawTarget);
+            } catch {
+              throw new Error("Invalid URL target.");
+            }
+            if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+              throw new Error(`Blocked URL protocol "${parsedUrl.protocol}". Only http: and https: are allowed.`);
+            }
+            const ev = {
+              type: "ui_open_preview",
+              ownerOnly: true,
+              kind: "url",
+              url: parsedUrl.href,
+              ...(title ? { title } : {}),
+              ...(sessionId ? { sessionId } : {}),
+              time: new Date().toISOString(),
+            };
+            broadcastEvent?.(ev);
+            const payload = { ok: true, dest: "workbench", kind: "url", target: parsedUrl.href, ...(sessionId ? { sessionId } : {}) };
+            return okResult(JSON.stringify(payload), payload);
+          }
+          auth.requireReadAuth(authContext);
+          if (isSensitiveReadOnlyPath(rawTarget)) {
+            throw new Error("Sensitive path blocked for workbench preview.");
+          }
+          const realPath = await config.resolveAllowedPath(rawTarget, { mustExist: true, accessMode: "read" });
+          if (isSensitiveReadOnlyPath(realPath)) {
+            throw new Error("Sensitive path blocked for workbench preview.");
+          }
+          const st = await stat(realPath);
+          if (!st.isFile()) {
+            throw new Error("Workbench file preview requires an existing file path.");
+          }
+          let line = 0;
+          if (args.line !== undefined) {
+            if (!Number.isInteger(args.line) || args.line < 1) {
+              throw new Error("line must be a positive integer.");
+            }
+            line = args.line;
+          }
+          const ev = {
+            type: "ui_open_preview",
+            ownerOnly: true,
+            kind: "file",
+            path: realPath,
+            ...(line ? { line } : {}),
+            ...(title ? { title } : {}),
+            ...(sessionId ? { sessionId } : {}),
+            time: new Date().toISOString(),
+          };
+          broadcastEvent?.(ev);
+          const payload = {
+            ok: true,
+            dest: "workbench",
+            kind: "file",
+            target: realPath,
+            ...(line ? { line } : {}),
+            ...(sessionId ? { sessionId } : {}),
+          };
+          return okResult(JSON.stringify(payload), payload);
+        }
+        auth.requireCapability("ALLOW_OPEN", config.state.allowOpen, args.control_pin, authContext);
         const isUrl = /^(?:https?|cursor|grok-build|vscode|antigravity|localmcp):\/\//i.test(rawTarget);
         const resolvedTarget = isUrl
           ? rawTarget

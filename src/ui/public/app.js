@@ -134,6 +134,13 @@ import {
   resolveUiLocale,
 } from "/assets/copy.js";
 import { escHtml as esc, parseFileLink, renderDiffLines, renderMarkdown, renderMarkdownInnerHtml } from "/assets/markdown.js";
+import {
+  formatBrowserTabTitle,
+  isAllowedBrowserUrl,
+  loadSavedBrowserTabs,
+  parseBrowserUrlInput,
+  renderRightBrowserMarkup,
+} from "/assets/browser-pane.js";
 import { splitAssistantMemoryCitation } from "/assets/assistant-citation.js";
 import { ensureEngineIconSprite, renderEngineIconMarkup } from "/assets/engine-icons.js";
 import { buildEnvSafeReplacement, detectPotentialSecret } from "/assets/secret-env-helpers.js";
@@ -837,13 +844,13 @@ function loadHiddenSessionSet() {
 const TOGGLED_GROUPS_STORAGE_KEY = "lmcp_ui_toggled_groups";
 
 function normalizeRightTab(raw) {
-  return raw === "files" || raw === "diff" || raw === "shell" || raw === "subagents" || raw === "replies" || raw === "launcher"
+  return raw === "files" || raw === "diff" || raw === "shell" || raw === "subagents" || raw === "replies" || raw === "browser" || raw === "launcher"
     ? raw
     : "launcher";
 }
 
 function normalizePersistedRightTab(raw) {
-  return raw === "files" || raw === "diff" || raw === "shell" || raw === "subagents" || raw === "launcher"
+  return raw === "files" || raw === "diff" || raw === "shell" || raw === "subagents" || raw === "browser" || raw === "launcher"
     ? raw
     : "launcher";
 }
@@ -1276,8 +1283,9 @@ const state = {
   rightWidth: readStoredWidth(RIGHT_W_STORAGE_KEY),
   rightPanelOpen: localStorage.getItem("lmcp_ui_right_open") === "1",
   rightTab: normalizePersistedRightTab(localStorage.getItem("lmcp_ui_right_tab") || "launcher"),
-  rightTabs: [],
+  rightTabs: loadSavedBrowserTabs(readJsonStorage("lmcp_bt", [])),
   activeRightTabId: "",
+  desktopBrowserNativeReady: false,
   launcherQuery: "",
   openCombo: "",
   openComboFromPlus: false,
@@ -3615,9 +3623,17 @@ function pushToast(message, isError = false, opts = {}) {
   }
   const id = `toast_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
   const maxVisible = Math.max(1, MAX_TOAST_COUNT - (state.uiUpdatePending ? 1 : 0));
+  const toastItem = {
+    id,
+    message: text,
+    isError: errFlag,
+    leaving: false,
+    actionLabel: typeof opts?.actionLabel === "string" ? opts.actionLabel : "",
+    onAction: typeof opts?.onAction === "function" ? opts.onAction : null,
+  };
   const { queue, evictedIds } = enqueueToastItem(
     state.toasts,
-    { id, message: text, isError: errFlag, leaving: false },
+    toastItem,
     maxVisible
   );
   for (const oldId of evictedIds) {
@@ -10303,7 +10319,24 @@ function bindDesktopEmbedBridge() {
       } catch {}
       return;
     }
+    if (msg.type === "lmcp-browser-state" && msg.tabId) {
+      const tab = (state.rightTabs || []).find((t) => t.kind === "browser" && t.id === msg.tabId);
+      if (tab) {
+        if (typeof msg.url === "string" && isAllowedBrowserUrl(msg.url)) tab.url = msg.url;
+        if (typeof msg.title === "string") tab.title = formatBrowserTabTitle(tab.url, msg.title);
+        if (typeof msg.canGoBack === "boolean") tab.bk = msg.canGoBack;
+        if (typeof msg.canGoForward === "boolean") tab.fw = msg.canGoForward;
+        if (typeof msg.error === "string") tab.err = msg.error;
+        saveBTabs();
+        if (state.rightTab === "browser" && state.activeRightTabId === tab.id && document.activeElement?.id !== "wb-b-url") patchRightPane();
+      }
+      return;
+    }
     if (msg.type === "lmcp-desktop-sync") {
+      if (msg.browserNativeReady && !state.desktopBrowserNativeReady) {
+        state.desktopBrowserNativeReady = true;
+        if (state.rightTab === "browser") patchRightPane();
+      }
       if (typeof msg.uiToken === "string" && msg.uiToken.trim()) {
         desktopEmbedUiToken = msg.uiToken.trim();
       }
@@ -13907,6 +13940,69 @@ function ensureRightFileTab({ path, relPath, name, cwd }, { activate = true } = 
   return id;
 }
 
+let browserTabSeq = 0, bvRaf = 0;
+const sendBv = (p) => IS_DESKTOP_EMBED_SHELL && postToDesktopParent({ type: "lmcp-browser-view", ...p });
+const saveBTabs = () => writeJsonStorage("lmcp_bt", (state.rightTabs || []).filter((t) => t?.kind === "browser" && isAllowedBrowserUrl(t.url)).slice(0, 6).map((t) => ({ id: t.id, url: t.url, title: t.title || "" })));
+const getBTab = () => (state.rightTabs || []).find((t) => t.kind === "browser" && t.id === state.activeRightTabId) || (state.rightTabs || []).find((t) => t.kind === "browser") || null;
+
+function openExtUrl(raw) {
+  const u = parseBrowserUrlInput(raw, { requireScheme: true });
+  if (!u) return pushToast("http/https only", true);
+  if (IS_DESKTOP_EMBED_SHELL) postToDesktopParent({ type: "lmcp-open-external", url: u });
+  else window.open(u, "_blank", "noopener,noreferrer");
+}
+
+function openBTab(raw, { title = "", openRightPanel = true, tabId = "" } = {}) {
+  const u = parseBrowserUrlInput(raw);
+  if (!u) return pushToast("http/https only", true), "";
+  if (!Array.isArray(state.rightTabs)) state.rightTabs = [];
+  let tab = (tabId && state.rightTabs.find((t) => t.kind === "browser" && t.id === tabId)) || state.rightTabs.find((t) => t.kind === "browser" && t.url === u);
+  if (tab) {
+    if (tab.url !== u) { tab.h = [...(tab.h || []).slice(0, (tab.hi || 0) + 1), u]; tab.hi = tab.h.length - 1; tab.url = u; }
+    if (title) tab.title = formatBrowserTabTitle(u, title);
+    tab.err = ""; tab.n = (tab.n || 0) + 1;
+  } else {
+    const id = `b:${Date.now().toString(36)}_${++browserTabSeq}`;
+    tab = { id, kind: "browser", url: u, title: formatBrowserTabTitle(u, title), h: [u], hi: 0, bk: false, fw: false, err: "", n: 0 };
+    state.rightTabs.push(tab);
+    const bt = state.rightTabs.filter((t) => t.kind === "browser");
+    if (bt.length > 6) { const v = bt.find((t) => t.id !== id && t.id !== state.activeRightTabId) || bt[0]; if (v) { state.rightTabs.splice(state.rightTabs.indexOf(v), 1); sendBv({ action: "close", tabId: v.id }); } }
+  }
+  state.activeRightTabId = tab.id; state.rightTab = "browser"; localStorage.setItem("lmcp_ui_right_tab", "browser");
+  if (openRightPanel) { state.rightPanelOpen = true; localStorage.setItem("lmcp_ui_right_open", "1"); if (isTabletViewport()) state.tabletDrawerOpen = false; syncRightPanelDom(); }
+  saveBTabs(); patchRightPane();
+  sendBv({ action: "navigate", tabId: tab.id, url: tab.url }); syncBv();
+  return tab.id;
+}
+
+function syncBv() {
+  if (!IS_DESKTOP_EMBED_SHELL) return;
+  if (bvRaf) cancelAnimationFrame(bvRaf);
+  bvRaf = requestAnimationFrame(() => {
+    bvRaf = 0;
+    const st = document.getElementById("wb-b-st"), tab = state.rightPanelOpen && state.rightTab === "browser" && !state.activeRoomId ? getBTab() : null;
+    const blk = state.openCombo || state.mobileTopMenuOpen || Boolean(document.querySelector(".modal-backdrop,.sheet-backdrop,.combo-popover,.ctx-menu,.session-action-menu"));
+    if (!tab || tab.err || !st || blk || state.mobileTab !== "messages" || !isElementLaidOut(st)) return sendBv({ action: "sync", visible: false, tabId: tab?.id || "" });
+    const r = st.getBoundingClientRect();
+    sendBv({ action: "sync", visible: r.width >= 20 && r.height >= 20, tabId: tab.id, url: tab.url, rect: { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) } });
+  });
+}
+
+function onPreviewPush(msg) {
+  if (!msg || isExternalContactTarget() || isRemoteDeviceSelected()) return;
+  const k = msg.kind === "file" ? "file" : msg.kind === "url" ? "url" : "";
+  const u = k === "url" ? parseBrowserUrlInput(msg.url, { requireScheme: true }) : "", fp = k === "file" ? String(msg.path || "").trim() : "";
+  if (!k || (k === "url" && !u) || (k === "file" && !fp)) return;
+  const ln = Number.isInteger(msg.line) && msg.line > 0 ? msg.line : 0, ttl = typeof msg.title === "string" ? msg.title.trim() : "";
+  const evS = String(msg.sessionId || "").trim(), curS = String(state.activeDetail?.id || state.selectedId || "").trim();
+  const match = !evS || (curS && (curS === evS || curS.endsWith(`:${evS}`) || evS.endsWith(`:${curS}`)));
+  const typing = isDrawerRightViewport() && Boolean(document.activeElement?.matches?.("textarea,input,[contenteditable]"));
+  const run = () => { if (state.mobileTab !== "messages") { state.mobileTab = "messages"; render(); } if (k === "url") openBTab(u, { title: ttl, openRightPanel: true }); else void openWorkspaceFile(fp, "", { line: ln, openRightPanel: true }); };
+  if (state.mobileTab === "messages" && !state.activeRoomId && match && !typing) return run();
+  const lbl = k === "url" ? formatBrowserTabTitle(u, ttl) : (ttl || fp.split(/[\\/]/).pop() || fp);
+  pushToast(lbl, false, { durationMs: 6000, actionLabel: wbCopy().bUrl || "Open", onAction: run });
+}
+
 function syncRightTabsInvariant() {
   if (!Array.isArray(state.rightTabs)) state.rightTabs = [];
   if (isExternalContactTarget()) {
@@ -13931,6 +14027,11 @@ function syncRightTabsInvariant() {
   if (state.rightTab === "launcher") {
     state.activeRightTabId = "";
     return;
+  }
+  if (state.rightTab === "browser") {
+    const activeB = getBTab();
+    if (activeB) { state.activeRightTabId = activeB.id; return; }
+    state.rightTab = "launcher"; state.activeRightTabId = ""; return;
   }
   if (state.rightTab === "files") {
     const activeTarget = state.openFile || state.fileLoadingTarget;
@@ -16859,6 +16960,10 @@ async function handleLiveServerMessage(msg) {
   if (msg.type === "reply_ticket_updated") {
     const k = getActiveRtKey();
     if (k && (!msg.sessionKey || msg.sessionKey === k)) void loadReplyTickets(k, { force: true });
+    return;
+  }
+  if (msg.type === "ui_open_preview") {
+    onPreviewPush(msg);
     return;
   }
   if (msg.type === "bot_templates_updated") {
@@ -23964,6 +24069,11 @@ function renderLauncherListInnerMarkup() {
     : [];
 
   const sections = [];
+  const rawLauncherQ = String(state.launcherQuery || "").trim();
+  const parsedLauncherUrl = rawLauncherQ ? parseBrowserUrlInput(rawLauncherQ) : "";
+  if (parsedLauncherUrl) {
+    sections.push(`<div class="wb-launcher-section"><button type="button" class="wb-launcher-row" data-action="launcher-open-url" data-url="${esc(parsedLauncherUrl)}"><span class="wb-launcher-row-icon">${ICONS.globe}</span><span class="wb-launcher-row-label">${esc(wb.bUrl || "Open URL")}</span><span class="wb-launcher-row-meta">${esc(parsedLauncherUrl)}</span></button></div>`);
+  }
 
   if (matchedPanels.length > 0) {
     sections.push(`
@@ -24149,6 +24259,14 @@ function renderRightPaneMarkup() {
   const bodyHtml =
     state.rightTab === "launcher"
       ? renderRightLauncherMarkup()
+      : state.rightTab === "browser"
+      ? renderRightBrowserMarkup({
+          tab: getBTab(),
+          isDesktopNative: Boolean(IS_DESKTOP_EMBED_SHELL && state.desktopBrowserNativeReady),
+          locOrigin: window.location?.origin || "",
+          wb,
+          icons: ICONS,
+        })
       : state.rightTab === "diff"
       ? renderRightDiffMarkup()
       : state.rightTab === "shell"
@@ -24188,6 +24306,10 @@ function renderRightPaneMarkup() {
             <button type="button" class="right-tab-close" data-action="right-tab-close" data-tab-id="${esc(tab.id)}" title="${esc(wb.closeTab || "Close tab")}" aria-label="${esc(wb.closeTab || "Close tab")} ${esc(meta.label)}">${ICONS.close}</button>
           </div>
         `;
+      }
+      if (tab.kind === "browser") {
+        const bLabel = tab.title || formatBrowserTabTitle(tab.url);
+        return `<div class="right-tab-item is-file-tab${isActive ? " is-active" : ""}" data-tab-id="${esc(tab.id)}"><button type="button" class="right-tab-btn${isActive ? " is-active" : ""}" data-action="right-tab-select-browser" data-tab-id="${esc(tab.id)}" title="${esc(tab.url)}">${ICONS.globe}<span class="right-tab-label">${esc(bLabel)}</span></button><button type="button" class="right-tab-close" data-action="right-tab-close" data-tab-id="${esc(tab.id)}" title="${esc(wb.closeTab || "Close tab")}">${ICONS.close}</button></div>`;
       }
       const isDirty = Boolean(
         isActive &&
@@ -24425,6 +24547,10 @@ function bindRightPanePostRender() {
           const fallback = state.rightTabs[state.rightTabs.length - 1];
           if (fallback.kind === "file") {
             void openWorkspaceFile(fallback.path, fallback.relPath, { cwdOverride: fallback.cwd });
+          } else if (fallback.kind === "browser") {
+            state.activeRightTabId = fallback.id;
+            state.rightTab = "browser";
+            patchRightPane();
           } else {
             ensureRightPanelTab(fallback.panel, { activate: true });
             patchRightPane();
@@ -24471,6 +24597,22 @@ function bindRightPanePostRender() {
       { passive: true }
     );
   }
+  const bUrlInp = document.getElementById("wb-b-url");
+  if (bUrlInp && !bUrlInp.dataset.bb) {
+    bUrlInp.dataset.bb = "1";
+    bUrlInp.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") { ev.preventDefault(); openBTab(bUrlInp.value, { tabId: getBTab()?.id || "", openRightPanel: false }); }
+    });
+  }
+  const bFrame = document.querySelector(".wb-b-fr");
+  if (bFrame && !bFrame.dataset.be) {
+    bFrame.dataset.be = "1";
+    bFrame.addEventListener("error", () => {
+      const tab = getBTab();
+      if (tab && tab.id === bFrame.dataset.bf) { tab.err = wbCopy().bExt || "External"; patchRightPane(); }
+    });
+  }
+  syncBv();
 }
 
 function patchRightPane() {
@@ -29336,15 +29478,14 @@ function renderToasts() {
     } else {
       const t = entry.toast;
       if (!el) {
-        el = document.createElement("button");
-        el.type = "button";
-        el.className = `toast-item${t.isError ? " is-error" : ""}${t.leaving ? " is-leaving" : ""}`;
+        const hasAct = Boolean(t.actionLabel && t.onAction);
+        el = document.createElement(hasAct ? "div" : "button");
+        if (!hasAct) { el.type = "button"; el.dataset.action = "dismiss-toast"; el.dataset.toastId = t.id; }
+        el.className = `toast-item${hasAct ? " is-update" : t.isError ? " is-error" : ""}${t.leaving ? " is-leaving" : ""}`;
         el.dataset.toastKey = entry.key;
-        el.dataset.action = "dismiss-toast";
-        el.dataset.toastId = t.id;
         el.setAttribute("role", t.isError ? "alert" : "status");
         el.setAttribute("aria-live", t.isError ? "assertive" : "polite");
-        el.innerHTML = `<span class="toast-dot" aria-hidden="true"></span><span class="toast-msg">${esc(t.message)}</span><span class="toast-close" aria-hidden="true">${ICONS.close}</span>`;
+        el.innerHTML = `<span class="toast-dot" aria-hidden="true"></span><span class="toast-msg">${esc(t.message)}</span>${hasAct ? `<button type="button" class="toast-action-btn" data-action="toast-run-action" data-toast-id="${esc(t.id)}">${esc(t.actionLabel)}</button>` : `<span class="toast-close" aria-hidden="true">${ICONS.close}</span>`}`;
       } else {
         el.classList.toggle("is-error", Boolean(t.isError));
         el.classList.toggle("is-leaving", Boolean(t.leaving));
@@ -33170,6 +33311,24 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
+  if (action === "launcher-open-url") { if (actionEl.dataset.url) openBTab(actionEl.dataset.url, { openRightPanel: false }); return; }
+  if (action === "right-tab-select-browser") {
+    const tab = (state.rightTabs || []).find((t) => t.kind === "browser" && t.id === actionEl.dataset.tabId);
+    if (tab) { state.activeRightTabId = tab.id; state.rightTab = "browser"; localStorage.setItem("lmcp_ui_right_tab", "browser"); patchRightPane(); }
+    return;
+  }
+  if (action === "b-bk" || action === "b-fw" || action === "b-rl") {
+    const tab = getBTab();
+    if (!tab) return;
+    const act = action === "b-bk" ? "back" : action === "b-fw" ? "forward" : "reload";
+    if (IS_DESKTOP_EMBED_SHELL && state.desktopBrowserNativeReady) return sendBv({ action: act, tabId: tab.id });
+    if (action === "b-bk" && tab.hi > 0) { tab.url = tab.h[--tab.hi]; tab.title = formatBrowserTabTitle(tab.url); }
+    else if (action === "b-fw" && tab.hi < tab.h.length - 1) { tab.url = tab.h[++tab.hi]; tab.title = formatBrowserTabTitle(tab.url); }
+    else if (action === "b-rl") tab.n = (tab.n || 0) + 1;
+    tab.err = ""; saveBTabs(); patchRightPane(); return;
+  }
+  if (action === "b-ext") { openExtUrl(actionEl.dataset.url || getBTab()?.url || ""); return; }
+
   if (action === "right-tab-close") {
     const tabId = actionEl.dataset.tabId || "";
     const idx = (state.rightTabs || []).findIndex((t) => t.id === tabId);
@@ -33177,6 +33336,10 @@ document.addEventListener("click", async (e) => {
     const closed = state.rightTabs[idx];
     const wasActive = state.rightTab !== "launcher" && state.activeRightTabId === tabId;
     state.rightTabs.splice(idx, 1);
+    if (closed.kind === "browser") {
+      saveBTabs();
+      sendBv({ action: "close", tabId });
+    }
     if (closed.kind === "file" && state.openFile?.path === closed.path) {
       cancelPendingWorkspaceFileLoad();
       wkDisposeMedia(state.openFile);
@@ -33203,6 +33366,13 @@ document.addEventListener("click", async (e) => {
       state.rightTab = "files";
       localStorage.setItem("lmcp_ui_right_tab", "files");
       await openWorkspaceFile(nextTab.path, nextTab.relPath, { cwdOverride: nextTab.cwd });
+      return;
+    }
+    if (nextTab.kind === "browser") {
+      state.activeRightTabId = nextTab.id;
+      state.rightTab = "browser";
+      localStorage.setItem("lmcp_ui_right_tab", "browser");
+      patchRightPane();
       return;
     }
     state.activeRightTabId = nextTab.id;
@@ -34752,6 +34922,14 @@ document.addEventListener("click", async (e) => {
   if (action === "dismiss-toast") {
     const tid = actionEl.dataset.toastId || "";
     if (tid) dismissToast(tid);
+    return;
+  }
+
+  if (action === "toast-run-action") {
+    const tid = actionEl.dataset.toastId || "";
+    const found = state.toasts.find((t) => t && t.id === tid);
+    if (tid) dismissToast(tid);
+    if (typeof found?.onAction === "function") found.onAction();
     return;
   }
 

@@ -430,6 +430,7 @@ const registry = createToolRegistry({
     }),
   portProxy,
   peerGateway,
+  broadcastEvent: (ev) => uiRouter?.broadcastEvent?.(ev),
   onToolsChanged: () => {
     applyHttpServerTimeouts(httpServer);
     return broadcastToolsListChanged();
