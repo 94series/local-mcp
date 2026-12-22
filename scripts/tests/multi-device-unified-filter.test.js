@@ -227,7 +227,7 @@ test("project and session keys prevent cross-device collisions for same-name pro
   assert.equal(macOnly.sessions[0].sourceDeviceId, "mac_peer_2");
 });
 
-test("cross-device project group weighted sort matches ui-db.js log2(1+count) * 0.5^(ageDays/7)", () => {
+test("cross-device project group weighted sort matches ui-db.js 3-day per-session decay and fallback", () => {
   const nowMs = Date.parse("2026-12-22T02:00:00.000Z");
   const dayMs = 24 * 60 * 60 * 1000;
   const recentHigh = { key: "mac::a", totalCount: 15, lastActiveMs: nowMs - 0.5 * dayMs, activeCount: 0, isUngrouped: false };
@@ -235,6 +235,7 @@ test("cross-device project group weighted sort matches ui-db.js log2(1+count) * 
   const activeSmall = { key: "win::c", totalCount: 1, lastActiveMs: nowMs - 5 * dayMs, activeCount: 1, isUngrouped: false };
   const ungrouped = { key: "__ungrouped__", totalCount: 99, lastActiveMs: nowMs, activeCount: 2, isUngrouped: true };
 
+  // Legacy fallback parity (without decayedCount)
   assert.ok(Math.abs(computeProjectGroupScore(recentHigh, nowMs) - dbComputeProjectGroupScore(recentHigh, nowMs)) < 1e-12);
   assert.ok(Math.abs(computeProjectGroupScore(oldHigh, nowMs) - dbComputeProjectGroupScore(oldHigh, nowMs)) < 1e-12);
 
@@ -243,6 +244,73 @@ test("cross-device project group weighted sort matches ui-db.js log2(1+count) * 
     sorted.map((g) => g.key),
     ["win::c", "mac::a", "win::b", "__ungrouped__"]
   );
+
+  // Per-session decayedCount parity across devices (active 107-session repo beats 608-session mostly-stale dump)
+  const staleDump = {
+    key: "win::quietphoenix",
+    totalCount: 608,
+    decayedCount: 9.11,
+    lastActiveMs: nowMs - 0.5 * dayMs,
+    activeCount: 0,
+    isUngrouped: false,
+  };
+  const activeRepo = {
+    key: "mac::chen_amz",
+    totalCount: 107,
+    decayedCount: 62.8,
+    lastActiveMs: nowMs - 0.2 * dayMs,
+    activeCount: 0,
+    isUngrouped: false,
+  };
+  assert.ok(Math.abs(computeProjectGroupScore(staleDump, nowMs) - dbComputeProjectGroupScore(staleDump, nowMs)) < 1e-12);
+  assert.ok(Math.abs(computeProjectGroupScore(activeRepo, nowMs) - dbComputeProjectGroupScore(activeRepo, nowMs)) < 1e-12);
+  assert.ok(computeProjectGroupScore(activeRepo, nowMs) > computeProjectGroupScore(staleDump, nowMs));
+
+  const decayedSorted = [ungrouped, staleDump, activeRepo].sort((a, b) => compareProjectGroups(a, b, nowMs));
+  assert.deepEqual(
+    decayedSorted.map((g) => g.key),
+    ["mac::chen_amz", "win::quietphoenix", "__ungrouped__"]
+  );
+
+  // mergeAggregatedDevicePayloads preserves per-group decayedCount and sums ungrouped decayedCount across devices
+  const merged = mergeAggregatedDevicePayloads(
+    [
+      {
+        deviceMeta: { sourceDeviceId: "win_1", sourceDeviceName: "Win", sourceDeviceType: "monitor", isSelf: true },
+        ok: true,
+        payload: {
+          sessions: [],
+          stats: {
+            projectGroups: [
+              { key: "c:/quietphoenix", name: "quietphoenix", path: "C:\\quietphoenix", totalCount: 608, decayedCount: 9.11, lastActiveMs: nowMs - 0.5 * dayMs, isUngrouped: false },
+              { key: "__ungrouped__", name: "", path: "", totalCount: 10, decayedCount: 3.25, lastActiveMs: nowMs - 0.5 * dayMs, isUngrouped: true },
+            ],
+          },
+        },
+      },
+      {
+        deviceMeta: { sourceDeviceId: "mac_2", sourceDeviceName: "Mac", sourceDeviceType: "laptop", isSelf: false },
+        ok: true,
+        payload: {
+          sessions: [],
+          stats: {
+            projectGroups: [
+              { key: "/Users/dev/chen_amz", name: "chen_amz", path: "/Users/dev/chen_amz", totalCount: 107, decayedCount: 62.8, lastActiveMs: nowMs - 0.2 * dayMs, isUngrouped: false },
+              { key: "__ungrouped__", name: "", path: "", totalCount: 5, decayedCount: 1.5, lastActiveMs: nowMs - 0.1 * dayMs, isUngrouped: true },
+            ],
+          },
+        },
+      },
+    ],
+    { nowMs, hostDeviceId: "win_1" }
+  );
+  assert.deepEqual(
+    merged.stats.projectGroups.map((g) => g.key),
+    ["mac_2::/users/dev/chen_amz", "win_1::c:/quietphoenix", "__ungrouped__"]
+  );
+  assert.equal(merged.stats.projectGroups[0].decayedCount, 62.8);
+  assert.equal(merged.stats.projectGroups[1].decayedCount, 9.11);
+  assert.equal(merged.stats.projectGroups[2].decayedCount, 4.75);
 });
 
 test("fetchAggregatedPeerSessions isolates slow/timed-out and failed peers while healthy peers merge incrementally", async () => {

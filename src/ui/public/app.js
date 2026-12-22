@@ -11551,11 +11551,21 @@ function anchorProjectGroupOpenState(groupKey, defaultOpen) {
 function anchorOrderedProjectGroups(rawGroups) {
   const list = Array.isArray(rawGroups) ? rawGroups : [];
   if (list.length === 0) return list;
+  const hasNamedInList = list.some((g) => !g?.isUngrouped);
   if (!Array.isArray(state.anchoredProjectOrder) || state.anchoredProjectOrder.length === 0) {
     state.anchoredProjectOrder = list.map((g) => g.key);
     return list;
   }
   const byKey = new Map(list.map((g) => [g.key, g]));
+  let matchedNamedCount = 0;
+  for (const key of state.anchoredProjectOrder) {
+    const g = byKey.get(key);
+    if (g && !g.isUngrouped) matchedNamedCount += 1;
+  }
+  if (hasNamedInList && matchedNamedCount === 0) {
+    state.anchoredProjectOrder = list.map((g) => g.key);
+    return list;
+  }
   const ordered = [];
   const seen = new Set();
   for (const key of state.anchoredProjectOrder) {
@@ -11571,7 +11581,6 @@ function anchorOrderedProjectGroups(rawGroups) {
         continue;
       }
       seen.add(g.key);
-      state.anchoredProjectOrder.push(g.key);
       ordered.push(g);
     }
   }
@@ -11579,7 +11588,21 @@ function anchorOrderedProjectGroups(rawGroups) {
     state.anchoredProjectOrder = list.map((g) => g.key);
     return list;
   }
-  return ordered;
+  const activeNamed = [];
+  const idleNamed = [];
+  const ungrouped = [];
+  for (const g of ordered) {
+    if (g?.isUngrouped) {
+      ungrouped.push(g);
+    } else if (Number(g?.activeCount || 0) > 0) {
+      activeNamed.push(g);
+    } else {
+      idleNamed.push(g);
+    }
+  }
+  const tiered = activeNamed.concat(idleNamed, ungrouped);
+  state.anchoredProjectOrder = tiered.map((g) => g.key);
+  return tiered;
 }
 
 function patchListPauseButtonOnly() {

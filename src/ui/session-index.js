@@ -8,7 +8,7 @@ import {
   stripExtendedPathPrefix,
 } from "../agents/project-grouping.js";
 import { convertCodexHistoryItems } from "./tool-normalizer.js";
-import { compareProjectGroups, parseSessionFilterValues } from "./ui-db.js";
+import { compareProjectGroups, parseSessionFilterValues, PROJECT_GROUP_SORT_HALF_LIFE_DAYS } from "./ui-db.js";
 import { extractAttachmentsFromTextMetadata, summarizeTitle } from "./sessions/io-cache.js";
 
 const DAY_MS = 86_400_000;
@@ -747,6 +747,7 @@ export function paginateSessionsIndex(
         readyCount: 0,
         errorCount: 0,
         lastActiveMs: 0,
+        decayedCount: 0,
         items: [],
       };
       groupMap.set(key, g);
@@ -755,6 +756,9 @@ export function paginateSessionsIndex(
     const st = String(s.status || "ready");
     g.totalCount += 1;
     if (ts >= recentCutoffMs) g.recentCount += 1;
+    if (ts > 0) {
+      g.decayedCount += Math.pow(0.5, Math.max(0, (nowMs - ts) / DAY_MS) / PROJECT_GROUP_SORT_HALF_LIFE_DAYS);
+    }
     if (st === "running") {
       g.runningCount += 1;
       g.activeCount += 1;
@@ -932,6 +936,7 @@ export function paginateSessionsIndex(
       errorCount: g.errorCount,
       hasMore: loadedCount < g.totalCount,
       lastActiveAt: g.lastActiveMs ? new Date(g.lastActiveMs).toISOString() : "",
+      decayedCount: Math.round(Math.max(0, Number(g.decayedCount || 0)) * 10000) / 10000,
     };
   });
 

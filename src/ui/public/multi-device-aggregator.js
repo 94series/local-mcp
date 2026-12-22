@@ -2,7 +2,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 export const DEVICE_KEY_SEP = "::";
 export const PEER_AGGREGATION_TIMEOUT_MS = 4500;
-export const PROJECT_GROUP_SORT_HALF_LIFE_DAYS = 7;
+export const PROJECT_GROUP_SORT_HALF_LIFE_DAYS = 3;
 
 export function normalizeCanonicalPath(rawPath) {
   const s = String(rawPath || "").trim().replaceAll("\\", "/");
@@ -95,6 +95,10 @@ export function toDeviceUiUrl(deviceId, rawUrl, { hostDeviceId = "", bypassPrefi
 }
 
 export function computeProjectGroupScore(group, nowMs = Date.now()) {
+  const decayedCount = Number(group?.decayedCount);
+  if (Number.isFinite(decayedCount) && decayedCount >= 0) {
+    return decayedCount > 0 ? Math.log2(1 + decayedCount) : 0;
+  }
   const totalCount = Math.max(0, Number(group?.totalCount) || 0);
   const lastActiveMs = Number(group?.lastActiveMs) || 0;
   if (totalCount <= 0 || lastActiveMs <= 0) return 0;
@@ -233,6 +237,8 @@ export function tagProjectGroupWithDevice(group, deviceMeta, fallbackLastActiveM
   const waitingCount = Number(group.waitingCount || 0);
   const activeCount =
     group.activeCount !== undefined ? Number(group.activeCount || 0) : runningCount + waitingCount;
+  const rawDecayed = group.decayedCount !== undefined ? Number(group.decayedCount) : NaN;
+  const hasDecayedCount = Number.isFinite(rawDecayed) && rawDecayed >= 0;
   return {
     ...group,
     key,
@@ -243,6 +249,7 @@ export function tagProjectGroupWithDevice(group, deviceMeta, fallbackLastActiveM
     runningCount,
     waitingCount,
     activeCount,
+    ...(hasDecayedCount ? { decayedCount: Math.round(rawDecayed * 10000) / 10000 } : {}),
     sourceDeviceId: isUngrouped ? "" : devId,
     sourceDeviceName: isUngrouped ? "" : devName,
     sourceDeviceType: isUngrouped ? "" : devType,
@@ -355,6 +362,15 @@ export function mergeAggregatedDevicePayloads(
                 Number(ungroupedAgg.lastActiveMs || 0),
                 Number(taggedGrp.lastActiveMs || 0)
               );
+              if (
+                Number.isFinite(Number(ungroupedAgg.decayedCount)) &&
+                Number.isFinite(Number(taggedGrp.decayedCount))
+              ) {
+                ungroupedAgg.decayedCount =
+                  Math.round((Number(ungroupedAgg.decayedCount) + Number(taggedGrp.decayedCount)) * 10000) / 10000;
+              } else {
+                delete ungroupedAgg.decayedCount;
+              }
               ungroupedAgg.hasMore = Boolean(ungroupedAgg.hasMore || taggedGrp.hasMore);
             }
           } else {
