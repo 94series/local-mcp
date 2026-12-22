@@ -76,18 +76,53 @@
 
 ---
 
-## 3. 本分支已落地的代码能力（不改变现有默认行为）
+## 3. 无感直连（P2P 打洞）主线：服务端 Mesh 互联 + 文件下载传输
 
-- `PUBLIC_MCP_BACKUP_URLS`（支持逗号/空白分隔多个 `http(s)` 地址，最多 8 个，热重载自动生效，自动去重并排除与 `PUBLIC_MCP_URL` 相同的 origin）。
-- `src/core/remote-links.js`：`buildRemoteWorkbenchLinks` 增量返回 `backupOrigins` / `backupPortalUrls` / `backupWorkbenchUrls` / `backupSessionUrlTemplates`；新增 `buildPublicMcpEndpointCandidates` 与 `buildRemoteSessionUrls`，保持原有字段 100% 兼容。
-- `src/server.js`：Origin 校验白名单同时放行 `PUBLIC_MCP_BACKUP_URLS` 中的 origin，避免经备用域名访问被 `403 Invalid origin` 拦截。
-- `src/core/updater-client.js`：`buildMcpRuntimeInfo` 透出 `publicMcpBackupUrls` 供诊断与客户端读取。
-- `src/ui/public/mobile-connect-helpers.js`：`parseMobileConnectInput` 支持解析 `localmcp://` URI 中的 `backupOrigins` / `altOrigins` / `fallbackOrigins` / `fallback`；新增 `collectEndpointOriginCandidates` 与 `fetchWithOriginFallback`（仅在网络错误、超时或 `502`/`503`/`504` 时自动切换下一条线路，`401`/`403`/`400`/`404` 不误切）。
-- `src/ui/public/mobile-bridge.js` & `src/ui/public/app.js`：设备记录与连接候选列表保留 `backupOrigins`，移动/内嵌端登录与会话校验失败时自动切换备用线路。
+本节与第 2 节的“公网 HTTPS 域名线路”分工明确、互补协同：
+- **云端 AI（ChatGPT / Gemini / Claude 网页端与移动端）接入**：**始终走公网 HTTPS 域名线路**（依赖第 2 节的 HK 直连、关 `ech`、备用域名、`frps`），不指望 P2P——云端模型服务端无法直接对用户内网 NAT 打洞。
+- **无感直连（P2P 打洞）统一聚焦两处，合并为同一条演进主线**：
+  1. **服务端之间互联（Mesh 设备互联不绕 Cloudflare）**
+  2. **文件下载传输（临时文件分享 `/f/<token>` + 工作台文件下载 `/remote/chat`）**
+- **产品零配置原则（用户无感）**：
+  - 默认走现有隧道零配置立即可用；隧道失败或高延迟（如 RTT `>= 250ms`）时自动静默尝试直连打洞，成功后无缝切流，直连中断时无感回退隧道。
+  - **信令严格复用现有隧道与账号/配对令牌体系**：不要求用户自建信令服务器、不暴露 STUN/ICE/端口配置表单；界面仅显示当前连接状态（如 `LAN` / `P2P` / `云端中继` + RTT）。
+
+### 3.1 与现有 Mesh 隧道转发的关系与本次补齐
+- **已有能力（`src/peers/transport.js` + `src/peers/mcp-gateway.js`）**：
+  - 已内置 4 层 Happy Eyeballs 传输引擎（`lan` → `ipv6` → `p2p_udp` → `relay`）与双向 HMAC 鉴权；跨设备工具调用与 `/api/peers/<id>/ui/*` 转发优先走 `PeerTransportManager` 活跃直连链路，直连不可用时自动走 `relay` 隧道。
+  - 信令直接复用已认证的现有隧道 WebSocket（`candidates_sync` / `ipv6_punch_req` / `udp_punch_req`），并通过 `peer_link_state` 事件向界面仅推送连接状态与 RTT。
+- **本次排查发现的国内实测卡点与已落地修复**：
+  1. **国内默认 STUN 失效**：实测原默认国内 STUN `stun.miwifi.com:3478` 超时（`2016–2521ms` 失败），`stun.qq.com:3478` / `stun.hitv.com:3478` / `stun.douyucdn.cn:18000` 均超时，`stun.l.google.com:19302` 在国内直连被屏蔽，导致 NAT 映射与锥型/对称型检测在无代理国内环境失败。现已实测验证并切换为 **`stun.chat.bilibili.com:3478`（复测 `50–69ms` 稳定返回真实国内出口 IP `14.127.7.51`）+ `stun.cdnbye.com:3478`（间歇可达，前轮 `349ms`、复测超时，仅作并行备份）+ `stun.cloudflare.com:3478` + `stun.l.google.com:19302`** 并行探测。注：本机开启代理/TUN 分流时，境外 STUN 可能返回代理出口 IP（如 `85.189.45.79`）而非直连出口 IP，排障时需留意分流规则。
+  2. **高延迟隧道不重触发打洞**：原先首次 `p2p_udp` 打洞若因临时丢包/STUN 抖动失败，之后长期停留在慢 `relay` 上，`_ensureDirectProbeTimer` 仅重试 LAN。现已在 `PeerTransportManager` 新增 `highLatencyDirectTriggerMs`（默认 `250ms`）与 `directUpgradeCooldownMs`（默认 `60s`）：当 `relay` 延迟 `>= 250ms` 或周期探活触发且冷却已过时，自动清理旧签名与过期 STUN 缓存，静默重新发起 IPv6 / `p2p_udp` 打洞升级。
+  3. **主隧道不可达时信令自救**：`PeerTransportManager`、`peerStore` 与 `PeerMcpGateway` 现支持 `backupRelayUrls` / `backupHttpUrls`（来自 `PUBLIC_MCP_BACKUP_URLS`）。主 Cloudflare 隧道超时时，信令自动切备用域名建链并随即完成直连打洞。
+
+### 3.2 与现有 WebRTC 文件分享（`/f/<token>`）及工作台下载的关系
+- **公开临时文件分享 `/f/<token>`（`src/core/file-share-p2p.js` + `src/ui/public/file-share-transport.js`）**：
+  - 已有完整的三层传输：`LAN 直连 HTTP Range` → `WebRTC RTCDataChannel（64 KB 分块 + bufferedAmountLowThreshold 背压 + 字节偏移断点续传 + SHA-256 校验）` → `隧道 HTTP Range 无缝续传回退`。
+  - **本次修复的国内短板**：下发给浏览器的 `DEFAULT_BROWSER_ICE_SERVERS`（`src/ui/webrtc/peer-session.js`）原先仅含 `stun.l.google.com` 与 `stun.cloudflare.com`，无任何国内 STUN；服务端 `IceAgent`（`src/ui/webrtc/stun-ice.js`）原串行解析 DNS 且包含失效的 `stun.miwifi.com`。本次同步补齐国内可达 STUN 并改为并发 DNS 解析，浏览器与服务端无需任何配置即可在国内正常收集 `srflx` 候选完成打洞。
+- **工作台文件下载 `/remote/chat`（`src/ui/public/app.js` + `src/ui/api.js`）**：
+  - 既有 `/remote/chat` 通过已认证 WS 自动静默协商 WebRTC DataChannel（`liveP2p`），图片预览已走 `p2pMediaFetch`；本次新增两项零配置补强：
+    1. **高延迟自动触发直连**：当隧道 WS RTT `>= 250ms` 且未处于 P2P 状态时，在 15s 冷却保护下自动触发 `scheduleWebRtcUpgrade`，无须用户手动切换。
+    2. **工作台下载优先走已建立的 P2P 通道**：点击工作台文件下载按钮（`data-p2p-file-download="1"`）且 WebRTC P2P 已活跃、文件体积 `<= 8 MB`（内联上限）时，直接经 `liveP2p.fetchViaP2p` 下载并保存（并计入 `p2pRpcCount`）；失败、超时或超限时直接静默回退原生 `<a download>` HTTP 隧道流式下载，不重复拉入内存。
+  - **Phase 2 规划（大文件 `> 8 MB` 工作台下载）**：复用 `src/core/file-share-p2p.js` 的 `streamFileOverDataChannel` 在已认证 `/remote/chat` DataChannel 上做 64 KB 流式分块传输与 HTTP `206 Range` 断点续传回退，彻底避免大文件走 Cloudflare 隧道 10s 超时或内存缓冲峰值。
 
 ---
 
-## 4. 国内用户自查清单
+## 4. 本分支已落地的代码能力（零配置、不改变现有默认行为）
+
+- **备用域名与自动切线**：
+  - `PUBLIC_MCP_BACKUP_URLS`（支持逗号/空白分隔多个 `http(s)` 地址，最多 8 个，热重载生效，自动去重并排除主 origin）。
+  - `src/core/remote-links.js`：`buildRemoteWorkbenchLinks` 增量返回 `backupOrigins` / `backupPortalUrls` / `backupWorkbenchUrls` / `backupSessionUrlTemplates`；新增 `buildPublicMcpEndpointCandidates` 与 `buildRemoteSessionUrls`。
+  - `src/server.js` 与 `src/core/updater-client.js`：Origin 校验白名单放行备用域名；`buildMcpRuntimeInfo` 透出 `publicMcpBackupUrls`。
+  - `src/ui/public/mobile-connect-helpers.js` / `mobile-bridge.js` / `app.js`：解析 `localmcp://` 备用域名，保留 `backupOrigins`，登录/校验仅在网络错误、超时或 `502`/`503`/`504` 时自动切备线（`401`/`403` 不误切）。
+- **无感直连（Mesh 互联 + 文件下载传输）国内可用化补强**：
+  - `src/peers/stun.js`、`src/ui/webrtc/stun-ice.js`、`src/ui/webrtc/peer-session.js`：替换失效 `stun.miwifi.com`，补齐国内实测可达 STUN（`stun.chat.bilibili.com:3478`、`stun.cdnbye.com:3478`）并改为并发 DNS 解析。
+  - `src/peers/transport.js`、`src/peers/store.js`、`src/peers/mcp-gateway.js`、`src/server.js`：支持 Mesh 备用中继信令切换（`backupRelayUrls` / `backupHttpUrls`），并在 `relay` 高延迟（`>= 250ms`）或周期探活时带冷却自动重试 IPv6 / `p2p_udp` 打洞。
+  - `src/ui/public/app.js`：高延迟自动触发 WebRTC 升级，工作台下载按钮优先复用活跃 WebRTC P2P 通道并静默回退 HTTP 隧道。
+
+---
+
+## 5. 国内用户自查清单
 
 1. **区分 IP 路由与域名问题**（替换测试域名）：
    ```powershell
@@ -97,10 +132,11 @@
    若仅 `104.21.32.1` 超时或两 IP 均慢，属 Cloudflare Free Anycast 国内路由问题，优先使用备用域名、局域网地址或自建 FRP。
 2. **排查 TLS / QUIC 干扰**：若浏览器卡在 `TLS handshake` 或 HTTP/3 超时，可尝试禁用浏览器 QUIC（`chrome://flags/#enable-quic`）或让站点管理员关闭 CF 的 `ECH`。
 3. **排查代理/TUN Fake-IP 冲突**：若 `nslookup` 返回 `198.18.x.x`，说明请求被本机代理软件拦截，请在规则中核实是否误分流了隧道域名或 `cloudflared` 进程。
-4. **配置双线路（服务端/CLI 管理员）**：在 `.env` 中设置：
+4. **验证国内 STUN 与直连状态**：两台已配对设备互联或 `/f/<token>` 文件下载时，界面状态胶囊会自动从 `云端中继` 升级为 `LAN` 或 `P2P 直连`；若长期停留在中继，说明所在网络为严格对称型 NAT 或 UDP 受限，系统会保持走隧道兜底。
+5. **配置双线路（服务端/CLI 管理员）**：在 `.env` 中设置：
    ```env
    PUBLIC_MCP_URL=https://mcp-node.localmcp.net/mcp
    PUBLIC_MCP_BACKUP_URLS=https://mcp-node-cn.example.com/mcp
    ```
-   重启或触发热重载后，服务端会自动在链接生成与 Origin 校验中启用备用域名。
-5. **验收复测方式**：变更线上 DNS/证书后，应同时用国内多省检测平台（或 Globalping `country=CN` 10–20 节点）复测 `localmcp.net` 与目标隧道子域名，确认 `104.21.32.1` 路径不再超时且整体成功率与延迟显著改善。
+   重启或触发热重载后，服务端会自动在链接生成、Origin 校验与 Mesh 备用信令中启用备用域名。
+6. **验收复测方式**：变更线上 DNS/证书后，应同时用国内多省检测平台（或 Globalping `country=CN` 10–20 节点）复测 `localmcp.net` 与目标隧道子域名，确认 `104.21.32.1` 路径不再超时且整体成功率与延迟显著改善。

@@ -9,7 +9,14 @@ const DEFAULT_HANDSHAKE_TIMEOUT_MS = 12_000;
 const DEFAULT_IDLE_TIMEOUT_MS = 45_000;
 
 export const DEFAULT_BROWSER_ICE_SERVERS = Object.freeze([
-  { urls: ["stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"] },
+  {
+    urls: [
+      "stun:stun.chat.bilibili.com:3478",
+      "stun:stun.cdnbye.com:3478",
+      "stun:stun.cloudflare.com:3478",
+      "stun:stun.l.google.com:19302",
+    ],
+  },
 ]);
 
 function randomIceToken(byteLen) {

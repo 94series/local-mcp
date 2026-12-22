@@ -14,10 +14,11 @@ export const STUN_ATTR_ERROR_CODE = 0x0009;
 export const STUN_ATTR_XOR_MAPPED_ADDRESS = 0x0020;
 
 export const DEFAULT_STUN_SERVERS = Object.freeze([
+  "stun.chat.bilibili.com:3478",
+  "stun.cdnbye.com:3478",
+  "stun.cloudflare.com:3478",
   "stun.l.google.com:19302",
   "stun1.l.google.com:19302",
-  "stun.cloudflare.com:3478",
-  "stun.miwifi.com:3478",
 ]);
 
 function ipv4ToBuffer(ip) {

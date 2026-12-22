@@ -4707,6 +4707,8 @@ function armNetworkGraceAlertTimer() {
   }, waitMs);
 }
 
+let lastHighLatencyWebRtcTriggerAt = 0;
+
 function recordNetworkRtt(rttMs) {
   const clean = Math.max(1, Math.round(Number(rttMs) || 0));
   const ns = state.netStats;
@@ -4716,6 +4718,18 @@ function recordNetworkRtt(rttMs) {
   ns.lastMeasuredAt = Date.now();
   clearNetworkGraceAlert({ patch: false });
   patchNetworkStatusPill();
+  if (
+    clean >= 250 &&
+    !ns.p2pActive &&
+    liveMode === "ws" &&
+    liveWebRtcEnabled &&
+    state.routePref !== "relay_only" &&
+    !liveWebRtcUpgradeTimer &&
+    Date.now() - lastHighLatencyWebRtcTriggerAt >= 15_000
+  ) {
+    lastHighLatencyWebRtcTriggerAt = Date.now();
+    scheduleWebRtcUpgrade(100);
+  }
 }
 
 function recordNetworkFailure() {
@@ -21241,7 +21255,7 @@ function renderRightFilesMarkup() {
           const maxJumpAttr = f.totalLinesExact && Number(f.totalLines) > 0 ? ` max="${Number(f.totalLines)}"` : "";
           const actionBtnHtml = f.fullPreviewAllowed
             ? `<button type="button" class="btn btn-compact" data-action="file-expand-full">${esc(wb.filesExpandFull || "Full File")}</button>`
-            : `<a class="btn btn-compact" href="${esc(f.downloadUrl)}" download="${esc(f.name)}">${ICONS.download}<span>${esc(wb.filesDownloadFull || "Download Full")}</span></a>`;
+            : `<a class="btn btn-compact" href="${esc(f.downloadUrl)}" download="${esc(f.name)}" data-p2p-file-download="1" data-file-size="${Number(f.size || 0)}">${ICONS.download}<span>${esc(wb.filesDownloadFull || "Download Full")}</span></a>`;
           sliceBarHtml = `
             <div class="wb-subbar wb-slice-bar">
               <div class="wb-slice-meta">
@@ -21286,7 +21300,7 @@ function renderRightFilesMarkup() {
             <div class="wb-file-meta">${formatTag}${esc(formatBytes(f.size))}</div>
             <div class="field-hint">${esc(hint || "Download to inspect locally")}</div>
             <div>
-              <a class="btn btn-gold" href="${esc(f.downloadUrl)}" download="${esc(f.name)}">
+              <a class="btn btn-gold" href="${esc(f.downloadUrl)}" download="${esc(f.name)}" data-p2p-file-download="1" data-file-size="${Number(f.size || 0)}">
                 ${ICONS.download}
                 <span>${esc(wb.filesDownload || "Download")}</span>
               </a>
@@ -21349,7 +21363,7 @@ function renderRightFilesMarkup() {
           }
           ${
             downloadUrl
-              ? `<a class="btn btn-icon btn-compact" href="${esc(downloadUrl)}" download="${esc(f.name)}" title="${esc(downloadLabel)}" data-tip="${esc(downloadLabel)}" aria-label="${esc(downloadLabel)}">${ICONS.download}</a>`
+              ? `<a class="btn btn-icon btn-compact" href="${esc(downloadUrl)}" download="${esc(f.name)}" data-p2p-file-download="1" data-file-size="${Number(f.size || 0)}" title="${esc(downloadLabel)}" data-tip="${esc(downloadLabel)}" aria-label="${esc(downloadLabel)}">${ICONS.download}</a>`
               : ""
           }
           ${
@@ -28774,6 +28788,57 @@ document.addEventListener("click", async (e) => {
         state.mobileDetailOpen = true;
       }
       patchDetailPaneOnly({ skipHistorySync: true });
+      return;
+    }
+  }
+  const p2pDlLink = clickTarget?.closest?.('a[data-p2p-file-download="1"]');
+  if (
+    p2pDlLink instanceof HTMLAnchorElement &&
+    e.button === 0 &&
+    !e.metaKey &&
+    !e.ctrlKey &&
+    !e.shiftKey &&
+    !e.altKey &&
+    liveP2p.isActive() &&
+    !isMobileContainerEnv()
+  ) {
+    const rawHref = p2pDlLink.getAttribute("href") || "";
+    const fileSize = Number(p2pDlLink.dataset.fileSize || 0);
+    const p2pPath = resolveP2pHttpPath(rawHref, { allowMedia: true });
+    if (p2pPath && (fileSize <= 0 || fileSize <= 8 * 1024 * 1024)) {
+      e.preventDefault();
+      const fileName = p2pDlLink.getAttribute("download") || "download";
+      void (async () => {
+        try {
+          const p2pRes = await liveP2p.fetchViaP2p(p2pPath, {
+            timeoutMs: 8000,
+            responseType: "blob",
+          });
+          if (!p2pRes?.ok || !p2pRes.blob) throw new Error(`HTTP ${p2pRes?.status || 0}`);
+          state.netStats.p2pRpcCount += 1;
+          syncNetMetricsSnapshot();
+          const objUrl = URL.createObjectURL(p2pRes.blob);
+          const a = document.createElement("a");
+          a.href = objUrl;
+          a.download = fileName;
+          a.rel = "noopener noreferrer";
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => {
+            try { URL.revokeObjectURL(objUrl); } catch {}
+          }, 4000);
+        } catch {
+          // Silent fallback to native HTTP tunnel download on P2P failure or inline limit exceeded.
+          const a = document.createElement("a");
+          a.href = resolveApiUrl(rawHref);
+          a.download = fileName;
+          a.rel = "noopener noreferrer";
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+        }
+      })();
       return;
     }
   }

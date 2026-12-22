@@ -120,6 +120,11 @@ function buildTransportPeerConfig(cred) {
     outboundToken: cred.outboundToken || "",
     hasInboundAuth: Boolean(cred.hasInboundAuth),
     relayUrl: ep.publicWsUrl || "",
+    backupRelayUrls: Array.isArray(ep.backupWsUrls)
+      ? ep.backupWsUrls
+      : Array.isArray(ep.backupHttpUrls)
+      ? ep.backupHttpUrls
+      : [],
     publicUrl: ep.publicHttpUrl || "",
     directPort: Number(ep.directPort || 0) || 0,
     directIpv6Port: Number(ep.directIpv6Port || 0) || 0,

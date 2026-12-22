@@ -608,6 +608,8 @@ function listPeerEndpointBases(peer) {
     peer?.endpoints?.publicHttpUrl,
     peer?.endpoints?.publicUrl,
     peer?.endpoints?.publicWsUrl,
+    ...(Array.isArray(peer?.endpoints?.backupHttpUrls) ? peer.endpoints.backupHttpUrls : []),
+    ...(Array.isArray(peer?.endpoints?.backupWsUrls) ? peer.endpoints.backupWsUrls : []),
   ];
   for (const item of directCandidates) {
     pushBase(item);

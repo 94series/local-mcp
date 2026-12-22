@@ -21,9 +21,10 @@ const ATTR_ICE_CONTROLLING = 0x802a;
 const STUN_FINGERPRINT_XOR = 0x5354554e;
 
 export const DEFAULT_STUN_SERVERS = Object.freeze([
-  { host: "stun.l.google.com", port: 19302 },
+  { host: "stun.chat.bilibili.com", port: 3478 },
+  { host: "stun.cdnbye.com", port: 3478 },
   { host: "stun.cloudflare.com", port: 3478 },
-  { host: "stun.miwifi.com", port: 3478 },
+  { host: "stun.l.google.com", port: 19302 },
 ]);
 
 const CRC32_TABLE = (() => {
@@ -695,21 +696,21 @@ export class IceAgent {
 
   async _startStunGathering() {
     if (this.closed || !this.udp4 || this.stunServers.length === 0) return;
-    const targets = [];
-    for (const srv of this.stunServers.slice(0, 3)) {
-      if (this.closed || this.srflxCandidate) return;
-      const host = String(srv?.host || "").trim();
-      const port = Number(srv?.port || 3478);
-      if (!host || !Number.isInteger(port) || port <= 0) continue;
-      if (net.isIPv4(host)) {
-        targets.push({ address: host, port });
-      } else {
-        try {
-          const res = await dns.promises.lookup(host, { family: 4 });
-          if (res?.address) targets.push({ address: res.address, port });
-        } catch {}
-      }
-    }
+    const settled = await Promise.allSettled(
+      this.stunServers.slice(0, 4).map(async (srv) => {
+        const host = String(srv?.host || "").trim();
+        const port = Number(srv?.port || 3478);
+        if (!host || !Number.isInteger(port) || port <= 0) return null;
+        if (net.isIPv4(host)) {
+          return { address: host, port };
+        }
+        const res = await dns.promises.lookup(host, { family: 4 });
+        return res?.address ? { address: res.address, port } : null;
+      })
+    );
+    const targets = settled
+      .filter((item) => item.status === "fulfilled" && item.value)
+      .map((item) => item.value);
     if (this.closed || this.srflxCandidate || targets.length === 0) return;
     for (const t of targets) {
       const txn = randomBytes(12);

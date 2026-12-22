@@ -19,6 +19,11 @@ import {
   fetchWithOriginFallback,
   parseMobileConnectInput,
 } from "../../src/ui/public/mobile-connect-helpers.js";
+import { DEFAULT_STUN_SERVERS as PEER_STUN_SERVERS } from "../../src/peers/stun.js";
+import { createPeerStore } from "../../src/peers/store.js";
+import { PeerTransportManager } from "../../src/peers/transport.js";
+import { DEFAULT_BROWSER_ICE_SERVERS } from "../../src/ui/webrtc/peer-session.js";
+import { DEFAULT_STUN_SERVERS as WEBRTC_STUN_SERVERS } from "../../src/ui/webrtc/stun-ice.js";
 
 test("normalizeBackupOrigins deduplicates, strips paths, rejects invalid/credentials, and excludes primary", () => {
   const out = normalizeBackupOrigins(
@@ -189,4 +194,110 @@ test("fetchWithOriginFallback fails over on network error and 504, but not on 40
   assert.equal(authRes.origin, "https://primary.localmcp.net");
   assert.equal(authRes.response.status, 401);
   assert.deepEqual(authSeen, ["https://primary.localmcp.net/api/ui/login"]);
+});
+
+test("default STUN/ICE servers prioritize live mainland CN endpoints without dead stun.miwifi.com", () => {
+  assert.equal(PEER_STUN_SERVERS.includes("stun.chat.bilibili.com:3478"), true);
+  assert.equal(PEER_STUN_SERVERS.includes("stun.cdnbye.com:3478"), true);
+  assert.equal(PEER_STUN_SERVERS.some((s) => s.includes("miwifi")), false);
+
+  const rtcHosts = WEBRTC_STUN_SERVERS.map((s) => s.host);
+  assert.equal(rtcHosts.includes("stun.chat.bilibili.com"), true);
+  assert.equal(rtcHosts.includes("stun.cdnbye.com"), true);
+  assert.equal(rtcHosts.includes("stun.miwifi.com"), false);
+
+  const browserUrls = DEFAULT_BROWSER_ICE_SERVERS.flatMap((entry) => entry.urls || []);
+  assert.equal(browserUrls.includes("stun:stun.chat.bilibili.com:3478"), true);
+  assert.equal(browserUrls.includes("stun:stun.cdnbye.com:3478"), true);
+});
+
+test("peerStore propagates PUBLIC_MCP_BACKUP_URLS and PeerTransportManager fails over relay and retries P2P on high latency", async () => {
+  const tmp = mkdtempSync(path.join(os.tmpdir(), "lmcp-peer-p2p-"));
+  try {
+    const cfg = createRuntimeConfig({
+      cwd: tmp,
+      env: {
+        PORT: "8787",
+        PUBLIC_MCP_URL: "https://mcp-node.localmcp.net/mcp",
+        PUBLIC_MCP_BACKUP_URLS: "https://mcp-node-cn.quietphoenix.top/mcp",
+      },
+    });
+    const store = createPeerStore({
+      config: cfg,
+      filePath: path.join(tmp, "peers.json"),
+    });
+    const selfInfo = store.getSelfInfo();
+    assert.deepEqual(selfInfo.endpoints.backupHttpUrls, ["https://mcp-node-cn.quietphoenix.top"]);
+    assert.deepEqual(selfInfo.endpoints.backupWsUrls, ["wss://mcp-node-cn.quietphoenix.top"]);
+
+    const mgr = new PeerTransportManager({
+      localDeviceId: "dev_alpha",
+      enableDirectListener: false,
+      enableLanDiscovery: false,
+      enableIpv6: false,
+      enableUdpPunch: false,
+      highLatencyDirectTriggerMs: 250,
+      directUpgradeCooldownMs: 60_000,
+    });
+    const peer = mgr._ensurePeerEntry(
+      {
+        deviceId: "dev_beta",
+        peerToken: "secret-peer-tok",
+        relayUrl: "wss://primary-down.localmcp.net/api/peers/ws",
+        backupRelayUrls: ["https://backup-ok.quietphoenix.top"],
+      },
+      { autoConnect: false }
+    );
+    assert.deepEqual(peer.config.backupRelayUrls, ["wss://backup-ok.quietphoenix.top/api/peers/ws"]);
+
+    const dialed = [];
+    const fakeRelayLink = {
+      tier: "relay",
+      closed: false,
+      rttSamples: [],
+      rttMs: null,
+      close() {
+        this.closed = true;
+      },
+    };
+    mgr._dialPeerWs = async (url) => {
+      dialed.push(url);
+      if (url.includes("primary-down.localmcp.net")) {
+        throw new Error("ETIMEDOUT");
+      }
+      return fakeRelayLink;
+    };
+    mgr._onLinkAuthenticated = (p, link) => {
+      p.links.set(link.tier, link);
+      p.activeLink = link;
+    };
+
+    const linked = await mgr._probeRelay(peer);
+    assert.equal(linked, fakeRelayLink);
+    assert.equal(dialed.length, 2);
+    assert.equal(dialed[0].startsWith("wss://primary-down.localmcp.net/api/peers/ws"), true);
+    assert.equal(dialed[1].startsWith("wss://backup-ok.quietphoenix.top/api/peers/ws"), true);
+
+    let upgradeCalls = 0;
+    mgr._triggerRendezvousUpgrades = async () => {
+      upgradeCalls += 1;
+    };
+    // Low latency relay sample should NOT trigger direct retry.
+    mgr._recordRttSample(peer, fakeRelayLink, 80);
+    assert.equal(upgradeCalls, 0);
+
+    // High latency relay sample (>= 250ms) resets stale punch signature and triggers direct upgrade once within cooldown.
+    peer.punchAttemptedForSig = "stale-sig";
+    mgr._recordRttSample(peer, fakeRelayLink, 420);
+    mgr._recordRttSample(peer, fakeRelayLink, 480);
+    assert.equal(upgradeCalls, 1);
+    assert.equal(peer.punchAttemptedForSig, "");
+
+    // Second high-latency sample inside cooldown should NOT spam upgrades.
+    mgr._recordRttSample(peer, fakeRelayLink, 600);
+    assert.equal(upgradeCalls, 1);
+    await mgr.close();
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 });

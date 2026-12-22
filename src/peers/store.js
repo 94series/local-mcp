@@ -149,10 +149,24 @@ export function detectTunnelInfo({ config = null, publicMcpUrl = "", tunnelMode 
   const isTemporaryTunnel = hasPublicTunnel && (explicitQuick || isQuickTunnelMode(effectiveMode) || hostMatchesTemp);
   const tunnelKind = !hasPublicTunnel ? "local" : isTemporaryTunnel ? "temporary" : "fixed";
 
+  const rawBackups = Array.isArray(config?.state?.publicMcpBackupUrls) ? config.state.publicMcpBackupUrls : [];
+  const backupHttpUrls = [];
+  const backupWsUrls = [];
+  for (const item of rawBackups) {
+    const cleanBackup = normalizeHttpOrigin(item) || stripUrlCredentialsAndSecret(item);
+    if (!cleanBackup || cleanBackup === publicOrigin || backupHttpUrls.includes(cleanBackup)) continue;
+    backupHttpUrls.push(cleanBackup);
+    const ws = httpOriginToWsUrl(cleanBackup);
+    if (ws && !backupWsUrls.includes(ws)) backupWsUrls.push(ws);
+    if (backupHttpUrls.length >= 8) break;
+  }
+
   return {
     hasPublicTunnel,
     publicHttpUrl: publicOrigin,
     publicWsUrl: httpOriginToWsUrl(publicOrigin),
+    ...(backupHttpUrls.length > 0 ? { backupHttpUrls } : {}),
+    ...(backupWsUrls.length > 0 ? { backupWsUrls } : {}),
     isTemporaryTunnel,
     tunnelKind,
   };
@@ -341,9 +355,29 @@ export function normalizeEndpoints(rawEndpoints = {}, fallbackPort = 0) {
   const directIpv6Addresses = Array.from(
     new Set(rawDirectV6.map((item) => normalizeEndpointAddress(item, directIpv6Port, "ipv6")).filter(Boolean))
   ).slice(0, 8);
+  const rawBackupHttp = Array.isArray(rawEndpoints?.backupHttpUrls) ? rawEndpoints.backupHttpUrls : [];
+  const rawBackupWs = Array.isArray(rawEndpoints?.backupWsUrls) ? rawEndpoints.backupWsUrls : [];
+  const backupHttpUrls = [];
+  const backupWsUrls = [];
+  for (const item of [...rawBackupHttp, ...rawBackupWs.map((w) => wsUrlToHttpOrigin(w))]) {
+    const origin = normalizeHttpOrigin(item);
+    if (!origin || origin === publicHttpUrl || backupHttpUrls.includes(origin)) continue;
+    backupHttpUrls.push(origin);
+    const ws = httpOriginToWsUrl(origin);
+    if (ws && ws !== publicWsUrl && !backupWsUrls.includes(ws)) backupWsUrls.push(ws);
+    if (backupHttpUrls.length >= 8) break;
+  }
+  for (const item of rawBackupWs) {
+    const ws = httpOriginToWsUrl(item);
+    if (!ws || ws === publicWsUrl || backupWsUrls.includes(ws)) continue;
+    backupWsUrls.push(ws);
+    if (backupWsUrls.length >= 8) break;
+  }
   return {
     publicWsUrl,
     ...(publicHttpUrl ? { publicHttpUrl } : {}),
+    ...(backupHttpUrls.length > 0 ? { backupHttpUrls } : {}),
+    ...(backupWsUrls.length > 0 ? { backupWsUrls } : {}),
     lanAddresses,
     ipv6Addresses,
     ...(directPort > 0 ? { directPort } : {}),
@@ -799,6 +833,12 @@ export function createPeerStore({
       endpoints: {
         publicWsUrl: tunnel.publicWsUrl,
         ...(tunnel.publicHttpUrl ? { publicHttpUrl: tunnel.publicHttpUrl } : {}),
+        ...(Array.isArray(tunnel.backupHttpUrls) && tunnel.backupHttpUrls.length > 0
+          ? { backupHttpUrls: [...tunnel.backupHttpUrls] }
+          : {}),
+        ...(Array.isArray(tunnel.backupWsUrls) && tunnel.backupWsUrls.length > 0
+          ? { backupWsUrls: [...tunnel.backupWsUrls] }
+          : {}),
         lanAddresses: net.lanAddresses,
         ipv6Addresses: net.ipv6Addresses,
         ...(directPort > 0 ? { directPort } : {}),
@@ -861,6 +901,12 @@ export function createPeerStore({
       endpoints: {
         publicWsUrl: peer.endpoints?.publicWsUrl || "",
         ...(peer.endpoints?.publicHttpUrl ? { publicHttpUrl: peer.endpoints.publicHttpUrl } : {}),
+        ...(Array.isArray(peer.endpoints?.backupHttpUrls) && peer.endpoints.backupHttpUrls.length > 0
+          ? { backupHttpUrls: [...peer.endpoints.backupHttpUrls] }
+          : {}),
+        ...(Array.isArray(peer.endpoints?.backupWsUrls) && peer.endpoints.backupWsUrls.length > 0
+          ? { backupWsUrls: [...peer.endpoints.backupWsUrls] }
+          : {}),
         lanAddresses: Array.isArray(peer.endpoints?.lanAddresses) ? [...peer.endpoints.lanAddresses] : [],
         ipv6Addresses: Array.isArray(peer.endpoints?.ipv6Addresses) ? [...peer.endpoints.ipv6Addresses] : [],
         ...(Number(peer.endpoints?.directPort) > 0 ? { directPort: Number(peer.endpoints.directPort) } : {}),
@@ -959,6 +1005,8 @@ export function createPeerStore({
       {
         publicWsUrl: endpoints?.publicWsUrl ?? prev?.endpoints?.publicWsUrl ?? "",
         publicHttpUrl: endpoints?.publicHttpUrl ?? prev?.endpoints?.publicHttpUrl ?? "",
+        backupHttpUrls: endpoints?.backupHttpUrls ?? prev?.endpoints?.backupHttpUrls ?? [],
+        backupWsUrls: endpoints?.backupWsUrls ?? prev?.endpoints?.backupWsUrls ?? [],
         lanAddresses: endpoints?.lanAddresses ?? prev?.endpoints?.lanAddresses ?? [],
         ipv6Addresses: endpoints?.ipv6Addresses ?? prev?.endpoints?.ipv6Addresses ?? [],
         directPort: endpoints?.directPort ?? prev?.endpoints?.directPort ?? 0,

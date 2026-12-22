@@ -671,6 +671,11 @@ export class PeerTransportManager extends EventEmitter {
       options.livenessTimeoutMs !== undefined ? Math.max(0, Number(options.livenessTimeoutMs) || 0) : 0;
     this.directProbeIntervalMs =
       options.directProbeIntervalMs !== undefined ? Math.max(0, Number(options.directProbeIntervalMs) || 0) : 30_000;
+    this.highLatencyDirectTriggerMs =
+      options.highLatencyDirectTriggerMs !== undefined
+        ? Math.max(0, Number(options.highLatencyDirectTriggerMs) || 0)
+        : 250;
+    this.directUpgradeCooldownMs = Math.max(5_000, Number(options.directUpgradeCooldownMs ?? 60_000) || 60_000);
     this.relayStandbyKeepaliveMs = Math.max(5_000, Number(options.relayStandbyKeepaliveMs ?? 60_000));
     this.relayStandbyMode = options.relayStandbyMode === "ondemand" ? "ondemand" : "lowfreq";
     this.udpKeepaliveMs = Math.max(0, Number(options.udpKeepaliveMs ?? 15_000));
@@ -924,6 +929,32 @@ export class PeerTransportManager extends EventEmitter {
     } else {
       relayUrl = deriveRelayWsUrl(raw?.publicUrl);
     }
+    const rawBackupRelays = Array.isArray(raw?.backupRelayUrls)
+      ? raw.backupRelayUrls
+      : Array.isArray(raw?.backupPublicUrls)
+      ? raw.backupPublicUrls
+      : [];
+    const backupRelayUrls = [];
+    for (const item of rawBackupRelays) {
+      const candidateRaw = String(item || "").trim();
+      if (!candidateRaw) continue;
+      let normalizedRelay = "";
+      try {
+        const parsedBackup = new URL(candidateRaw);
+        normalizedRelay =
+          !parsedBackup.pathname || parsedBackup.pathname === "/"
+            ? deriveRelayWsUrl(candidateRaw)
+            : parsedBackup.protocol === "http:" || parsedBackup.protocol === "https:"
+            ? deriveRelayWsUrl(candidateRaw)
+            : candidateRaw;
+      } catch {
+        normalizedRelay = deriveRelayWsUrl(candidateRaw);
+      }
+      if (normalizedRelay && normalizedRelay !== relayUrl && !backupRelayUrls.includes(normalizedRelay)) {
+        backupRelayUrls.push(normalizedRelay);
+      }
+      if (backupRelayUrls.length >= 8) break;
+    }
     return {
       deviceId,
       peerToken,
@@ -932,6 +963,7 @@ export class PeerTransportManager extends EventEmitter {
       hubId: String(raw?.hubId || deviceId).trim(),
       role: String(raw?.role || "peer"),
       relayUrl,
+      backupRelayUrls,
       publicUrl: String(raw?.publicUrl || "").trim(),
       lanCandidates: normalizeCandidateList(raw?.lanCandidates, raw?.directPort || 0),
       ipv6Candidates: normalizeCandidateList(raw?.ipv6Candidates, raw?.directIpv6Port || 0),
@@ -992,11 +1024,13 @@ export class PeerTransportManager extends EventEmitter {
         udpPunchPromise: null,
         stateSig: "",
         directProbeAttempt: 0,
+        lastDirectUpgradeAt: 0,
       };
       this.peers.set(cfg.deviceId, peer);
       this._syncNicTimer();
     } else {
       const prevRelay = peer.config.relayUrl || "";
+      const prevBackupRelaySig = (peer.config.backupRelayUrls || []).join(",");
       const prevLanSig = (peer.remoteLanCandidates || []).map((c) => `${c.ip}:${c.port}`).join(",");
       const prevV6Sig = (peer.remoteIpv6Candidates || []).map((c) => `${c.ip}:${c.port}`).join(",");
       const prevUdpSig = (peer.remoteUdpEndpoints || []).map((c) => `${c.ip}:${c.port}`).join(",");
@@ -1008,6 +1042,12 @@ export class PeerTransportManager extends EventEmitter {
         outboundToken: cfg.outboundToken || peer.config.outboundToken,
         hasInboundAuth: cfg.hasInboundAuth || peer.config.hasInboundAuth,
         relayUrl: cfg.relayUrl || peer.config.relayUrl,
+        backupRelayUrls:
+          Array.isArray(cfg.backupRelayUrls) && cfg.backupRelayUrls.length > 0
+            ? cfg.backupRelayUrls
+            : Array.isArray(peer.config.backupRelayUrls)
+            ? peer.config.backupRelayUrls
+            : [],
         lanCandidates: cfg.lanCandidates.length > 0 ? cfg.lanCandidates : peer.config.lanCandidates,
         ipv6Candidates: cfg.ipv6Candidates.length > 0 ? cfg.ipv6Candidates : peer.config.ipv6Candidates,
         udpEndpoints: cfg.udpEndpoints.length > 0 ? cfg.udpEndpoints : peer.config.udpEndpoints,
@@ -1020,6 +1060,7 @@ export class PeerTransportManager extends EventEmitter {
       const nextUdpSig = (peer.remoteUdpEndpoints || []).map((c) => `${c.ip}:${c.port}`).join(",");
       const endpointsChanged =
         (peer.config.relayUrl || "") !== prevRelay ||
+        (peer.config.backupRelayUrls || []).join(",") !== prevBackupRelaySig ||
         nextLanSig !== prevLanSig ||
         nextV6Sig !== prevV6Sig ||
         nextUdpSig !== prevUdpSig;
@@ -1279,6 +1320,32 @@ export class PeerTransportManager extends EventEmitter {
     }
     peer.rttWindow.push(clean);
     if (peer.rttWindow.length > 20) peer.rttWindow.shift();
+    if (link && link.tier === "relay" && !link.closed) {
+      this._maybeTriggerDirectUpgradeFromRelay(peer, link, {
+        reason: "high_latency",
+        rttMs: link.rttMs ?? clean,
+      });
+    }
+  }
+
+  _maybeTriggerDirectUpgradeFromRelay(peer, relayLink, { reason = "periodic", rttMs = null } = {}) {
+    if (!peer || !relayLink || relayLink.closed || relayLink.tier !== "relay") return false;
+    if (this.closed || peer.unpaired) return false;
+    if (peer.links.get("lan") || peer.links.get("ipv6") || peer.links.get("p2p_udp")) return false;
+    if (reason === "high_latency") {
+      if (this.highLatencyDirectTriggerMs <= 0) return false;
+      if (!Number.isFinite(Number(rttMs)) || Number(rttMs) < this.highLatencyDirectTriggerMs) return false;
+    }
+    const now = Date.now();
+    if (now - Number(peer.lastDirectUpgradeAt || 0) < this.directUpgradeCooldownMs) return false;
+    peer.lastDirectUpgradeAt = now;
+    peer.punchAttemptedForSig = "";
+    peer.ipv6AttemptedForSig = "";
+    if (this._cachedStun?.at && now - this._cachedStun.at > 15_000) {
+      this._cachedStun = { at: 0, result: null };
+    }
+    void this._triggerRendezvousUpgrades(peer, relayLink);
+    return true;
   }
 
   _resetReconnectBackoff(peer) {
@@ -1332,6 +1399,7 @@ export class PeerTransportManager extends EventEmitter {
             this._sendLanDiscovery(peer);
           }
         }
+        this._maybeTriggerDirectUpgradeFromRelay(peer, active, { reason: "periodic" });
         peer.directProbeAttempt = Math.min(attempt + 1, 6);
         scheduleNext();
       }, delayMs);
@@ -2593,7 +2661,8 @@ export class PeerTransportManager extends EventEmitter {
         const lanPromise = this._probeLanCandidates(peer);
 
         let relayPromise = Promise.resolve(null);
-        if (peer.config.relayUrl) {
+        const hasAnyRelay = Boolean(peer.config.relayUrl || (peer.config.backupRelayUrls && peer.config.backupRelayUrls.length > 0));
+        if (hasAnyRelay) {
           if (peer.remoteLanCandidates.length > 0 && this.lanHeadStartMs > 0) {
             await Promise.race([
               lanPromise.catch(() => null),
@@ -2707,28 +2776,40 @@ export class PeerTransportManager extends EventEmitter {
   }
 
   async _probeRelay(peer) {
-    if (peer.unpaired || this.closed || !peer.config.relayUrl) return null;
+    const relayCandidates = [];
+    if (peer.config.relayUrl) relayCandidates.push(peer.config.relayUrl);
+    if (Array.isArray(peer.config.backupRelayUrls)) {
+      for (const candidate of peer.config.backupRelayUrls) {
+        if (candidate && !relayCandidates.includes(candidate)) relayCandidates.push(candidate);
+      }
+    }
+    if (peer.unpaired || this.closed || relayCandidates.length === 0) return null;
     const existing = peer.links.get("relay");
     if (existing && !existing.closed) return existing;
     if (peer.relayProbePromise) return peer.relayProbePromise;
 
     peer.relayProbePromise = (async () => {
-      try {
-        const targetUrl = new URL(peer.config.relayUrl);
-        if (!targetUrl.searchParams.has("tier")) {
-          targetUrl.searchParams.set("tier", "relay");
+      let lastErr = null;
+      for (const rawRelay of relayCandidates) {
+        if (peer.unpaired || this.closed || peer.links.get("lan")) return null;
+        try {
+          const targetUrl = new URL(rawRelay);
+          if (!targetUrl.searchParams.has("tier")) {
+            targetUrl.searchParams.set("tier", "relay");
+          }
+          const link = await this._dialPeerWs(targetUrl.toString(), peer, {
+            tier: "relay",
+            timeoutMs: this.wsConnectTimeoutMs,
+            remoteAddressHint: targetUrl.hostname,
+          });
+          this._onLinkAuthenticated(peer, link);
+          return link;
+        } catch (err) {
+          lastErr = err;
         }
-        const link = await this._dialPeerWs(targetUrl.toString(), peer, {
-          tier: "relay",
-          timeoutMs: this.wsConnectTimeoutMs,
-          remoteAddressHint: targetUrl.hostname,
-        });
-        this._onLinkAuthenticated(peer, link);
-        return link;
-      } catch (err) {
-        peer.lastError = err?.message || "Relay connect failed";
-        return null;
       }
+      peer.lastError = lastErr?.message || "Relay connect failed";
+      return null;
     })();
 
     try {
