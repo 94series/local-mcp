@@ -752,6 +752,20 @@ test("injectWixUninstallCleanup injects non-upgrade WiX CustomAction and win-uni
   assert.ok(patched.includes('<Custom Action="cleanupOnUninstall" After="InstallInitialize"><![CDATA[REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE]]></Custom>'));
   assert.equal(injectWixUninstallCleanup(patched, { streamlineWizard: true }), patched, "injection must be idempotent");
 
+  const assetOpts = {
+    streamlineWizard: true,
+    rendererAssetFiles: ["index-New123.js", "index-New456.css", "bad;name.js", "vendor-ui-Abc.js"],
+  };
+  const patchedAssets = injectWixUninstallCleanup(sampleWithSeq, assetOpts);
+  assert.ok(patchedAssets.includes('Id="cleanStaleAssets"'));
+  assert.ok(patchedAssets.includes("index-New123.js"));
+  assert.ok(patchedAssets.includes("index-New456.css"));
+  assert.ok(patchedAssets.includes("vendor-ui-Abc.js"));
+  assert.equal(patchedAssets.includes("bad;name.js"), false, "unsafe filenames must be filtered out");
+  assert.ok(patchedAssets.includes("uninstallerIcon.ico"));
+  assert.ok(patchedAssets.includes('<Custom Action="cleanStaleAssets" After="InstallFinalize"><![CDATA[NOT REMOVE="ALL"]]></Custom>'));
+  assert.equal(injectWixUninstallCleanup(patchedAssets, assetOpts), patchedAssets, "cleanStaleAssets injection must be idempotent");
+
   const sampleNoSeq = `<?xml version="1.0" encoding="UTF-8"?>
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Product Id="*" Name="本地智控" UpgradeCode="00000000-0000-0000-0000-000000000000" Version="0.1.10" Manufacturer="Test">

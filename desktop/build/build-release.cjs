@@ -88,6 +88,38 @@ const WIX_REGISTER_PROTOCOL_CUSTOM_ACTION =
 const WIX_REGISTER_PROTOCOL_SEQUENCE_ITEM =
   '<Custom Action="registerProtocol" After="InstallFinalize"><![CDATA[NOT REMOVE="ALL"]]></Custom>';
 
+const WIX_CLEAN_STALE_ASSETS_SEQUENCE_ITEM =
+  '<Custom Action="cleanStaleAssets" After="InstallFinalize"><![CDATA[NOT REMOVE="ALL"]]></Custom>';
+
+function sanitizeRendererAssetNames(assetFiles) {
+  if (!Array.isArray(assetFiles)) return [];
+  const out = new Set();
+  for (const raw of assetFiles) {
+    const name = String(raw || "").trim();
+    if (name && /^[A-Za-z0-9._-]+$/.test(name)) {
+      out.add(name);
+    }
+  }
+  return Array.from(out).sort();
+}
+
+function buildWixCleanStaleAssetsCustomAction(assetFiles) {
+  const safeNames = sanitizeRendererAssetNames(assetFiles);
+  if (safeNames.length === 0) return "";
+  const keepArray = safeNames.map((n) => `'${n}'`).join(",");
+  const psCmd =
+    `$raw='[APPLICATIONFOLDER]'.Trim(); ` +
+    `if(-not $raw -or $raw -match '^\\[.*\\]$'){$la=[Environment]::GetFolderPath('LocalApplicationData'); if($la){$raw=Join-Path $la 'Programs\\LocalMCP'}}; ` +
+    `if($raw){$root=$raw.TrimEnd('\\'); ` +
+    `$assets=Join-Path $root 'resources\\app\\desktop\\renderer-dist\\assets'; ` +
+    `$keep=@(${keepArray}); ` +
+    `if(Test-Path -LiteralPath $assets){Get-ChildItem -LiteralPath $assets -File -ErrorAction SilentlyContinue|Where-Object{$keep -notcontains $_.Name}|ForEach-Object{Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue}}; ` +
+    `$legacyIco=Join-Path $root 'uninstallerIcon.ico'; ` +
+    `if(Test-Path -LiteralPath $legacyIco){Remove-Item -LiteralPath $legacyIco -Force -ErrorAction SilentlyContinue}}`;
+  const exeCommand = `powershell.exe -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -Command "${psCmd}"`;
+  return `<CustomAction Id="cleanStaleAssets" Directory="APPLICATIONFOLDER" ExeCommand="${xmlAttrEscape(exeCommand)}" Execute="immediate" Impersonate="yes" Return="ignore"/>`;
+}
+
 function xmlAttrEscape(value) {
   return String(value || "")
     .replace(/&/g, "&amp;")
@@ -129,11 +161,15 @@ function injectWixUninstallCleanup(wxsXml, options = {}) {
     /<InstallExecuteSequence\b[^>]*>[\s\S]*?Action="closeRunningApp"[\s\S]*?<\/InstallExecuteSequence>/.test(next);
   const hasRegisterProtoAction = next.includes('Id="registerProtocol"');
   const hasRegisterProtoSeq = next.includes('Action="registerProtocol"');
+  const cleanAssetsActionXml = buildWixCleanStaleAssetsCustomAction(options.rendererAssetFiles);
+  const hasCleanAssetsAction = next.includes('Id="cleanStaleAssets"');
+  const hasCleanAssetsSeq = next.includes('Action="cleanStaleAssets"');
 
   const actionDecls = [];
   if (!hasCleanupAction) actionDecls.push(`    ${WIX_UNINSTALL_CUSTOM_ACTION}`);
   if (!hasCloseAction) actionDecls.push(`    ${WIX_CLOSE_APP_CUSTOM_ACTION}`);
   if (!hasRegisterProtoAction) actionDecls.push(`    ${WIX_REGISTER_PROTOCOL_CUSTOM_ACTION}`);
+  if (cleanAssetsActionXml && !hasCleanAssetsAction) actionDecls.push(`    ${cleanAssetsActionXml}`);
 
   if (/<InstallExecuteSequence\b[^>]*>/.test(next) && next.includes("</InstallExecuteSequence>")) {
     if (actionDecls.length > 0) {
@@ -154,6 +190,12 @@ function injectWixUninstallCleanup(wxsXml, options = {}) {
         () => `  ${WIX_REGISTER_PROTOCOL_SEQUENCE_ITEM}\n        </InstallExecuteSequence>`
       );
     }
+    if (cleanAssetsActionXml && !hasCleanAssetsSeq) {
+      next = next.replace(
+        "</InstallExecuteSequence>",
+        () => `  ${WIX_CLEAN_STALE_ASSETS_SEQUENCE_ITEM}\n        </InstallExecuteSequence>`
+      );
+    }
     if (!hasCleanupSeq) {
       next = next.replace(
         "</InstallExecuteSequence>",
@@ -166,6 +208,7 @@ function injectWixUninstallCleanup(wxsXml, options = {}) {
       "    <InstallExecuteSequence>",
       `      ${WIX_CLOSE_APP_SEQUENCE_ITEM}`,
       `      ${WIX_REGISTER_PROTOCOL_SEQUENCE_ITEM}`,
+      ...(cleanAssetsActionXml ? [`      ${WIX_CLEAN_STALE_ASSETS_SEQUENCE_ITEM}`] : []),
       `      ${WIX_UNINSTALL_SEQUENCE_ITEM}`,
       "    </InstallExecuteSequence>",
       "  </Product>",
@@ -644,11 +687,19 @@ async function main() {
       },
     };
     const buildReleaseModulePath = path.join(__dirname, "build-release.cjs");
+    const assetsDir = path.join(portableDir, "resources", "app", "desktop", "renderer-dist", "assets");
+    const rendererAssetFiles = fs.existsSync(assetsDir)
+      ? fs
+          .readdirSync(assetsDir, { withFileTypes: true })
+          .filter((ent) => ent.isFile())
+          .map((ent) => ent.name)
+      : [];
     const injectOpts = {
       dialogBmpPath: msiAssets.dialogBmpPath,
       bannerBmpPath: msiAssets.bannerBmpPath,
       streamlineWizard: true,
       fontFace: "Segoe UI",
+      rendererAssetFiles,
     };
     const ebConfigSource = [
       '"use strict";',
