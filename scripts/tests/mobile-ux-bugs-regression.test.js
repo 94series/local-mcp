@@ -1193,6 +1193,17 @@ test("Overhaul Unit: minimalist group chat markup omits idle stop/chain noise, c
   assert.equal(ranked[1].name, "ui-frontend");
   assert.equal(ranked[2].name, "deploy-helper");
 
+  const zhRanked = rankLocalSkills(
+    [
+      { name: "accio-mcp-cli", description: "Use the accio-mcp-cli command-line tool" },
+      { name: "amazon-ads-api-release-notes", description: "实时查询并用中文解读 Amazon Ads API 官方 RSS 发布记录" },
+      { name: "amazon-listing-images", description: "Amazon 商品图片统一入口" },
+    ],
+    "实时查询"
+  );
+  assert.equal(zhRanked.length, 1);
+  assert.equal(zhRanked[0].name, "amazon-ads-api-release-notes");
+
   const skillPop = renderRoomPopoverMarkup({
     detail: idleDetail,
     mode: "skills",

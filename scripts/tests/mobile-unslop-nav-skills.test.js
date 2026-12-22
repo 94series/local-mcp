@@ -116,6 +116,26 @@ test("inline slash/at triggers support Chinese-adjacent input while ignoring URL
   assert.equal(matchInlineSlashTrigger("src/ui/app"), null);
   assert.equal(matchInlineSlashTrigger("./script"), null);
   assert.equal(matchInlineSlashTrigger("1/2"), null);
+  assert.deepEqual(matchInlineSlashTrigger("/实时查询"), {
+    query: "实时查询",
+    token: "/实时查询",
+    prefixChar: "",
+    slashIndex: 0,
+  });
+  assert.deepEqual(matchInlineSlashTrigger("请帮我查 /实时查询"), {
+    query: "实时查询",
+    token: "/实时查询",
+    prefixChar: " ",
+    slashIndex: 5,
+  });
+  assert.deepEqual(matchInlineSlashTrigger("我需要你使用/实时查询"), {
+    query: "实时查询",
+    token: "/实时查询",
+    prefixChar: "用",
+    slashIndex: 6,
+  });
+  assert.equal(matchInlineSlashTrigger("/a/b"), null);
+  assert.equal(matchInlineSlashTrigger("/实时 查询"), null);
 
   assert.equal(matchInlineAtTrigger("请帮我看@co")?.query, "co");
   assert.equal(matchInlineAtTrigger("帮忙看下 @coder")?.query, "coder");
@@ -126,6 +146,10 @@ test("insertInlineSkillToken inserts /skill-name cleanly at caret for inline / a
   assert.deepEqual(insertInlineSkillToken("我需要你使用/lo", 9, "localmcp-mesh"), {
     text: "我需要你使用 /localmcp-mesh ",
     caret: 22,
+  });
+  assert.deepEqual(insertInlineSkillToken("我需要你使用/实时查询", 11, "amazon-ads-api-release-notes"), {
+    text: "我需要你使用 /amazon-ads-api-release-notes ",
+    caret: 37,
   });
   assert.deepEqual(insertInlineSkillToken("请帮我优化按钮 /ui", 11, "ui-frontend"), {
     text: "请帮我优化按钮 /ui-frontend ",

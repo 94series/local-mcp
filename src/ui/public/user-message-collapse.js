@@ -172,7 +172,7 @@ export function renderUserMessageSkillsMarkup(
   return `<details class="turn-user-skills-block"><summary class="turn-user-skills-summary" aria-label="${esc(label)}"><span class="turn-user-skills-icon" aria-hidden="true">${icon}</span><span class="turn-user-skills-chips">${chipsHtml}</span><span class="turn-user-skills-chev" aria-hidden="true">${chevronIcon}</span></summary><div class="turn-user-skills-list">${detailRows}</div></details>`;
 }
 
-const INLINE_SLASH_TRIGGER_RE = /(^|[\s\n,;!?(\[{<"'`]|[^\x00-\x7F])(\/([a-z0-9_:-]{0,64}))$/i;
+const INLINE_SLASH_TRIGGER_RE = /(^|[\s\n,;!?(\[{<"'`]|[^\x00-\x7F])(\/([^\s/]{0,64}))$/;
 const INLINE_AT_TRIGGER_RE = /(^|[\s\n,;!?(\[{<"'`]|[^\x00-\x7F])(@([^\s@]{0,48}))$/;
 const INLINE_SKILL_TOKEN_RE =
   /(?:^|[\s\n,;!?(\[{<"'`]|[^\x00-\x7F])\/([a-z0-9][a-z0-9_:-]{0,63})(?=$|[^a-z0-9_:/\\-])/gi;
