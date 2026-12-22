@@ -12885,19 +12885,7 @@ async function selectSessionById(id, { deviceId = "" } = {}) {
   }
   const cached = getDetailCache(id, targetDeviceId);
   if (cached?.session) {
-    let activeCachedSession = cached.session;
-    // Upgrade snapshot-only entry (which cleared version) with lossless IndexedDB copy if available
-    // so the background refresh hits HTTP 304 Not Modified without redrawing the timeline.
-    if (activeCachedSession._snapshotHydrated) {
-      const idbScope = msgCacheScopeForDevice(targetDeviceId);
-      const idbSession = idbScope ? await getCachedSessionDetail(idbScope, id) : null;
-      if (state.selectedId !== id || String(state.selectedDeviceId || "").trim() !== targetDeviceId) return;
-      if (idbSession && Array.isArray(idbSession.timeline) && idbSession.timeline.length > 0) {
-        activeCachedSession = idbSession;
-        putDetailCache(id, { session: idbSession, skipPersist: true }, targetDeviceId);
-      }
-    }
-    state.activeDetail = reconcileOptimisticWithServer(id, activeCachedSession);
+    state.activeDetail = reconcileOptimisticWithServer(id, cached.session);
     state.stickyBottom = isFirstOrDifferentSession
       ? true
       : savedAnchor
@@ -12907,26 +12895,17 @@ async function selectSessionById(id, { deviceId = "" } = {}) {
     patchDetailPaneOnly();
     patchDeviceSwitcherOnly();
     if (state.rightPanelOpen) void syncRightPanelForSession({ force: isDifferentDevice, reloadFiles: isDifferentDevice });
-    const res = await fetchSessionDetail(id, { silent: true, deviceId: targetDeviceId });
-    if (!res?.unchanged && !res?.aborted && state.selectedId === id && activeDetailDeviceId() === targetDeviceId) {
-      patchLiveRegions({ timelineChanged: true });
-      if (state.activeDetail) syncSessionUrl(state.activeDetail, { replace: true });
+    // Upgrade snapshot-only entry (which cleared version) with lossless IndexedDB copy if available
+    // so the background refresh hits HTTP 304 Not Modified without redrawing the timeline.
+    if (cached.session._snapshotHydrated) {
+      const idbScope = msgCacheScopeForDevice(targetDeviceId);
+      const idbSession = idbScope ? await getCachedSessionDetail(idbScope, id) : null;
+      if (state.selectedId !== id || String(state.selectedDeviceId || "").trim() !== targetDeviceId) return;
+      if (idbSession && Array.isArray(idbSession.timeline) && idbSession.timeline.length > 0) {
+        putDetailCache(id, { session: idbSession, skipPersist: true }, targetDeviceId);
+        state.activeDetail = reconcileOptimisticWithServer(id, idbSession);
+      }
     }
-    return;
-  }
-
-  // Memory cache miss: check asynchronous IndexedDB local message cache before showing skeleton/network wait.
-  const idbScope = msgCacheScopeForDevice(targetDeviceId);
-  const idbCached = idbScope ? await getCachedSessionDetail(idbScope, id) : null;
-  if (state.selectedId !== id || String(state.selectedDeviceId || "").trim() !== targetDeviceId) return;
-  if (idbCached) {
-    putDetailCache(id, { session: idbCached, skipPersist: true }, targetDeviceId);
-    state.activeDetail = reconcileOptimisticWithServer(id, idbCached);
-    state.stickyBottom = isFirstOrDifferentSession ? true : savedAnchor ? savedAnchor.stickyBottom !== false : true;
-    syncSessionUrl(state.activeDetail);
-    patchDetailPaneOnly();
-    patchDeviceSwitcherOnly();
-    if (state.rightPanelOpen) void syncRightPanelForSession({ force: isDifferentDevice, reloadFiles: isDifferentDevice });
     const res = await fetchSessionDetail(id, { silent: true, deviceId: targetDeviceId });
     if (!res?.unchanged && !res?.aborted && state.selectedId === id && activeDetailDeviceId() === targetDeviceId) {
       patchLiveRegions({ timelineChanged: true });
@@ -12967,7 +12946,24 @@ async function selectSessionById(id, { deviceId = "" } = {}) {
   patchDetailPaneOnly();
   patchDeviceSwitcherOnly();
 
+  // Hydrate from asynchronous IndexedDB in parallel without blocking the 0ms transition or the network request.
+  let serverDetailResolved = false;
+  const idbScope = msgCacheScopeForDevice(targetDeviceId);
+  if (idbScope) {
+    void getCachedSessionDetail(idbScope, id).then((idbCached) => {
+      if (serverDetailResolved || !idbCached) return;
+      if (state.selectedId !== id || String(state.selectedDeviceId || "").trim() !== targetDeviceId) return;
+      if (getDetailCache(id, targetDeviceId)?.session) return;
+      putDetailCache(id, { session: idbCached, skipPersist: true }, targetDeviceId);
+      state.activeDetail = reconcileOptimisticWithServer(id, idbCached);
+      if (state.loadingDetailFor === id) state.loadingDetailFor = "";
+      if (state.showDetailSkeleton === id) state.showDetailSkeleton = "";
+      patchDetailPaneOnly();
+    });
+  }
+
   const res = await fetchSessionDetail(id, { deviceId: targetDeviceId });
+  serverDetailResolved = true;
   if (state.selectedId !== id || activeDetailDeviceId() !== targetDeviceId) return;
   if (res?.aborted) {
     const tl = document.getElementById("timeline-region");
