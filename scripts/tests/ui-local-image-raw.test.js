@@ -115,7 +115,7 @@ test("app.js gates local original image preview behind local-only route helper",
   assert.ok(helperBody.includes("resolveNetworkLinkRoute("));
   assert.ok(helperBody.includes('linkRoute === "local"'));
 
-  assert.ok(APP_JS.includes("const preferOriginal = shouldPreferOriginalImagePreview();"));
+  assert.ok(APP_JS.includes("typeof shouldPreferOriginalImagePreview === \"function\" && shouldPreferOriginalImagePreview()"));
   assert.ok(APP_JS.includes('const modeQuery = shouldPreferOriginalImagePreview() ? "mode=raw" : "mode=preview&w=1600";'));
   assert.ok(APP_JS.includes("preferOriginal: shouldPreferOriginalImagePreview(),"));
 });

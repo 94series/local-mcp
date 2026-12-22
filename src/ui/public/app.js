@@ -2112,7 +2112,8 @@ function shouldPreferOriginalImagePreview() {
 function buildMarkdownLocalImageUrl(filePath, baseDir = "") {
   const cleanPath = String(filePath || "").trim();
   if (!cleanPath) return null;
-  const preferOriginal = shouldPreferOriginalImagePreview();
+  const preferOriginal =
+    typeof shouldPreferOriginalImagePreview === "function" && shouldPreferOriginalImagePreview();
   const params = new URLSearchParams({ path: cleanPath, mode: "preview", w: "1600" });
   const rawParams = new URLSearchParams({ path: cleanPath, mode: "raw" });
   if (!isAbsoluteFsPath(cleanPath) && baseDir) {

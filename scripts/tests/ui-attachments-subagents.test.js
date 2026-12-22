@@ -457,11 +457,13 @@ test("resolveAttachmentUrls extracts valid string URLs from buildMarkdownLocalIm
       "isMobileContainerEnv",
       "liveP2p",
       "resolveApiUrl",
+      "shouldPreferOriginalImagePreview",
       `${absMatch[0]}\n${buildMatch[0]}\n${resolveMatch[0]}\nreturn resolveAttachmentUrls;`
     )(
       () => deferMode,
       { isActive: () => deferMode },
-      (p) => (p.startsWith("/") ? `https://demo.example${p}` : p)
+      (p) => (p.startsWith("/") ? `https://demo.example${p}` : p),
+      () => false
     );
 
     const relRes = resolveFn({ path: "shots/demo.png", kind: "image" }, "C:/repo");
