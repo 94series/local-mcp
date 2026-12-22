@@ -18737,23 +18737,24 @@ html[data-embed-shell="desktop"] .filter-bar {
   .cockpit-shell[data-mobile-tab="contacts"] .pane-resizer-right,
   .cockpit-shell[data-mobile-tab="contacts"] .right-pane,
   .cockpit-shell[data-mobile-tab="me"] .desktop-only-create-btn,
-  .cockpit-shell[data-mobile-tab="me"] .pane-resizer-right,
-  .cockpit-shell[data-mobile-tab="me"] .right-pane,
-  .cockpit-shell[data-mobile-tab="connect"] .desktop-only-create-btn,
-  .cockpit-shell[data-mobile-tab="connect"] .pane-resizer-right,
-  .cockpit-shell[data-mobile-tab="connect"] .right-pane {
+  .cockpit-shell[data-mobile-tab="connect"] .desktop-only-create-btn {
     display: none !important;
   }
 
-  .cockpit-shell[data-mobile-tab="contacts"] .cockpit-body.right-panel-open,
-  .cockpit-shell[data-mobile-tab="me"] .cockpit-body.right-panel-open,
-  .cockpit-shell[data-mobile-tab="connect"] .cockpit-body.right-panel-open {
+  /* Keep right-pane grid track reserved on me/connect to prevent detail-pane width jump */
+  .cockpit-shell[data-mobile-tab="me"] .pane-resizer-right,
+  .cockpit-shell[data-mobile-tab="me"] .right-pane,
+  .cockpit-shell[data-mobile-tab="connect"] .pane-resizer-right,
+  .cockpit-shell[data-mobile-tab="connect"] .right-pane {
+    visibility: hidden;
+    pointer-events: none;
+  }
+
+  .cockpit-shell[data-mobile-tab="contacts"] .cockpit-body.right-panel-open {
     grid-template-columns: var(--left-w, 308px) var(--pane-resizer-w) minmax(0, 1fr);
   }
 
-  .cockpit-shell[data-mobile-tab="contacts"] .cockpit-body.pc-sidebar-collapsed.right-panel-open,
-  .cockpit-shell[data-mobile-tab="me"] .cockpit-body.pc-sidebar-collapsed.right-panel-open,
-  .cockpit-shell[data-mobile-tab="connect"] .cockpit-body.pc-sidebar-collapsed.right-panel-open {
+  .cockpit-shell[data-mobile-tab="contacts"] .cockpit-body.pc-sidebar-collapsed.right-panel-open {
     grid-template-columns: minmax(0, 1fr);
   }
 
