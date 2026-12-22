@@ -522,15 +522,39 @@ function summarizeChainLinks(chainId, links) {
   };
 }
 
-export function createSessionChainsRepository(db) {
+function isDbClosedStateError(err) {
+  if (!err || err.code !== "ERR_INVALID_STATE") return false;
+  const msg = String(err.message || "").toLowerCase();
+  return msg.includes("finalized") || msg.includes("not open") || msg.includes("closed");
+}
+
+export function createSessionChainsRepository(db, { isClosed = null } = {}) {
   initSessionChainsTable(db);
+
+  const checkClosed = () => {
+    if (typeof isClosed === "function") {
+      try {
+        return Boolean(isClosed());
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  };
 
   const stmtHandoffRequest = db.prepare("SELECT * FROM session_handoff_requests WHERE source_key = ?");
   const stmtClaimHandoff = db.prepare("INSERT OR IGNORE INTO session_handoff_requests (source_key, request_id, fingerprint, state, created_at, updated_at) VALUES (?, ?, ?, 'dispatching', ?, ?)");
   const stmtCompleteHandoff = db.prepare("UPDATE session_handoff_requests SET state = 'completed', result_json = ?, updated_at = ? WHERE source_key = ? AND request_id = ? AND state = 'dispatching'");
 
   function getHandoffRequest(sourceKey) {
-    const row = stmtHandoffRequest.get(sourceKey);
+    if (checkClosed()) return null;
+    let row = null;
+    try {
+      row = stmtHandoffRequest.get(sourceKey);
+    } catch (err) {
+      if (isDbClosedStateError(err)) return null;
+      throw err;
+    }
     if (!row) return null;
     let result = null;
     try { if (row.result_json) result = JSON.parse(row.result_json); } catch {}
@@ -559,11 +583,16 @@ export function createSessionChainsRepository(db) {
 
   function getChainForSession(sessionKey) {
     const key = String(sessionKey || "").trim();
-    if (!key) return null;
-    const hit = stmtFindChainByKey.get(key, key);
-    if (!hit?.chain_id) return null;
-    const links = stmtListByChain.all(hit.chain_id).map(rowToChainLink);
-    return summarizeChainLinks(hit.chain_id, links);
+    if (!key || checkClosed()) return null;
+    try {
+      const hit = stmtFindChainByKey.get(key, key);
+      if (!hit?.chain_id) return null;
+      const links = stmtListByChain.all(hit.chain_id).map(rowToChainLink);
+      return summarizeChainLinks(hit.chain_id, links);
+    } catch (err) {
+      if (isDbClosedStateError(err)) return null;
+      throw err;
+    }
   }
 
   function appendLink(input = {}) {
@@ -611,8 +640,13 @@ export function createSessionChainsRepository(db) {
 
   function findByHandoffRef(ref) {
     const clean = normalizeHandoffRef(ref);
-    if (!clean) return null;
-    return rowToChainLink(stmtFindByRef.get(clean, clean));
+    if (!clean || checkClosed()) return null;
+    try {
+      return rowToChainLink(stmtFindByRef.get(clean, clean));
+    } catch (err) {
+      if (isDbClosedStateError(err)) return null;
+      throw err;
+    }
   }
 
   return {

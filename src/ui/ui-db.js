@@ -382,7 +382,7 @@ export function openUiDb(dbPath) {
   initGroupMeshTables(db);
   const groupMeshRepo = createGroupMeshRepository(db);
   initSessionChainsTable(db);
-  const sessionChainsRepo = createSessionChainsRepository(db);
+  const sessionChainsRepo = createSessionChainsRepository(db, { isClosed: () => closed });
 
   let ftsMode = "none";
   try {
