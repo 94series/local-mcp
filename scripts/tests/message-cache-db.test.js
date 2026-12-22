@@ -10,7 +10,9 @@ import {
   getCachedRoomDetail,
   getCachedSessionDetail,
   getMsgCacheStats,
-  MSG_CACHE_MAX_TEXT_CHARS,
+  MSG_CACHE_MAX_AGE_MS,
+  MSG_CACHE_MAX_SESSIONS,
+  MSG_CACHE_MAX_TOOL_CHARS,
   MSG_CACHE_MAX_TURNS,
   putCachedRoomDetail,
   putCachedSessionDetail,
@@ -135,20 +137,23 @@ test("compactSessionDetailForIdb preserves version when lossless and strips secr
   assert.equal("peerToken" in compacted, false);
 });
 
-test("compactSessionDetailForIdb clears version when truncated or large base64 is stripped", () => {
-  const tooManyTurns = Array.from({ length: MSG_CACHE_MAX_TURNS + 5 }, (_, i) => ({
+test("text cache is uncapped by default while still stripping large base64 and bounding tool outputs", () => {
+  assert.equal(Number.isFinite(MSG_CACHE_MAX_SESSIONS), false);
+  assert.equal(Number.isFinite(MSG_CACHE_MAX_TURNS), false);
+  assert.equal(MSG_CACHE_MAX_AGE_MS, 0);
+
+  const manyTurns = Array.from({ length: 220 }, (_, i) => ({
     seq: i + 1,
     kind: "assistant",
     text: `turn-${i + 1}`,
   }));
-  const dropped = compactSessionDetailForIdb({
+  const keptAll = compactSessionDetailForIdb({
     id: "codex:s-many",
     version: "v-many",
-    timeline: tooManyTurns,
+    timeline: manyTurns,
   });
-  assert.equal(dropped.timeline.length, MSG_CACHE_MAX_TURNS);
-  assert.equal(dropped.hasOlder, true);
-  assert.equal(dropped.version, "");
+  assert.equal(keptAll.timeline.length, 220);
+  assert.equal(keptAll.version, "v-many");
 
   const bigBase64 = `data:image/png;base64,${"A".repeat(400)}`;
   const stripped = compactSessionDetailForIdb({
@@ -159,14 +164,14 @@ test("compactSessionDetailForIdb clears version when truncated or large base64 i
   assert.equal(stripped.timeline[0].text, "");
   assert.equal(stripped.version, "");
 
-  const longText = "x".repeat(MSG_CACHE_MAX_TEXT_CHARS + 50);
+  const longToolOutput = "x".repeat(MSG_CACHE_MAX_TOOL_CHARS + 50);
   const clipped = compactSessionDetailForIdb({
-    id: "codex:s-long",
-    version: "v-long",
-    timeline: [{ seq: 1, kind: "assistant", text: longText }],
+    id: "codex:s-tool",
+    version: "v-tool",
+    timeline: [{ seq: 1, kind: "assistant", text: "ok", tools: [{ name: "run", output: longToolOutput }] }],
   });
   assert.equal(clipped.version, "");
-  assert.ok(clipped.timeline[0].text.includes("[truncated]"));
+  assert.ok(clipped.timeline[0].tools[0].output.includes("[truncated]"));
 });
 
 test("IndexedDB CRUD isolates device scopes, deletes cleanly, and computes room fingerprints", async () => {

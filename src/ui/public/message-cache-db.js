@@ -1,7 +1,9 @@
 /**
  * Asynchronous IndexedDB persistent message cache for Web / Electron / Android WebView.
  *
- * Budget target: 48 MiB soft cap, 64 MiB hard cap (within the 50-80 MiB comfort zone).
+ * Pure text conversation history is intentionally uncapped by default (no arbitrary
+ * byte/count/age expiry for text). Only heavy multimedia (`data:` base64 payloads),
+ * oversized raw tool outputs, and secret metadata keys are stripped/bounded.
  * Stores text-first conversation history + version tokens so opening previously viewed
  * sessions/rooms renders immediately without flicker, then reconciles silently via
  * HTTP 304 Not Modified when unchanged.
@@ -12,15 +14,15 @@ export const MSG_CACHE_DB_VERSION = 1;
 export const MSG_CACHE_STORE_SESSIONS = "sessions";
 export const MSG_CACHE_STORE_ROOMS = "rooms";
 
-export const MSG_CACHE_SOFT_CAP_BYTES = 48 * 1024 * 1024;
-export const MSG_CACHE_HARD_CAP_BYTES = 64 * 1024 * 1024;
-export const MSG_CACHE_MAX_SESSIONS = 300;
-export const MSG_CACHE_MAX_ROOMS = 80;
-export const MSG_CACHE_MAX_TURNS = 120;
-export const MSG_CACHE_MAX_ROOM_MESSAGES = 120;
-export const MSG_CACHE_MAX_TEXT_CHARS = 65536;
+export const MSG_CACHE_SOFT_CAP_BYTES = Infinity;
+export const MSG_CACHE_HARD_CAP_BYTES = Infinity;
+export const MSG_CACHE_MAX_SESSIONS = Infinity;
+export const MSG_CACHE_MAX_ROOMS = Infinity;
+export const MSG_CACHE_MAX_TURNS = Infinity;
+export const MSG_CACHE_MAX_ROOM_MESSAGES = Infinity;
+export const MSG_CACHE_MAX_TEXT_CHARS = Infinity;
 export const MSG_CACHE_MAX_TOOL_CHARS = 8192;
-export const MSG_CACHE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+export const MSG_CACHE_MAX_AGE_MS = 0;
 
 const DATA_URI_RE = /^data:[^;,]+;base64,[A-Za-z0-9+/=]{256,}$/;
 const SECRET_META_KEYS = new Set([
@@ -91,7 +93,7 @@ function scrubValue(val, maxStrLen, state) {
       state.truncated = true;
       return "";
     }
-    if (val.length > maxStrLen) {
+    if (Number.isFinite(maxStrLen) && val.length > maxStrLen) {
       state.truncated = true;
       return `${val.slice(0, maxStrLen)}\n... [truncated]`;
     }
@@ -148,7 +150,7 @@ export function compactSessionDetailForIdb(detail) {
   const rawTimeline = Array.isArray(detail.timeline) ? detail.timeline : [];
   const filteredTimeline = rawTimeline.filter((t) => t && !t._optimistic);
   const state = { truncated: false };
-  const droppedPrefix = filteredTimeline.length > MSG_CACHE_MAX_TURNS;
+  const droppedPrefix = Number.isFinite(MSG_CACHE_MAX_TURNS) && filteredTimeline.length > MSG_CACHE_MAX_TURNS;
   const sliced = droppedPrefix ? filteredTimeline.slice(-MSG_CACHE_MAX_TURNS) : filteredTimeline;
   const compactedTimeline = sliced.map((t) => compactTurnForIdb(t, state)).filter(Boolean);
   const firstSeq = Number(compactedTimeline[0]?.seq || detail.oldestSeq || 1) || 1;
@@ -172,7 +174,7 @@ export function compactRoomDetailForIdb(detail) {
   const rawMsgs = Array.isArray(detail.messages) ? detail.messages : [];
   const filteredMsgs = rawMsgs.filter((m) => m && !m._optimistic);
   const state = { truncated: false };
-  const sliced = filteredMsgs.length > MSG_CACHE_MAX_ROOM_MESSAGES
+  const sliced = Number.isFinite(MSG_CACHE_MAX_ROOM_MESSAGES) && filteredMsgs.length > MSG_CACHE_MAX_ROOM_MESSAGES
     ? filteredMsgs.slice(-MSG_CACHE_MAX_ROOM_MESSAGES)
     : filteredMsgs;
   const messages = sliced.map((m) => {
@@ -434,10 +436,19 @@ export async function trimMsgCacheIfNeeded(opts = {}) {
   try {
     const db = await openMsgCacheDb(opts.indexedDB);
     if (!db) return { evicted: 0, totalBytes: 0 };
-    const softCap = Number(opts.softCapBytes || MSG_CACHE_SOFT_CAP_BYTES);
-    const hardCap = Number(opts.hardCapBytes || MSG_CACHE_HARD_CAP_BYTES);
-    const maxSessions = Number(opts.maxSessions || MSG_CACHE_MAX_SESSIONS);
-    const maxRooms = Number(opts.maxRooms || MSG_CACHE_MAX_ROOMS);
+    const softCap = opts.softCapBytes ?? MSG_CACHE_SOFT_CAP_BYTES;
+    const hardCap = opts.hardCapBytes ?? MSG_CACHE_HARD_CAP_BYTES;
+    const maxSessions = opts.maxSessions ?? MSG_CACHE_MAX_SESSIONS;
+    const maxRooms = opts.maxRooms ?? MSG_CACHE_MAX_ROOMS;
+    // Uncapped defaults mean text history is kept permanently unless caller passes explicit limits.
+    if (
+      !Number.isFinite(softCap) &&
+      !Number.isFinite(hardCap) &&
+      !Number.isFinite(maxSessions) &&
+      !Number.isFinite(maxRooms)
+    ) {
+      return { evicted: 0, totalBytes: 0 };
+    }
 
     const [sessions, rooms] = await Promise.all([
       listStoreMeta(db, MSG_CACHE_STORE_SESSIONS),
@@ -447,7 +458,7 @@ export async function trimMsgCacheIfNeeded(opts = {}) {
     const dropSet = new Set();
 
     const markExcess = (items, limit) => {
-      if (items.length <= limit) return;
+      if (!Number.isFinite(limit) || items.length <= limit) return;
       const sorted = [...items].sort((a, b) => a.lastAccessAt - b.lastAccessAt);
       for (const item of sorted.slice(0, items.length - limit)) {
         const tag = `${item.storeName}::${item.cacheKey}`;
@@ -462,7 +473,7 @@ export async function trimMsgCacheIfNeeded(opts = {}) {
 
     const remaining = [...sessions, ...rooms].filter((item) => !dropSet.has(`${item.storeName}::${item.cacheKey}`));
     let totalBytes = remaining.reduce((sum, item) => sum + item.byteSize, 0);
-    if (totalBytes > hardCap) {
+    if (Number.isFinite(hardCap) && totalBytes > hardCap) {
       remaining.sort((a, b) => a.lastAccessAt - b.lastAccessAt);
       for (const item of remaining) {
         if (totalBytes <= softCap) break;
