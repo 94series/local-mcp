@@ -125,10 +125,10 @@ Após conectar, abra **Painel** e escaneie com a câmera para abrir a web, ou to
 </picture></p>
 <p align="center"><sub><code>↖ IA na Nuvem</code> · <code>↙ Estação Local</code> · <code>↗ Malha Multi-Agente</code> · <code>↘ Conexão entre Usuários</code> — <strong>Exponha seu computador como MCP Padrão</strong> com pastas permitidas e revogação em 1 clique.</sub></p>
 
-- **30 Ferramentas MCP Locais**: Busca instantânea (`Everything`/`Spotlight`), patches em rotas permitidas, shell protegido, controle em segundo plano (`Cua`), `expose_port` sem SSH e compartilhamento P2P `/f/<token>`.
-- **67+ Motores IA Nativos**: Reaproveite suas assinaturas locais (`Antigravity`, `Claude Code`, `Codex`, `Gemini CLI`, `OpenCode`, `Pi`, `DSH`, `Cursor`, `Windsurf`, `TRAE`, `Kimi`, `Qwen`, `OpenClaw` + 50 ACP CLIs) em um único workbench.
-- **Workbench Remoto Adaptativo (`/remote/chat`) e App Android**: UI unificada de 4 abas, conexão direta LAN/WebRTC P2P, streaming HTTP `206`, despacho entre sessões e `agent_notify(action=session_read)`.
-- **Skills Integradas em 9 Idiomas**: Sincroniza `GUIDE.md` e skills locais (`~/.agents` / `~/.codex` / `~/.claude` / `~/.cursor` / `~/.dsh`), incluindo `localmcp-mesh` e `localmcp-calendar`.
+- **30 Ferramentas MCP**: Busca rápida, edição segura, shell, controle em segundo plano, portas e arquivos.
+- **67+ Motores IA Nativos**: Reúne `Antigravity`, `Claude Code`, `Codex`, `Gemini CLI` e 50+ ACP CLIs.
+- **Workbench Unificado**: Desktop, web (`/remote/chat`) e Android com LAN/WebRTC e despacho de tarefas.
+- **Skills em 9 Idiomas**: Sincroniza `GUIDE.md`, skills locais e pacotes de malha e calendário.
 
 <details>
 <summary><strong>Ver todas as 30 ferramentas MCP e pacotes de skills integrados</strong></summary>
@@ -180,5 +180,9 @@ Após conectar, abra **Painel** e escaneie com a câmera para abrir a web, ou to
   <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=ssesweb/local-mcp&type=Date" />
 </picture></a>
 
-Mantenha URLs com `secret-key` estritamente privadas. Distribuído sob a [Apache License 2.0](../LICENSE) (Copyright © 2026 Tong Li / [@ssesweb](https://github.com/ssesweb)); redistribuições devem manter [NOTICE](../NOTICE) e [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) ([Política de Privacidade](https://localmcp.net/privacy)).
-Mantido por **Tong Li (QuietPhoenix)** — aberto a **oportunidades em engenharia de IA / Agentes**, adoção corporativa e colaboração técnica via X [@sses_alain](https://x.com/sses_alain), `tongfeng5861#foxmail.com` (`#` → `@`) ou [www.quietphoenix.top](https://www.quietphoenix.top).
+Mantenha URLs com `secret-key` estritamente privadas.<br>
+Distribuído sob a [Apache License 2.0](../LICENSE) (Copyright © 2026 Tong Li / [@ssesweb](https://github.com/ssesweb)).<br>
+Redistribuições devem manter [NOTICE](../NOTICE) e [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) · [Privacidade](https://localmcp.net/privacy).
+
+Mantido por **Tong Li (QuietPhoenix)** — aberto a **engenharia de IA / Agentes** e parcerias.<br>
+Contato: X [@sses_alain](https://x.com/sses_alain) · `tongfeng5861#foxmail.com` (`#` → `@`) · [www.quietphoenix.top](https://www.quietphoenix.top)

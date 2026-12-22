@@ -125,10 +125,10 @@ curl -fsSL https://localmcp.net/cli.sh | sh
 </picture></p>
 <p align="center"><sub><code>↖ 클라우드 AI</code> · <code>↙ 로컬 워크스테이션</code> · <code>↗ 멀티 에이전트 협업</code> · <code>↘ 사용자 간 상호 연결</code> — <strong>로컬 기능을 표준 외부 MCP로</strong>. 허용 폴더 제한과 원클릭 키 폐기 보호.</sub></p>
 
-- **30개 로컬 MCP 도구**: `Everything`/`Spotlight` 초고속 검색, 허용 경로 내 편집·패치, 제어형 터미널, `Cua` 백그라운드 데스크톱 제어, 무SSH `expose_port` 및 `/f/<token>` P2P 파일 공유.
-- **67+ 네이티브 AI 엔진**: 로컬 구독(`Antigravity`, `Claude Code`, `Codex`, `Gemini CLI`, `OpenCode`, `Pi`, `DSH`, `Cursor`, `Windsurf`, `TRAE`, `Kimi`, `Qwen`, `OpenClaw` + 50종 ACP CLI)을 하나의 워크벤치에서 통합 제어.
-- **적응형 원격 워크벤치 (`/remote/chat`) 및 Android 앱**: 통일 4탭 UI, LAN/WebRTC P2P 직접 연결, HTTP `206` 미디어 스트리밍, 세션 간 작업 위임 및 `agent_notify(action=session_read)` 이력 조회.
-- **9개 언어 내장 스킬 동기화**: `GUIDE.md`와 로컬 스킬(`~/.agents` / `~/.codex` / `~/.claude` / `~/.cursor` / `~/.dsh`) 자동 동기화 및 `localmcp-mesh`, `localmcp-calendar` 기본 포함.
+- **30개 로컬 MCP 도구**: 초고속 검색, 안전 편집, 터미널, 백그라운드 제어, 포트 공유, 파일 전송.
+- **67+ 네이티브 AI 엔진**: `Antigravity`, `Claude Code`, `Codex`, `Gemini CLI` 및 50+ ACP CLI 통합 관리.
+- **통합 원격 워크벤치**: 데스크톱, 웹(`/remote/chat`), Android 간 LAN/WebRTC 직결 및 작업 위임 지원.
+- **9개 언어 스킬 동기화**: `GUIDE.md`, 로컬 스킬 및 내장 협업·일정 팩 자동 동기화.
 
 <details>
 <summary><strong>내장된 30개 MCP 도구 및 스킬 팩 전체 보기</strong></summary>
@@ -180,5 +180,9 @@ curl -fsSL https://localmcp.net/cli.sh | sh
   <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=ssesweb/local-mcp&type=Date" />
 </picture></a>
 
-`secret-key`가 포함된 연결 URL은 신뢰할 수 있는 본인 클라이언트에서만 사용하세요. [Apache License 2.0](../LICENSE) 라이선스로 배포됩니다 (Copyright © 2026 Tong Li / [@ssesweb](https://github.com/ssesweb)); 재배포 시 [NOTICE](../NOTICE) 및 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)를 유지해야 합니다 ([개인정보처리방침](https://localmcp.net/privacy)).
-**Tong Li (QuietPhoenix)** 설계·유지보수 — **AI / 에이전트 엔지니어링 채용**, 기업 도입 및 협업 문의는 X [@sses_alain](https://x.com/sses_alain), `tongfeng5861#foxmail.com`(`#` → `@`) 또는 [www.quietphoenix.top](https://www.quietphoenix.top).
+`secret-key`가 포함된 연결 URL은 신뢰할 수 있는 본인 클라이언트에서만 사용하세요.<br>
+[Apache License 2.0](../LICENSE) 라이선스로 배포됩니다 (Copyright © 2026 Tong Li / [@ssesweb](https://github.com/ssesweb)).<br>
+재배포 시 [NOTICE](../NOTICE) 및 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)를 유지해야 합니다 · [개인정보처리방침](https://localmcp.net/privacy).
+
+**Tong Li (QuietPhoenix)** 설계·유지보수 — **AI / 에이전트 엔지니어링 채용** 및 기업 협업 문의를 환영합니다.<br>
+연락처: X [@sses_alain](https://x.com/sses_alain) · `tongfeng5861#foxmail.com` (`#` → `@`) · [www.quietphoenix.top](https://www.quietphoenix.top)

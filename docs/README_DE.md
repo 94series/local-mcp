@@ -125,10 +125,10 @@ curl -fsSL https://localmcp.net/cli.sh | sh
 </picture></p>
 <p align="center"><sub><code>↖ Cloud-KI</code> · <code>↙ Lokale Workstation</code> · <code>↗ Multi-Agent-Mesh</code> · <code>↘ Nutzerübergreifender Link</code> — <strong>Lokale Power als Standard-MCP</strong> mit Ordner-Whitelist und 1-Klick-Key-Reset.</sub></p>
 
-- **30 Lokale MCP-Tools**: Blitzsuche (`Everything`/`Spotlight`), erlaubte Datei-Patches, geschützte Shell, Hintergrund-Steuerung (`Cua`), `expose_port` ohne SSH & `/f/<token>` P2P-Dateifreigabe.
-- **67+ Native KI-Engines**: Nutze bestehende lokale Abos (`Antigravity`, `Claude Code`, `Codex`, `Gemini CLI`, `OpenCode`, `Pi`, `DSH`, `Cursor`, `Windsurf`, `TRAE`, `Kimi`, `Qwen`, `OpenClaw` + 50 ACP CLIs) in einer Workbench.
-- **Adaptive Remote-Workbench (`/remote/chat`) & Android-App**: Einheitliche 4-Tab-Oberfläche, LAN/WebRTC-P2P-Direktlink, HTTP-`206`-Media-Streaming, sitzungsübergreifendes Dispatching & `agent_notify(action=session_read)`.
-- **Integrierte Skills in 9 Sprachen**: Synchronisiert `GUIDE.md` & lokale Skills (`~/.agents` / `~/.codex` / `~/.claude` / `~/.cursor` / `~/.dsh`), inkl. `localmcp-mesh` und `localmcp-calendar`.
+- **30 MCP-Tools**: Schnellsuche, sichere Edits, Shell, Hintergrund-Steuerung, Port-Relay & Dateifreigabe.
+- **67+ KI-Engines**: `Antigravity`, `Claude Code`, `Codex`, `Gemini CLI` & 50+ ACP CLIs vereint.
+- **Einheitliche Workbench**: Desktop, Web (`/remote/chat`) & Android mit LAN/WebRTC und Dispatching.
+- **Skills in 9 Sprachen**: Synchronisiert `GUIDE.md`, lokale Skills sowie Mesh- & Kalender-Pakete.
 
 <details>
 <summary><strong>Alle 30 integrierten MCP-Tools & Skill-Pakete anzeigen</strong></summary>
@@ -180,5 +180,9 @@ curl -fsSL https://localmcp.net/cli.sh | sh
   <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=ssesweb/local-mcp&type=Date" />
 </picture></a>
 
-Halte URLs mit `secret-key` strikt privat. Veröffentlicht unter der [Apache License 2.0](../LICENSE) (Copyright © 2026 Tong Li / [@ssesweb](https://github.com/ssesweb)); Weiterverbreitungen müssen [NOTICE](../NOTICE) und [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) beibehalten ([Datenschutzerklärung](https://localmcp.net/privacy)).
-Gepflegt von **Tong Li (QuietPhoenix)** — offen für **KI- / Agent-Engineering-Positionen**, Unternehmenseinsatz und Kooperationen via X [@sses_alain](https://x.com/sses_alain), `tongfeng5861#foxmail.com` (`#` → `@`) oder [www.quietphoenix.top](https://www.quietphoenix.top).
+Halte URLs mit `secret-key` strikt privat.<br>
+Veröffentlicht unter der [Apache License 2.0](../LICENSE) (Copyright © 2026 Tong Li / [@ssesweb](https://github.com/ssesweb)).<br>
+Weiterverbreitungen müssen [NOTICE](../NOTICE) und [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) beibehalten · [Datenschutz](https://localmcp.net/privacy).
+
+Gepflegt von **Tong Li (QuietPhoenix)** — offen für **KI- / Agent-Engineering** & Kooperationen.<br>
+Kontakt: X [@sses_alain](https://x.com/sses_alain) · `tongfeng5861#foxmail.com` (`#` → `@`) · [www.quietphoenix.top](https://www.quietphoenix.top)

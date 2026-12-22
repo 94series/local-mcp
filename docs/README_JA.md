@@ -125,10 +125,10 @@ curl -fsSL https://localmcp.net/cli.sh | sh
 </picture></p>
 <p align="center"><sub><code>↖ クラウド AI</code> · <code>↙ ローカル端末</code> · <code>↗ マルチエージェント協調</code> · <code>↘ ユーザー間相互接続</code> — <strong>ローカル機能を標準外部 MCP へ</strong>。許可フォルダ制限と鍵の即時無効化に対応。</sub></p>
 
-- **30 種のローカル MCP ツール**：`Everything`/`Spotlight` ミリ秒検索、許可範囲内の編集・パッチ、制御付き端末、Cua 背景デスクトップ操作、SSH 不要 `expose_port` 公開＆ `/f/<token>` P2P ファイル共有。
-- **67+ 純正 AI エンジン**：手元のサブスク（`Antigravity`、`Claude Code`、`Codex`、`Gemini CLI`、`OpenCode`、`Pi`、`DSH`、`Cursor`、`Windsurf`、`TRAE`、`Kimi`、`Qwen`、`OpenClaw` + 50 種の ACP CLI）を 1 画面で統合管理。
-- **レスポンシブ リモートワークベンチ（`/remote/chat`）＆ Android アプリ**：統一 4 タブ UI、LAN/WebRTC P2P 直結、HTTP `206` メディア配信、セッション間委任、および `agent_notify(action=session_read)` 履歴取得。
-- **9 言語内蔵スキル同期**：`GUIDE.md` とローカルスキル（`~/.agents` / `~/.codex` / `~/.claude` / `~/.cursor` / `~/.dsh`）を自動同期し、`localmcp-mesh` と `localmcp-calendar` を標準搭載。
+- **30 種のローカル MCP ツール**：高速検索、許可範囲編集、端末実行、背景操作、ポート公開、ファイル共有。
+- **67+ 純正 AI エンジン**：`Antigravity`、`Claude Code`、`Codex`、`Gemini CLI` と 50+ ACP CLI を一括管理。
+- **三端統一ワークベンチ**：PC・Web（`/remote/chat`）・Android を統合し、LAN/WebRTC 直結とタスク委任に対応。
+- **9 言語スキル同期**：`GUIDE.md`、ローカルスキル、内蔵連携・カレンダーパックを自動同期。
 
 <details>
 <summary><strong>全 30 種の内蔵 MCP ツール・スキル一覧を見る</strong></summary>
@@ -180,5 +180,9 @@ curl -fsSL https://localmcp.net/cli.sh | sh
   <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=ssesweb/local-mcp&type=Date" />
 </picture></a>
 
-`secret-key` を含む URL は信頼できる自身のクライアントのみで使用してください。[Apache License 2.0](../LICENSE) 公開（Copyright © 2026 Tong Li / [@ssesweb](https://github.com/ssesweb)）。再配布時は [NOTICE](../NOTICE) と [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) を保持してください（[プライバシーポリシー](https://localmcp.net/privacy)）。
-**Tong Li（QuietPhoenix）** が設計・維持。**AI / Agent エンジニアリング採用**や技術連携のご相談は X [@sses_alain](https://x.com/sses_alain)、`tongfeng5861#foxmail.com`（`#` → `@`）、または [www.quietphoenix.top](https://www.quietphoenix.top) まで。
+`secret-key` を含む URL は信頼できる自身のクライアントのみで使用してください。<br>
+[Apache License 2.0](../LICENSE) 公開（Copyright © 2026 Tong Li / [@ssesweb](https://github.com/ssesweb)）。<br>
+再配布時は [NOTICE](../NOTICE) と [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) を保持 · [プライバシーポリシー](https://localmcp.net/privacy)。
+
+**Tong Li（QuietPhoenix）** が設計・維持 — **AI / Agent エンジニアリング採用**や企業連携のご相談を歓迎します。<br>
+連絡先：X [@sses_alain](https://x.com/sses_alain) · `tongfeng5861#foxmail.com`（`#` → `@`）· [www.quietphoenix.top](https://www.quietphoenix.top)

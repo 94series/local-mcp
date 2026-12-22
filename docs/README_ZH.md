@@ -125,10 +125,10 @@ curl -fsSL https://localmcp.net/cli.sh | sh
 </picture></p>
 <p align="center"><sub><code>↖ 云端 AI</code> · <code>↙ 本地工作站</code> · <code>↗ 多智能体协同</code> · <code>↘ 他人跨端互联</code> — <strong>把本机能力封装为标准对外 MCP</strong>，受目录白名单与密钥一键作废保护。</sub></p>
 
-- **30 项本地 MCP 工具**：`Everything`/`Spotlight` 毫秒搜文件、白名单内读写与多文件补丁、受控终端、Cua 无焦点桌面操控、免 SSH `expose_port` 端口透出与 `/f/<token>` 点对点文件直传。
-- **67+ 原版 AI 引擎**：复用本机已有订阅（`Antigravity`、`Claude Code`、`Codex`、`Gemini CLI`、`OpenCode`、`Pi`、`DSH`、`Cursor`、`Windsurf`、`TRAE`、`Kimi`、`Qwen`、`OpenClaw` + 50 款 ACP CLI），在一个工作台统一纳管。
-- **五档自适应远程工作台（`/remote/chat`）与 Android 客户端**：三端统一 4-Tab 极简交互、LAN/WebRTC 点对点直连、HTTP `206` 音视频流、跨会话派活与 `agent_notify(action=session_read)` 历史读取。
-- **9 语内置技能同步**：自动同步 `GUIDE.md` 与本机技能（`~/.agents` / `~/.codex` / `~/.claude` / `~/.cursor` / `~/.dsh`），内置 `localmcp-mesh` 与 `localmcp-calendar`。
+- **30 项本地 MCP 工具**：毫秒搜文件、白名单读写、受控终端、无焦点桌面操控、免 SSH 端口透出与文件直传。
+- **67+ 原版 AI 引擎**：统一纳管 `Antigravity`、`Claude Code`、`Codex`、`Gemini CLI` 等本机订阅与 50+ ACP CLI。
+- **三端统一远程工作台**：桌面、Web（`/remote/chat`）与 Android 极简同步，LAN/WebRTC 直连并支持跨会话派活。
+- **9 语规则与技能同步**：自动同步 `GUIDE.md`、本机技能及内置协作 / 日历技能包。
 
 <details>
 <summary><strong>查看全部 30 项内置 MCP 工具与技能清单</strong></summary>
@@ -180,5 +180,9 @@ curl -fsSL https://localmcp.net/cli.sh | sh
   <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=ssesweb/local-mcp&type=Date" />
 </picture></a>
 
-带 `secret-key` 的连接地址仅限本人可信客户端使用。本项目采用 [Apache License 2.0](../LICENSE) 开源（Copyright © 2026 Tong Li / [@ssesweb](https://github.com/ssesweb)），分发或衍生作品须保留 [NOTICE](../NOTICE) 与 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)（[隐私政策](https://localmcp.net/privacy)）。
-由 **Tong Li（QuietPhoenix）** 独立设计与维护 — 欢迎技术交流、企业合作与 **AI / Agent 工程方向全职团队机会**，联系 X [@sses_alain](https://x.com/sses_alain)、微信 `Quiet_Phoenix`（备注 `LocalMCP`）、邮箱 `tongfeng5861#foxmail.com`（`#` → `@`）或 [www.quietphoenix.top](https://www.quietphoenix.top)。
+带 `secret-key` 的连接地址仅限本人可信客户端使用。<br>
+本项目采用 [Apache License 2.0](../LICENSE) 开源（Copyright © 2026 Tong Li / [@ssesweb](https://github.com/ssesweb)）。<br>
+分发或衍生作品须保留 [NOTICE](../NOTICE) 与 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) · [隐私政策](https://localmcp.net/privacy)。
+
+由 **Tong Li（QuietPhoenix）** 独立设计与维护 — 欢迎技术交流、企业合作与 **AI / Agent 工程方向全职团队机会**。<br>
+联系：X [@sses_alain](https://x.com/sses_alain) · 微信 `Quiet_Phoenix`（备注 `LocalMCP`）· 邮箱 `tongfeng5861#foxmail.com`（`#` → `@`）· [www.quietphoenix.top](https://www.quietphoenix.top)
