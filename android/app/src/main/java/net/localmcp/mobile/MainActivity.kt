@@ -3,12 +3,14 @@ package net.localmcp.mobile
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.DownloadManager
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
@@ -35,7 +37,6 @@ import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.PermissionRequest
-import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -62,6 +63,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.ceil
 
 class MainActivity : ComponentActivity(), MobileBridge.HostActions {
@@ -99,6 +101,20 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
     private var lastKnownTransport = ""
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var customVideoView: View? = null
+    private var customVideoViewCallback: WebChromeClient.CustomViewCallback? = null
+    private var fullscreenContainer: FrameLayout? = null
+    private val activeDownloads = ConcurrentHashMap<Long, String>()
+    private var downloadCompleteReceiverRegistered = false
+    private val downloadCompleteReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != DownloadManager.ACTION_DOWNLOAD_COMPLETE) return
+            val downloadId = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
+            if (downloadId <= 0L) return
+            val knownName = activeDownloads.remove(downloadId) ?: return
+            handleDownloadCompleted(downloadId, knownName)
+        }
+    }
 
     @Volatile
     private var safeTopDp = 0
@@ -312,6 +328,7 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
 
         registerBackStackHandler()
         registerNetworkResumeCallback()
+        registerDownloadCompleteReceiver()
         requestNotificationPermissionIfNeeded()
         captureIncomingIntent(intent, fromNewIntent = false)
 
@@ -427,6 +444,8 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
             KeepAliveService.stop(this)
         }
         unregisterNetworkResumeCallback()
+        unregisterDownloadCompleteReceiver()
+        exitFullscreenVideoIfActive()
         lanDiscovery.stop()
         appUpdater.shutdown()
         fileChooserCallback?.onReceiveValue(null)
@@ -536,28 +555,45 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
 
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                     val uri = request.url ?: return false
-                    val scheme = uri.scheme?.lowercase() ?: ""
-                    if (scheme == "localmcp") {
-                        handleIncomingDeepLinkUri(uri.toString(), fromNewIntent = true)
-                        return true
-                    }
-                    if (uri.host.equals(EndpointPolicy.EMBEDDED_ASSET_HOST, ignoreCase = true)) {
-                        val reqPath = uri.path.orEmpty()
-                        val curUrl = view.url.orEmpty()
-                        if ((reqPath.isEmpty() || reqPath == "/" || reqPath == "/index.html") && curUrl.contains("/remote/chat")) {
+                    val trustedOrigins = collectTrustedDeviceOrigins()
+                    val action = WebViewMediaPolicy.classifyNavigationUrl(
+                        rawUrl = uri.toString(),
+                        currentPageUrl = view.url.orEmpty(),
+                        embeddedAssetHost = EndpointPolicy.EMBEDDED_ASSET_HOST,
+                        trustedDeviceOrigins = trustedOrigins,
+                        isMainFrame = request.isForMainFrame
+                    )
+                    return when (action) {
+                        NavigationAction.DEEP_LINK -> {
+                            handleIncomingDeepLinkUri(uri.toString(), fromNewIntent = true)
+                            true
+                        }
+                        NavigationAction.BRAND_HOME -> {
                             dispatchJsCall("window.__lmcpOnBrandHomeTap", "")
-                            return true
+                            true
                         }
-                        return false
-                    }
-                    if (scheme == "https" || scheme == "http") {
-                        try {
-                            startActivity(Intent(Intent.ACTION_VIEW, uri))
-                        } catch (_: Exception) {
+                        NavigationAction.DOWNLOAD_IN_APP -> {
+                            handleWebDownload(uri.toString(), view.settings.userAgentString, null, null)
+                            true
                         }
-                        return true
+                        NavigationAction.BLOCK_INSECURE -> {
+                            Toast.makeText(this@MainActivity, getString(R.string.download_failed), Toast.LENGTH_SHORT).show()
+                            true
+                        }
+                        NavigationAction.ALLOW_IN_WEBVIEW -> false
+                        NavigationAction.OPEN_EXTERNAL -> {
+                            val scheme = uri.scheme?.lowercase() ?: ""
+                            if (scheme == "https" || scheme == "http") {
+                                try {
+                                    startActivity(Intent(Intent.ACTION_VIEW, uri))
+                                } catch (_: Exception) {
+                                }
+                                true
+                            } else {
+                                false
+                            }
+                        }
                     }
-                    return false
                 }
 
                 override fun onPageFinished(view: WebView, url: String?) {
@@ -580,6 +616,44 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
             }
 
             webChromeClient = object : WebChromeClient() {
+                override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                    if (view == null) {
+                        callback?.onCustomViewHidden()
+                        return
+                    }
+                    if (customVideoView != null) {
+                        callback?.onCustomViewHidden()
+                        return
+                    }
+                    customVideoView = view
+                    customVideoViewCallback = callback
+                    val container = FrameLayout(this@MainActivity).apply {
+                        setBackgroundColor(Color.BLACK)
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                        addView(
+                            view,
+                            FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                        )
+                    }
+                    fullscreenContainer = container
+                    rootContainer.addView(container)
+                    webView.visibility = View.GONE
+                    WindowInsetsControllerCompat(window, window.decorView).apply {
+                        hide(WindowInsetsCompat.Type.systemBars())
+                        systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    }
+                }
+
+                override fun onHideCustomView() {
+                    exitFullscreenVideoIfActive()
+                }
+
                 override fun onPermissionRequest(request: PermissionRequest) {
                     val originHost = request.origin?.host ?: ""
                     if (originHost.equals(EndpointPolicy.EMBEDDED_ASSET_HOST, ignoreCase = true)) {
@@ -672,6 +746,100 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
         }
     }
 
+    private fun exitFullscreenVideoIfActive(): Boolean {
+        val view = customVideoView ?: return false
+        val callback = customVideoViewCallback
+        val container = fullscreenContainer
+        customVideoView = null
+        customVideoViewCallback = null
+        fullscreenContainer = null
+        runCatching { container?.removeView(view) }
+        runCatching { container?.let { rootContainer.removeView(it) } }
+        if (::webView.isInitialized) {
+            webView.visibility = View.VISIBLE
+        }
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            show(WindowInsetsCompat.Type.systemBars())
+        }
+        runCatching { callback?.onCustomViewHidden() }
+        return true
+    }
+
+    private fun collectTrustedDeviceOrigins(): List<String> {
+        val out = LinkedHashSet<String>()
+        for (dev in deviceStore.listDevices()) {
+            if (dev.origin.isNotBlank()) out.add(dev.origin)
+            if (dev.publicUrl.isNotBlank()) out.add(dev.publicUrl)
+            for (cand in dev.lanCandidates) {
+                if (cand.isNotBlank()) out.add(cand)
+            }
+        }
+        return out.toList()
+    }
+
+    private fun registerDownloadCompleteReceiver() {
+        if (downloadCompleteReceiverRegistered) return
+        val filter = IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ContextCompat.registerReceiver(this, downloadCompleteReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
+            } else {
+                @Suppress("DEPRECATION")
+                registerReceiver(downloadCompleteReceiver, filter)
+            }
+            downloadCompleteReceiverRegistered = true
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun unregisterDownloadCompleteReceiver() {
+        if (!downloadCompleteReceiverRegistered) return
+        downloadCompleteReceiverRegistered = false
+        try {
+            unregisterReceiver(downloadCompleteReceiver)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun handleDownloadCompleted(downloadId: Long, fallbackName: String) {
+        val dm = getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager ?: return
+        var status = -1
+        var title = fallbackName
+        var mimeType = ""
+        try {
+            dm.query(DownloadManager.Query().setFilterById(downloadId))?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    status = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+                    val titleIdx = cursor.getColumnIndex(DownloadManager.COLUMN_TITLE)
+                    if (titleIdx >= 0) {
+                        title = cursor.getString(titleIdx)?.takeIf { it.isNotBlank() } ?: fallbackName
+                    }
+                    val mimeIdx = cursor.getColumnIndex(DownloadManager.COLUMN_MEDIA_TYPE)
+                    if (mimeIdx >= 0) {
+                        mimeType = cursor.getString(mimeIdx).orEmpty()
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        val ok = status == DownloadManager.STATUS_SUCCESSFUL
+        val payload = JSONObject().apply {
+            put("downloadId", downloadId)
+            put("fileName", title)
+            put("mimeType", mimeType)
+            put("status", if (ok) "completed" else "failed")
+        }.toString()
+        dispatchJsCall("window.__lmcpOnNativeDownloadEvent", payload)
+        runOnUiThread {
+            val msg = if (ok) {
+                getString(R.string.download_saved, title)
+            } else {
+                getString(R.string.download_failed)
+            }
+            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun handleWebDownload(
         url: String?,
         userAgent: String?,
@@ -679,8 +847,8 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
         mimeType: String?
     ) {
         val cleanUrl = url?.trim() ?: return
-        val resolvedMime = mimeType?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
-        val fileName = sanitizeFileName(URLUtil.guessFileName(cleanUrl, contentDisposition, resolvedMime))
+        val fileName = WebViewMediaPolicy.resolveDownloadFileName(cleanUrl, contentDisposition, mimeType)
+        val resolvedMime = WebViewMediaPolicy.normalizeDownloadMimeType(cleanUrl, contentDisposition, mimeType, fileName)
 
         if (cleanUrl.startsWith("blob:", ignoreCase = true)) {
             val js = "if(typeof window.__lmcpExportBlobToNative==='function'){window.__lmcpExportBlobToNative(${JSONObject.quote(cleanUrl)},${JSONObject.quote(fileName)},${JSONObject.quote(resolvedMime)});}"
@@ -710,13 +878,17 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
             }
             return false
         }
+        val safeName = WebViewMediaPolicy.resolveDownloadFileName(url, null, mimeType).let {
+            if (fileName.isNotBlank()) WebViewMediaPolicy.sanitizeFileName(fileName) else it
+        }
+        val resolvedMime = WebViewMediaPolicy.normalizeDownloadMimeType(url, null, mimeType, safeName)
         return try {
             val dm = getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager ?: return false
             val req = DownloadManager.Request(Uri.parse(url)).apply {
-                setTitle(fileName)
-                setMimeType(mimeType)
+                setTitle(safeName)
+                setMimeType(resolvedMime)
                 setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+                setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, safeName)
                 val cookie = CookieManager.getInstance().getCookie(url)
                 if (!cookie.isNullOrBlank()) {
                     addRequestHeader("Cookie", cookie)
@@ -724,19 +896,25 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
                 if (!userAgent.isNullOrBlank()) {
                     addRequestHeader("User-Agent", userAgent)
                 }
-                val active = deviceStore.getActiveDevice()
-                if (active != null) {
-                    if (active.token.isNotBlank()) {
-                        addRequestHeader("Authorization", "Bearer ${active.token}")
-                    }
-                    if (active.peerToken.isNotBlank()) {
-                        addRequestHeader("x-peer-token", active.peerToken)
+                val trustedOrigin = WebViewMediaPolicy.selectTrustedAuthOrigin(url, collectTrustedDeviceOrigins())
+                if (trustedOrigin != null) {
+                    val matchedDevice = deviceStore.findDevice(origin = trustedOrigin)
+                    if (matchedDevice != null) {
+                        if (matchedDevice.token.isNotBlank()) {
+                            addRequestHeader("Authorization", "Bearer ${matchedDevice.token}")
+                        }
+                        if (matchedDevice.peerToken.isNotBlank()) {
+                            addRequestHeader("x-peer-token", matchedDevice.peerToken)
+                        }
                     }
                 }
             }
-            dm.enqueue(req)
+            val downloadId = dm.enqueue(req)
+            if (downloadId > 0L) {
+                activeDownloads[downloadId] = safeName
+            }
             runOnUiThread {
-                Toast.makeText(this, getString(R.string.download_started, fileName), Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, getString(R.string.download_started, safeName), Toast.LENGTH_SHORT).show()
             }
             true
         } catch (_: Exception) {
@@ -748,8 +926,7 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
     }
 
     private fun sanitizeFileName(raw: String): String {
-        val cleaned = raw.trim().replace(Regex("[\\\\/:*?\"<>|\\r\\n]"), "_")
-        return cleaned.ifBlank { "localmcp-download.bin" }.take(120)
+        return WebViewMediaPolicy.sanitizeFileName(raw)
     }
 
     private fun injectSafeAreaCssVars(force: Boolean = false) {
@@ -947,6 +1124,9 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
     private fun registerBackStackHandler() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
+                if (exitFullscreenVideoIfActive()) {
+                    return
+                }
                 webView.evaluateJavascript(
                     "(function(){try{return window.__lmcpHandleNativeBack?Boolean(window.__lmcpHandleNativeBack()):false;}catch(e){return false;}})()"
                 ) { raw ->

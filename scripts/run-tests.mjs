@@ -40,6 +40,7 @@ const LPT_WEIGHT_SEC = new Map([
   ["scripts/tests/mobile-unslop-nav-skills.test.js", 12],
   ["scripts/tests/deeplink-samesite-auth.test.js", 9],
   ["scripts/tests/android-shell-contract.test.js", 8],
+  ["scripts/tests/android-video-preview-download.test.js", 6],
   ["scripts/tests/ui-windowed-file-preview.test.js", 8],
   ["scripts/tests/boot-recovery-guard.test.js", 8],
   // Fast Node pool

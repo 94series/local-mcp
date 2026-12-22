@@ -67,7 +67,7 @@ const EXT_MIME_MAP = {
   ".pdf": "application/pdf",
 };
 
-const SAFE_INLINE_IMAGE_MIMES = new Set([
+const SAFE_INLINE_MEDIA_MIMES = new Set([
   "image/webp",
   "image/png",
   "image/jpeg",
@@ -75,6 +75,17 @@ const SAFE_INLINE_IMAGE_MIMES = new Set([
   "image/gif",
   "image/avif",
   "image/bmp",
+  "video/mp4",
+  "video/webm",
+  "video/quicktime",
+  "video/ogg",
+  "audio/mpeg",
+  "audio/mp4",
+  "audio/wav",
+  "audio/ogg",
+  "audio/opus",
+  "audio/flac",
+  "audio/aac",
 ]);
 
 const gitExcludeLocks = new Map();
@@ -183,7 +194,7 @@ export function classifyAttachmentKind(mimeType = "", fileName = "") {
 
 export function isSafeInlinePreviewMime(mimeType = "") {
   const mime = String(mimeType || "").split(";")[0].trim().toLowerCase();
-  return SAFE_INLINE_IMAGE_MIMES.has(mime);
+  return SAFE_INLINE_MEDIA_MIMES.has(mime);
 }
 
 export function createAttachmentStore({

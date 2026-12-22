@@ -5881,9 +5881,214 @@ async function p2pMediaFetch(pathOrUrl, options = {}) {
   return unifiedFetch(pathOrUrl, options);
 }
 
+function inferMediaMimeFromName(fileName = "", fallback = "application/octet-stream") {
+  const lower = String(fileName || "").trim().toLowerCase();
+  if (lower.endsWith(".mp4") || lower.endsWith(".m4v")) return "video/mp4";
+  if (lower.endsWith(".webm")) return "video/webm";
+  if (lower.endsWith(".mov")) return "video/quicktime";
+  if (lower.endsWith(".ogv")) return "video/ogg";
+  if (lower.endsWith(".mkv")) return "video/x-matroska";
+  if (lower.endsWith(".avi")) return "video/x-msvideo";
+  if (lower.endsWith(".3gp")) return "video/3gpp";
+  if (lower.endsWith(".mp3")) return "audio/mpeg";
+  if (lower.endsWith(".m4a")) return "audio/mp4";
+  if (lower.endsWith(".wav")) return "audio/wav";
+  if (lower.endsWith(".ogg") || lower.endsWith(".oga")) return "audio/ogg";
+  if (lower.endsWith(".opus")) return "audio/opus";
+  if (lower.endsWith(".flac")) return "audio/flac";
+  if (lower.endsWith(".aac")) return "audio/aac";
+  if (lower.endsWith(".pdf")) return "application/pdf";
+  if (lower.endsWith(".zip")) return "application/zip";
+  if (lower.endsWith(".png")) return "image/png";
+  if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+  if (lower.endsWith(".webp")) return "image/webp";
+  if (lower.endsWith(".gif")) return "image/gif";
+  return fallback || "application/octet-stream";
+}
+
+function isCrossOriginMobileMediaUrl(rawUrl) {
+  const resolved = resolveApiUrl(rawUrl);
+  if (!resolved) return false;
+  if (!getMobileApiBaseUrl() && !isMobileContainerEnv()) return false;
+  try {
+    const pageOrigin = typeof window !== "undefined" ? window.location?.origin || "" : "";
+    const parsed = new URL(resolved, pageOrigin || "http://127.0.0.1");
+    if (!pageOrigin) return false;
+    return parsed.origin !== pageOrigin;
+  } catch {
+    return false;
+  }
+}
+
+function prepareMediaStreamUrl(rawUrl) {
+  const resolved = resolveApiUrl(rawUrl);
+  if (!resolved) return "";
+  if (!isCrossOriginMobileMediaUrl(resolved)) return resolved;
+  let parsed;
+  try {
+    parsed = new URL(resolved);
+  } catch {
+    return resolved;
+  }
+  const relPath = `${parsed.pathname}${parsed.search}`;
+  const isMediaRoute =
+    /^\/api\/(?:peers\/[^/]+\/)?ui\/(?:workspace\/file-raw|workspace\/download|attachments\/file)$/i.test(
+      parsed.pathname
+    );
+  if (!isMediaRoute) return resolved;
+  return unifiedFetch("/api/ui/media-ticket", {
+    method: "POST",
+    body: JSON.stringify({ url: relPath }),
+    bypassP2p: true,
+    bypassDeviceRewrite: true,
+  })
+    .then(async (res) => {
+      if (!res?.ok) return resolved;
+      const data = await res.json().catch(() => null);
+      const ticket = String(data?.ticket || "").trim();
+      if (!ticket) return resolved;
+      const next = new URL(resolved);
+      next.searchParams.set("mt", ticket);
+      return next.toString();
+    })
+    .catch(() => resolved);
+}
+
+function triggerInAppDownload(rawUrl, fileName = "", mimeType = "") {
+  const cleanUrl = String(rawUrl || "").trim();
+  if (!cleanUrl) return false;
+  const resolved = /^(?:blob:|data:)/i.test(cleanUrl) ? cleanUrl : resolveApiUrl(cleanUrl);
+  let resolvedName = String(fileName || "").trim();
+  if (!resolvedName) {
+    try {
+      const u = new URL(resolved, window.location?.origin || "http://127.0.0.1");
+      const qp = u.searchParams.get("path") || u.searchParams.get("name") || "";
+      if (qp) resolvedName = qp.split(/[\\/]/).pop() || "";
+      if (!resolvedName) resolvedName = u.pathname.split("/").pop() || "";
+    } catch {}
+  }
+  resolvedName = resolvedName || "localmcp-download";
+  const resolvedMime = String(mimeType || "").trim() || inferMediaMimeFromName(resolvedName);
+  const bridge = getMobileBridge();
+  if (bridge) {
+    if (/^blob:/i.test(resolved)) {
+      void exportBlobUrlToNative(resolved, resolvedName, resolvedMime);
+      return true;
+    }
+    if (/^data:/i.test(resolved) && typeof bridge.saveBase64Download === "function") {
+      const comma = resolved.indexOf(",");
+      if (comma > 0) {
+        return Boolean(bridge.saveBase64Download(resolved.slice(comma + 1), resolvedName, resolvedMime));
+      }
+    }
+    if (typeof bridge.downloadUrl === "function") {
+      return Boolean(bridge.downloadUrl(resolved, resolvedName, resolvedMime));
+    }
+  }
+  const a = document.createElement("a");
+  a.href = resolved;
+  a.download = resolvedName;
+  a.rel = "noopener noreferrer";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  return true;
+}
+
+function closeMediaOverlay() {
+  const el = document.getElementById("lmcp-media-overlay");
+  if (!el) return false;
+  try {
+    const media = el.querySelector("video, audio");
+    if (media && typeof media.pause === "function") media.pause();
+  } catch {}
+  el.remove();
+  return true;
+}
+
+async function openInAppMediaOverlay({ url, name = "", mime = "", kind = "video" } = {}) {
+  if (!url) return false;
+  closeMediaOverlay();
+  const baseUrl = resolveApiUrl(toActiveDeviceUiUrl(url));
+  const streamBaseUrl = (() => {
+    try {
+      const u = new URL(baseUrl, window.location?.origin || "http://127.0.0.1");
+      u.searchParams.delete("download");
+      return u.toString();
+    } catch {
+      return baseUrl;
+    }
+  })();
+  const dlUrlObj = (() => {
+    try {
+      const u = new URL(baseUrl, window.location?.origin || "http://127.0.0.1");
+      u.searchParams.set("download", "1");
+      return u.toString();
+    } catch {
+      return baseUrl;
+    }
+  })();
+  const resolvedName = String(name || "").trim() || "media";
+  const resolvedMime = String(mime || "").trim() || inferMediaMimeFromName(resolvedName, kind === "audio" ? "audio/mpeg" : "video/mp4");
+  const overlay = document.createElement("div");
+  overlay.id = "lmcp-media-overlay";
+  overlay.className = "lmcp-media-overlay";
+  overlay.setAttribute("role", "dialog");
+  overlay.setAttribute("aria-modal", "true");
+  const wb = wbCopy();
+  overlay.innerHTML = `
+    <div class="lmcp-media-overlay-card">
+      <div class="lmcp-media-overlay-bar">
+        <span class="lmcp-media-overlay-title">${esc(resolvedName)}</span>
+        <div class="lmcp-media-overlay-actions">
+          <a class="btn btn-compact" href="${esc(dlUrlObj)}" download="${esc(resolvedName)}" data-download-name="${esc(resolvedName)}" data-download-mime="${esc(resolvedMime)}">${ICONS.download}<span>${esc(wb.filesDownload || "Download")}</span></a>
+          <button type="button" class="btn btn-icon btn-compact" data-action="media-overlay-close" aria-label="${esc(wb.close || "Close")}">${ICONS.close}</button>
+        </div>
+      </div>
+      <div class="lmcp-media-overlay-stage" data-media-overlay-stage="1">
+        <div class="wb-media-status">${esc(wb.filesMediaLoading || wb.loading || "Loading...")}</div>
+      </div>
+    </div>
+  `;
+  overlay.addEventListener("click", (ev) => {
+    if (ev.target === overlay || ev.target?.closest?.('[data-action="media-overlay-close"]')) {
+      closeMediaOverlay();
+    }
+  });
+  document.body.appendChild(overlay);
+  const prepared = prepareMediaStreamUrl(streamBaseUrl);
+  const streamUrl = typeof prepared?.then === "function" ? await prepared : prepared || streamBaseUrl;
+  const stage = overlay.querySelector('[data-media-overlay-stage="1"]');
+  if (!stage || !document.body.contains(overlay)) return true;
+  if (kind === "audio") {
+    stage.innerHTML = `<audio class="wb-audio-player" controls autoplay preload="metadata" src="${esc(streamUrl)}" data-overlay-media="audio"></audio>`;
+  } else {
+    stage.innerHTML = `<video class="wb-video-player" controls autoplay preload="metadata" playsinline webkit-playsinline src="${esc(streamUrl)}" data-overlay-media="video"></video>`;
+  }
+  const mediaEl = stage.querySelector("video, audio");
+  if (mediaEl) {
+    let retried = false;
+    mediaEl.addEventListener("error", async () => {
+      if (!retried && isCrossOriginMobileMediaUrl(streamBaseUrl)) {
+        retried = true;
+        const fresh = await prepareMediaStreamUrl(streamBaseUrl);
+        if (fresh && fresh !== streamUrl && document.body.contains(mediaEl)) {
+          mediaEl.src = fresh;
+          try { mediaEl.load(); } catch {}
+          return;
+        }
+      }
+      if (!document.body.contains(stage)) return;
+      stage.innerHTML = `<div class="wb-download-card"><div class="field-hint">${esc(wb.filesMediaPlaybackError || "Playback failed; download the original file instead.")}</div><a class="btn btn-gold" href="${esc(dlUrlObj)}" download="${esc(resolvedName)}" data-download-name="${esc(resolvedName)}" data-download-mime="${esc(resolvedMime)}">${ICONS.download}<span>${esc(wb.filesDownload || "Download")}</span></a></div>`;
+    });
+  }
+  return true;
+}
+
 globalThis.__lmcpMobileFetch = unifiedFetch;
 globalThis.__lmcpP2pFetch = p2pMediaFetch;
 globalThis.__lmcpResolveApiUrl = resolveApiUrl;
+globalThis.__lmcpPrepareMediaStreamUrl = prepareMediaStreamUrl;
 
 function resolveP2pRpcRequest(url, options = {}) {
   if (!liveP2p.isActive() || options.bypassP2p === true || options.signal?.aborted) return null;
@@ -7974,6 +8179,10 @@ function handleInAppQrOrDeepLink(rawInput) {
 
 if (typeof window !== "undefined") {
   window.__lmcpHandleNativeBack = () => {
+    if (closeMediaOverlay()) {
+      triggerMobileHapticTick();
+      return true;
+    }
     if (hasAnyOpenMenu() && closeAllTransientMenus({ patch: true })) {
       triggerMobileHapticTick();
       mobileHistory.scheduleSync();
@@ -21255,7 +21464,7 @@ function renderRightFilesMarkup() {
           const maxJumpAttr = f.totalLinesExact && Number(f.totalLines) > 0 ? ` max="${Number(f.totalLines)}"` : "";
           const actionBtnHtml = f.fullPreviewAllowed
             ? `<button type="button" class="btn btn-compact" data-action="file-expand-full">${esc(wb.filesExpandFull || "Full File")}</button>`
-            : `<a class="btn btn-compact" href="${esc(f.downloadUrl)}" download="${esc(f.name)}" data-p2p-file-download="1" data-file-size="${Number(f.size || 0)}">${ICONS.download}<span>${esc(wb.filesDownloadFull || "Download Full")}</span></a>`;
+            : `<a class="btn btn-compact" href="${esc(f.downloadUrl)}" download="${esc(f.name)}" data-p2p-file-download="1" data-file-size="${Number(f.size || 0)}" data-download-name="${esc(f.name)}" data-download-mime="${esc(f.mime || "")}">${ICONS.download}<span>${esc(wb.filesDownloadFull || "Download Full")}</span></a>`;
           sliceBarHtml = `
             <div class="wb-subbar wb-slice-bar">
               <div class="wb-slice-meta">
@@ -21300,7 +21509,7 @@ function renderRightFilesMarkup() {
             <div class="wb-file-meta">${formatTag}${esc(formatBytes(f.size))}</div>
             <div class="field-hint">${esc(hint || "Download to inspect locally")}</div>
             <div>
-              <a class="btn btn-gold" href="${esc(f.downloadUrl)}" download="${esc(f.name)}" data-p2p-file-download="1" data-file-size="${Number(f.size || 0)}">
+              <a class="btn btn-gold" href="${esc(f.downloadUrl)}" download="${esc(f.name)}" data-p2p-file-download="1" data-file-size="${Number(f.size || 0)}" data-download-name="${esc(f.name)}" data-download-mime="${esc(f.mime || "")}">
                 ${ICONS.download}
                 <span>${esc(wb.filesDownload || "Download")}</span>
               </a>
@@ -21363,7 +21572,7 @@ function renderRightFilesMarkup() {
           }
           ${
             downloadUrl
-              ? `<a class="btn btn-icon btn-compact" href="${esc(downloadUrl)}" download="${esc(f.name)}" data-p2p-file-download="1" data-file-size="${Number(f.size || 0)}" title="${esc(downloadLabel)}" data-tip="${esc(downloadLabel)}" aria-label="${esc(downloadLabel)}">${ICONS.download}</a>`
+              ? `<a class="btn btn-icon btn-compact" href="${esc(downloadUrl)}" download="${esc(f.name)}" data-p2p-file-download="1" data-file-size="${Number(f.size || 0)}" data-download-name="${esc(f.name)}" data-download-mime="${esc(f.mime || "")}" title="${esc(downloadLabel)}" data-tip="${esc(downloadLabel)}" aria-label="${esc(downloadLabel)}">${ICONS.download}</a>`
               : ""
           }
           ${
@@ -22034,7 +22243,7 @@ function renderUserTurnAttachmentsMarkup(attachments, cwd = "") {
             const fullTip = f.path || rawName;
             const displayName = formatTruncatedAttachmentName(rawName, 24);
             const { icon, label, typeKey } = getAttachmentChipIconAndLabel(f.kind, wb, rawName || f.path || "");
-            return `<button type="button" class="turn-user-att-chip" data-action="open-user-attachment" data-att-type="${esc(typeKey)}" data-path="${esc(f.path || "")}" data-url="${esc(f.url || "")}" title="${esc(fullTip)}" data-tip="${esc(fullTip)}"><span class="turn-user-att-icon" aria-hidden="true">${icon}</span><span class="turn-user-att-name">${esc(displayName)}</span><span class="turn-user-att-kind">${esc(label)}</span></button>`;
+            return `<button type="button" class="turn-user-att-chip" data-action="open-user-attachment" data-att-type="${esc(typeKey)}" data-att-name="${esc(rawName)}" data-att-mime="${esc(f.mimeType || f.mime || "")}" data-path="${esc(f.path || "")}" data-url="${esc(f.url || "")}" title="${esc(fullTip)}" data-tip="${esc(fullTip)}"><span class="turn-user-att-icon" aria-hidden="true">${icon}</span><span class="turn-user-att-name">${esc(displayName)}</span><span class="turn-user-att-kind">${esc(label)}</span></button>`;
           })
           .join("")}</div>`
       : "";
@@ -28649,6 +28858,17 @@ function currentFeedbackDiagnostics() {
 
 document.addEventListener("click", async (e) => {
   const clickTarget = e.target instanceof Element ? e.target : null;
+  const dlAnchor = clickTarget?.closest?.("a[download]");
+  if (dlAnchor && getMobileBridge()) {
+    const dlHref = dlAnchor.getAttribute("href") || "";
+    if (dlHref) {
+      e.preventDefault();
+      const dlName = dlAnchor.dataset.downloadName || dlAnchor.getAttribute("download") || "";
+      const dlMime = dlAnchor.dataset.downloadMime || "";
+      triggerInAppDownload(dlHref, dlName, dlMime);
+      return;
+    }
+  }
   const brandHomeEl = clickTarget?.closest?.("a.brand-home-link");
   if (brandHomeEl && (isEmbeddedAndroidShell() || isPhoneViewport())) {
     e.preventDefault();
@@ -33222,8 +33442,15 @@ document.addEventListener("click", async (e) => {
   if (action === "open-user-attachment") {
     const filePath = actionEl.dataset.path || "";
     const fileUrl = actionEl.dataset.url || "";
+    const attType = String(actionEl.dataset.attType || "").toLowerCase();
+    const attName = actionEl.dataset.attName || actionEl.getAttribute("title") || "";
+    const attMime = actionEl.dataset.attMime || "";
     if (filePath && !state.activeRoomId) {
       await openWorkspaceFile(filePath, "", { openRightPanel: true });
+    } else if (fileUrl && (attType === "video" || attType === "audio")) {
+      await openInAppMediaOverlay({ url: fileUrl, name: attName, mime: attMime, kind: attType });
+    } else if (fileUrl && getMobileBridge()) {
+      triggerInAppDownload(resolveApiUrl(toActiveDeviceUiUrl(fileUrl)), attName, attMime);
     } else if (fileUrl) {
       window.open(fileUrl, "_blank", "noopener,noreferrer");
     }
@@ -37018,7 +37245,31 @@ document.addEventListener(
     if (!(target instanceof HTMLMediaElement)) return;
     if (!target.dataset?.mediaPlayer) return;
     if (state.openFile && (state.openFile.kind === "video" || state.openFile.kind === "audio")) {
-      state.openFile.mediaState = { ...(state.openFile.mediaState || {}), playbackError: true };
+      const f = state.openFile;
+      const ms = f.mediaState || {};
+      if (!ms.ticketRetried && f.streamUrl && isCrossOriginMobileMediaUrl(f.streamUrl)) {
+        f.mediaState = { ...ms, ticketRetried: true, loading: true, playbackError: false };
+        patchRightPane();
+        const refreshed = prepareMediaStreamUrl(f.streamUrl);
+        Promise.resolve(refreshed)
+          .then((nextUrl) => {
+            if (state.openFile !== f) return;
+            f.mediaState = {
+              ...(f.mediaState || {}),
+              loading: false,
+              resolvedStreamUrl: typeof nextUrl === "string" ? nextUrl : "",
+              playbackError: false,
+            };
+            patchRightPane();
+          })
+          .catch(() => {
+            if (state.openFile !== f) return;
+            f.mediaState = { ...(f.mediaState || {}), loading: false, playbackError: true };
+            patchRightPane();
+          });
+        return;
+      }
+      f.mediaState = { ...ms, loading: false, playbackError: true };
       patchRightPane();
     }
   },

@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { createReadStream, readFileSync } from "node:fs";
 import { chmod, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -103,6 +103,8 @@ const WS_SUBPROTOCOL_UI = "lmcp-ui-v1";
 const WS_SUBPROTOCOL_BEARER_PREFIX = "lmcp-bearer.";
 const WS_TICKET_TTL_MS = 60 * 1000;
 const MAX_WS_TICKETS = 256;
+const MEDIA_TICKET_TTL_MS = 2 * 60 * 60 * 1000;
+const MEDIA_TICKET_PREFIX = "lmcp_mt_v1.";
 const MAX_P2P_HTTP_BODY_BYTES = 8 * 1024 * 1024;
 const P2P_HTTP_CHUNK_RAW_BYTES = 12 * 1024;
 const P2P_HTTP_HIGH_WATER_BYTES = 24 * 1024;
@@ -125,9 +127,9 @@ const P2P_HTTP_FORWARD_HEADERS = new Set([
 ]);
 const UI_CORS_ALLOW_METHODS = "GET, POST, PUT, PATCH, DELETE, OPTIONS";
 const UI_CORS_ALLOW_HEADERS =
-  "Content-Type, Authorization, Accept, If-None-Match, X-LocalMCP-Client, X-LocalMCP-Device, X-Session-Id, X-Attachment-Name, X-Workspace-Cwd, X-Upload-Id, X-Chunk-Index, x-secret-key, X-Peer-Token, X-Idempotency-Key, Idempotency-Key";
+  "Content-Type, Authorization, Accept, Range, If-Range, If-None-Match, X-LocalMCP-Client, X-LocalMCP-Device, X-Session-Id, X-Attachment-Name, X-Workspace-Cwd, X-Upload-Id, X-Chunk-Index, x-secret-key, X-Peer-Token, X-Idempotency-Key, Idempotency-Key";
 const UI_CORS_EXPOSE_HEADERS =
-  "ETag, X-LocalMCP-Renewed-Token, X-LocalMCP-Token-Expires-At, X-LocalMCP-Peer-Device, X-LocalMCP-Apk-Sha256, X-Original-Size, X-Original-Type, X-Preview-Format, X-Preview-Size, X-Preview-Width, X-Preview-Height, X-Original-Width, X-Original-Height, X-Cache-Status";
+  "ETag, Accept-Ranges, Content-Range, Content-Length, Content-Disposition, X-LocalMCP-Renewed-Token, X-LocalMCP-Token-Expires-At, X-LocalMCP-Peer-Device, X-LocalMCP-Apk-Sha256, X-Original-Size, X-Original-Type, X-Preview-Format, X-Preview-Size, X-Preview-Width, X-Preview-Height, X-Original-Width, X-Original-Height, X-Cache-Status";
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_MAX_FAILURES = 8;
 const MAX_TEXT_PREVIEW_BYTES = 512 * 1024;
@@ -1171,6 +1173,140 @@ export function createUiRouter({
     return { session: entry.session || null, token: "" };
   }
 
+  function resolveMediaTicketTarget(rawUrl) {
+    let parsed;
+    try {
+      parsed = new URL(String(rawUrl || "").trim(), "http://127.0.0.1");
+    } catch {
+      return null;
+    }
+    const p = parsed.pathname;
+    const isMediaPath =
+      p === "/api/ui/workspace/file-raw" ||
+      p === "/api/ui/workspace/download" ||
+      p === "/api/ui/attachments/file" ||
+      /^\/api\/peers\/[^/]+\/ui\/(?:workspace\/file-raw|workspace\/download|attachments\/file)$/.test(p);
+    if (!isMediaPath) return null;
+    const isAttachment = p.endsWith("/attachments/file");
+    const targetKey = isAttachment
+      ? String(parsed.searchParams.get("id") || "").trim()
+      : String(parsed.searchParams.get("path") || "").trim();
+    if (!targetKey) return null;
+    const deviceKey = String(parsed.searchParams.get("device") || "").trim();
+    const isCrossDevice = p.startsWith("/api/peers/") || Boolean(deviceKey);
+    return { pathname: p, targetKey, deviceKey, isCrossDevice, parsed };
+  }
+
+  function isMediaTicketRoute(pathname) {
+    const p = String(pathname || "");
+    return (
+      p === "/api/ui/workspace/file-raw" ||
+      p === "/api/ui/workspace/download" ||
+      p === "/api/ui/attachments/file" ||
+      /^\/api\/peers\/[^/]+\/ui\/(?:workspace\/file-raw|workspace\/download|attachments\/file)$/.test(p)
+    );
+  }
+
+  function computeMediaTicketSig(payloadB64) {
+    const secret = String(config.state.secretKey || "");
+    if (!secret) return "";
+    return createHmac("sha256", `lmcp-media-ticket-v1:${secret}`)
+      .update(payloadB64)
+      .digest("base64url");
+  }
+
+  function issueMediaTicket(rawUrl, authState, nowMs = currentNowMs(), { isOwner = true, peerAuth = null } = {}) {
+    const target = resolveMediaTicketTarget(rawUrl);
+    if (!target) return null;
+    if (!isOwner && target.isCrossDevice) return null;
+    if (!String(config.state.secretKey || "")) return null;
+    const expiresAt = nowMs + MEDIA_TICKET_TTL_MS;
+    const payload = {
+      v: 1,
+      exp: expiresAt,
+      p: target.pathname,
+      k: target.targetKey,
+      d: target.deviceKey,
+    };
+    const isPeerCaller = !isOwner || authState?.session?.kind === "peer";
+    if (isPeerCaller) {
+      const peerId = String(
+        authState?.session?.peerDeviceId || peerAuth?.peerDeviceId || peerAuth?.deviceId || ""
+      ).trim();
+      if (!peerId) return null;
+      const peerRec = peerAuth?.localRecord || peerAuth?.peer || peerStore?.getPeer?.(peerId);
+      if (peerRec?.contactType === "contact") return null;
+      payload.peer = peerId;
+      payload.perm = String(authState?.session?.permission || peerAuth?.permission || "readonly");
+    }
+    const payloadB64 = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+    const sig = computeMediaTicketSig(payloadB64);
+    if (!sig) return null;
+    return {
+      ticket: `${MEDIA_TICKET_PREFIX}${payloadB64}.${sig}`,
+      expiresAt,
+      pathname: target.pathname,
+      targetKey: target.targetKey,
+    };
+  }
+
+  function verifyMediaTicket(rawTicket, url, nowMs = currentNowMs()) {
+    const clean = String(rawTicket || "").trim();
+    if (!clean.startsWith(MEDIA_TICKET_PREFIX)) return null;
+    const rest = clean.slice(MEDIA_TICKET_PREFIX.length);
+    const dot = rest.indexOf(".");
+    if (dot <= 0) return null;
+    const payloadB64 = rest.slice(0, dot);
+    const sig = rest.slice(dot + 1);
+    if (!payloadB64 || !sig) return null;
+    const expectedSig = computeMediaTicketSig(payloadB64);
+    if (!expectedSig || expectedSig.length !== sig.length) return null;
+    const sigBuf = Buffer.from(sig, "utf8");
+    const expBuf = Buffer.from(expectedSig, "utf8");
+    if (!timingSafeEqual(sigBuf, expBuf)) return null;
+    let payload;
+    try {
+      payload = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8"));
+    } catch {
+      return null;
+    }
+    if (!payload || payload.v !== 1) return null;
+    const exp = Number(payload.exp || 0);
+    if (!Number.isFinite(exp) || exp <= nowMs) return null;
+    const reqPath = String(url?.pathname || "");
+    const reqIsAttachment = reqPath.endsWith("/attachments/file");
+    const reqTargetKey = reqIsAttachment
+      ? String(url?.searchParams?.get("id") || "").trim()
+      : String(url?.searchParams?.get("path") || "").trim();
+    const reqDeviceKey = String(url?.searchParams?.get("device") || "").trim();
+    const expectedDeviceKey = String(payload.d || "").trim();
+    if (!reqTargetKey || payload.p !== reqPath || payload.k !== reqTargetKey || expectedDeviceKey !== reqDeviceKey) {
+      return null;
+    }
+    if (payload.peer) {
+      const peerId = String(payload.peer).trim();
+      const cred = resolveEffectivePeerCredential(peerId);
+      if (!cred) return null;
+      const peerRec = peerStore?.getPeer?.(peerId);
+      if (peerRec?.contactType === "contact") return null;
+      if (reqPath.startsWith("/api/peers/") || Boolean(reqDeviceKey)) return null;
+      return {
+        session: {
+          kind: "peer",
+          peerDeviceId: peerId,
+          permission: String(payload.perm || cred.permission || "readonly"),
+          peerToken: cred.peerToken || "",
+          needsRenewal: false,
+        },
+        expiresAt: exp,
+      };
+    }
+    return {
+      session: { kind: "owner", needsRenewal: false },
+      expiresAt: exp,
+    };
+  }
+
   function buildSessionCookie(req, token) {
     const secureAttr = isSecureRequest(req, config, auth) ? "; Secure" : "";
     return `${COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; Path=/; Max-Age=${COOKIE_TTL_SECONDS}; SameSite=Lax${secureAttr}`;
@@ -1181,7 +1317,7 @@ export function createUiRouter({
     return `${COOKIE_NAME}=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax${secureAttr}`;
   }
 
-  function resolveUiAuth(req, url, { allowWsSubprotocol = false, allowWsTicket = false } = {}) {
+  function resolveUiAuth(req, url, { allowWsSubprotocol = false, allowWsTicket = false, allowMediaTicket = false } = {}) {
     const nowMs = currentNowMs();
     const wsSub = allowWsSubprotocol ? extractWsSubprotocolAuth(req) : { token: "", selectedSubprotocol: "" };
     const bearer = extractBearerHeaderToken(req);
@@ -1225,6 +1361,23 @@ export function createUiRouter({
             token: consumed.token,
             isBearerLike: true,
             selectedSubprotocol: wsSub.selectedSubprotocol,
+          };
+        }
+      }
+    }
+
+    if (allowMediaTicket && (req?.method === "GET" || req?.method === "HEAD")) {
+      const rawMediaTicket = String(url?.searchParams?.get("mt") || "").trim();
+      if (rawMediaTicket) {
+        const verifiedMedia = verifyMediaTicket(rawMediaTicket, url, nowMs);
+        if (verifiedMedia) {
+          return {
+            authenticated: true,
+            via: "media-ticket",
+            session: verifiedMedia.session,
+            token: "",
+            isBearerLike: true,
+            selectedSubprotocol: "",
           };
         }
       }
@@ -2437,7 +2590,11 @@ export function createUiRouter({
         return true;
       }
       const allowProxyTicket = pathname === "/api/ui/stream" || /\/ui\/stream$/.test(pathname);
-      const proxyAuth = isPeerUiPath ? resolveUiAuth(req, url, { allowWsTicket: allowProxyTicket }) : null;
+      const allowProxyMediaTicket =
+        (req.method === "GET" || req.method === "HEAD") && isMediaTicketRoute(pathname);
+      const proxyAuth = isPeerUiPath
+        ? resolveUiAuth(req, url, { allowWsTicket: allowProxyTicket, allowMediaTicket: allowProxyMediaTicket })
+        : null;
       const isConnectionInfoProxy = /^\/api\/peers\/[^/]+\/ui\/connection-info\/?$/.test(pathname) ||
         (pathname === "/api/ui/connection-info" && isPeerUiPath);
       if (isConnectionInfoProxy && (internalP2pAuth || !proxyAuth?.authenticated || proxyAuth.session?.kind === "peer")) {
@@ -3100,7 +3257,10 @@ export function createUiRouter({
     if (isInboundRoomWebhook) {
       return handleRoomsRoute(req, res, url, { isAuthenticated: false });
     }
-    const authState = resolveUiAuth(req, url, { allowWsTicket: pathname === "/api/ui/stream" });
+    const authState = resolveUiAuth(req, url, {
+      allowWsTicket: pathname === "/api/ui/stream",
+      allowMediaTicket: (req.method === "GET" || req.method === "HEAD") && isMediaTicketRoute(pathname),
+    });
     const uiCorsHeaders = buildUiCorsHeaders(req, { allowOrigin: shouldAllowUiCorsOrigin(req, authState) });
     res._lmcpUiHeaders = { ...uiCorsHeaders };
 
@@ -3111,14 +3271,30 @@ export function createUiRouter({
 
     if (isEarlyPeerReadonly) {
       const cleanMethod = String(req.method || "GET").toUpperCase();
+      const earlyPeerId = String(peerContext?.peerDeviceId || peerContext?.deviceId || "").trim();
+      const earlyPeerRec = peerContext?.localRecord || peerContext?.peer || (earlyPeerId ? peerStore?.getPeer?.(earlyPeerId) : null);
+      const isEarlyContact = earlyPeerRec?.contactType === "contact";
+      if (isEarlyContact && cleanMethod === "POST" && pathname === "/api/ui/media-ticket") {
+        sendJson(
+          res,
+          403,
+          { ok: false, code: "CONTACT_SCOPE_DENIED", error: "This endpoint is unavailable to external contacts." },
+          SECURITY_HEADERS
+        );
+        return true;
+      }
       const isExtContactRoomPost =
-        peerContext?.localRecord?.contactType === "contact" &&
+        isEarlyContact &&
         cleanMethod === "POST" &&
         /^\/api\/ui\/rooms\/[^/]+\/messages$/.test(pathname);
+      const isReadonlySafePost =
+        cleanMethod === "POST" &&
+        (pathname === "/api/ui/stream/subscribe" ||
+          (pathname === "/api/ui/media-ticket" && !isEarlyContact));
       if (
         cleanMethod !== "GET" &&
         cleanMethod !== "HEAD" &&
-        !(cleanMethod === "POST" && pathname === "/api/ui/stream/subscribe") &&
+        !isReadonlySafePost &&
         !isExtContactRoomPost
       ) {
         sendJson(
@@ -3418,13 +3594,35 @@ export function createUiRouter({
       req.method !== "HEAD" &&
       peerAuth.permission !== "full" &&
       peerAuth.permission !== "readwrite" &&
-      !(req.method === "POST" && pathname === "/api/ui/stream/subscribe")
+      !(req.method === "POST" && (pathname === "/api/ui/stream/subscribe" || pathname === "/api/ui/media-ticket"))
     ) {
       sendJson(
         res,
         403,
         { ok: false, code: "PEER_PERMISSION_DENIED", permission: "readonly", error: "Peer permission is readonly." },
         SECURITY_HEADERS
+      );
+      return true;
+    }
+    if (req.method === "POST" && pathname === "/api/ui/media-ticket") {
+      let body = {};
+      try {
+        body = await readJsonBody(req, 16 * 1024);
+      } catch {
+        sendJson(res, 400, { ok: false, error: "Invalid request body" }, SECURITY_HEADERS);
+        return true;
+      }
+      const rawUrl = String(body?.url || "").trim();
+      const issued = issueMediaTicket(rawUrl, authState, currentNowMs(), { isOwner, peerAuth });
+      if (!issued) {
+        sendJson(res, 400, { ok: false, error: "Invalid media URL or media ticket unavailable" }, SECURITY_HEADERS);
+        return true;
+      }
+      sendJson(
+        res,
+        200,
+        { ok: true, ticket: issued.ticket, expiresAt: issued.expiresAt },
+        { ...SECURITY_HEADERS, "Cache-Control": "no-store" }
       );
       return true;
     }
@@ -4122,23 +4320,44 @@ export function createUiRouter({
             effectiveMime = magic.mime;
           }
         }
-        const inlineSafe = isSafeInlinePreviewMime(effectiveMime);
-        const headers = {
+        const wantDownload = url.searchParams.get("download") === "1";
+        const inlineSafe = !wantDownload && isSafeInlinePreviewMime(effectiveMime);
+        const baseHeaders = {
           ...SECURITY_HEADERS,
           ...(res._lmcpUiHeaders || {}),
-          "Cache-Control": "private, max-age=3600",
-          "Content-Length": String(st.size),
+          "Cache-Control": wantDownload ? "no-cache" : "private, max-age=3600",
+          "Accept-Ranges": "bytes",
           "Content-Type": inlineSafe ? effectiveMime : "application/octet-stream",
-          ...(inlineSafe
-            ? {}
-            : { "Content-Disposition": `attachment; filename="${encodeURIComponent(rec.name)}"` }),
+          "Content-Disposition": buildFileContentDisposition(rec.name, inlineSafe),
         };
-        res.writeHead(200, headers);
-        if (req.method === "HEAD" || st.size === 0) {
+        const parsedRange = !wantDownload
+          ? parseByteRange(req.headers.range, st.size)
+          : { kind: "full" };
+        if (parsedRange.kind === "unsatisfiable") {
+          res.writeHead(416, {
+            ...baseHeaders,
+            "Content-Range": `bytes */${st.size}`,
+            "Content-Length": "0",
+          });
           res.end();
           return true;
         }
-        const stream = createReadStream(rec.path);
+        const isPartial = parsedRange.kind === "range";
+        const start = isPartial ? parsedRange.start : 0;
+        const end = isPartial ? parsedRange.end : Math.max(0, st.size - 1);
+        const respLen = isPartial ? Math.max(0, end - start + 1) : st.size;
+        res.writeHead(isPartial ? 206 : 200, {
+          ...baseHeaders,
+          "Content-Length": String(respLen),
+          ...(isPartial ? { "Content-Range": `bytes ${start}-${end}/${st.size}` } : {}),
+        });
+        if (req.method === "HEAD" || st.size === 0 || respLen === 0) {
+          res.end();
+          return true;
+        }
+        const stream = isPartial
+          ? createReadStream(rec.path, { start, end, highWaterMark: 256 * 1024 })
+          : createReadStream(rec.path, { highWaterMark: 256 * 1024 });
         const cleanup = () => {
           if (!stream.destroyed) stream.destroy();
         };

@@ -205,11 +205,13 @@ test("Android manifest, network security config, and Gradle build satisfy ultra-
   assert.match(workflow, /ANDROID_APP_SHA256_CERT_FINGERPRINTS/);
   assert.match(workflow, /rm -f "\$\{RUNNER_TEMP\}\/localmcp-release\.jks"/);
   assert.match(workflow, /8 \* 1024 \* 1024/);
+  assert.match(workflow, /testReleaseUnitTest\s+assembleRelease/);
 
   const previewReleaseWf = readRepoFile(".github/workflows/preview-release.yml");
   assert.match(previewReleaseWf, /ANDROID_VERSION_CODE/);
   assert.match(previewReleaseWf, /ANDROID_APP_SHA256_CERT_FINGERPRINTS/);
   assert.match(previewReleaseWf, /rm -f "\$\{RUNNER_TEMP\}\/localmcp-release\.jks"/);
+  assert.match(previewReleaseWf, /testReleaseUnitTest\s+assembleRelease/);
 });
 
 test("Kotlin native modules satisfy WebViewAssetLoader, Keystore, App Links deep routing, LAN AirDrop, back-stack and notification contracts", () => {
@@ -248,7 +250,18 @@ test("Kotlin native modules satisfy WebViewAssetLoader, Keystore, App Links deep
   assert.match(mainKt, /requestDisallowInterceptTouchEvent/);
   assert.match(mainKt, /const val JS_BRIDGE_NAME = "mcpMobile"/);
   assert.match(mainKt, /EndpointPolicy\.isAllowedNetworkUrl/);
+  assert.match(mainKt, /WebViewMediaPolicy\.classifyNavigationUrl/);
+  assert.match(mainKt, /NavigationAction\.DOWNLOAD_IN_APP/);
+  assert.match(mainKt, /WebViewMediaPolicy\.selectTrustedAuthOrigin/);
+  assert.match(mainKt, /ACTION_DOWNLOAD_COMPLETE/);
+  assert.match(mainKt, /override fun onShowCustomView\(/);
+  assert.match(mainKt, /override fun onHideCustomView\(/);
   assert.match(mainKt, /currentUrl\.contains\("\/remote\/chat"\)/);
+
+  const mediaPolicyKt = readRepoFile("android/app/src/main/java/net/localmcp/mobile/WebViewMediaPolicy.kt");
+  assert.match(mediaPolicyKt, /object WebViewMediaPolicy/);
+  assert.match(mediaPolicyKt, /RFC5987_FILENAME_RE/);
+  assert.match(mediaPolicyKt, /DOWNLOAD_IN_APP/);
 
   const deepLinkKt = readRepoFile("android/app/src/main/java/net/localmcp/mobile/DeepLinkRouter.kt");
   assert.match(deepLinkKt, /object DeepLinkRouter/);

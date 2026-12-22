@@ -159,9 +159,39 @@ export function initWorkspaceMediaPreview(file, { onUpdate } = {}) {
       void fetchImageChannel(file, "preview", { onUpdate });
     }
   } else if (file.kind === "video" || file.kind === "audio") {
-    file.mediaState = {
-      playbackError: false,
-    };
+    const prepareFn =
+      typeof globalThis.__lmcpPrepareMediaStreamUrl === "function"
+        ? globalThis.__lmcpPrepareMediaStreamUrl
+        : null;
+    const prepared = prepareFn && file.streamUrl ? prepareFn(file.streamUrl) : null;
+    if (prepared && typeof prepared.then === "function") {
+      file.mediaState = {
+        playbackError: false,
+        loading: true,
+        resolvedStreamUrl: "",
+        ticketRetried: false,
+      };
+      prepared
+        .then((nextUrl) => {
+          if (!file.mediaState) return;
+          file.mediaState.loading = false;
+          file.mediaState.resolvedStreamUrl = typeof nextUrl === "string" ? nextUrl : "";
+          onUpdate?.();
+        })
+        .catch(() => {
+          if (!file.mediaState) return;
+          file.mediaState.loading = false;
+          file.mediaState.resolvedStreamUrl = "";
+          onUpdate?.();
+        });
+    } else {
+      file.mediaState = {
+        playbackError: false,
+        loading: false,
+        resolvedStreamUrl: typeof prepared === "string" ? prepared : "",
+        ticketRetried: false,
+      };
+    }
   }
 }
 
@@ -418,7 +448,7 @@ export function renderWorkspaceMediaBody(file, { wb, icons, formatBytes, hideBar
           <div style="font-weight:600;word-break:break-all;">${esc(file.name)}</div>
           <div class="field-hint">${esc(ms.error)}</div>
           <div>
-            <a class="btn btn-gold" href="${esc(downloadUrl)}" download="${esc(file.name)}">
+            <a class="btn btn-gold" href="${esc(downloadUrl)}" download="${esc(file.name)}" data-download-name="${esc(file.name)}" data-download-mime="${esc(file.mime || "")}">
               ${icons.download}
               <span>${esc(wb.filesDownloadOriginal || wb.filesDownload || "Download Original")}</span>
             </a>
@@ -445,7 +475,7 @@ export function renderWorkspaceMediaBody(file, { wb, icons, formatBytes, hideBar
               ? `<button type="button" class="btn btn-compact${mode === "raw" ? " btn-gold" : ""}" data-action="file-toggle-raw" ${ms.loading ? "disabled" : ""}>${esc(mode === "raw" ? wb.filesViewPreview || "WebP Preview" : wb.filesViewOriginal || "View Original")}</button>`
               : ""
           }
-          <a class="btn btn-compact" href="${esc(downloadUrl)}" download="${esc(file.name)}">
+          <a class="btn btn-compact" href="${esc(downloadUrl)}" download="${esc(file.name)}" data-download-name="${esc(file.name)}" data-download-mime="${esc(file.mime || "")}">
             ${icons.download}
             <span>${esc(wb.filesDownloadOriginal || wb.filesDownload || "Download Original")}</span>
           </a>
@@ -467,6 +497,34 @@ export function renderWorkspaceMediaBody(file, { wb, icons, formatBytes, hideBar
     const ms = file.mediaState || {};
     const downloadLabel = wb.filesDownload || wb.filesDownloadOriginal || "Download File";
 
+    const effectiveStreamUrl = ms.resolvedStreamUrl || streamUrl;
+    const dlAttrs = `href="${esc(downloadUrl)}" download="${esc(file.name)}" data-download-name="${esc(file.name)}" data-download-mime="${esc(file.mime || "")}"`;
+
+    if (ms.loading) {
+      const mediaBarHtml = hideBar
+        ? ""
+        : `
+        <div class="wb-media-bar" id="wb-media-bar">
+          <span class="wb-media-stats">${esc(`${extFmt} · ${sizeText}`)}</span>
+          <div class="wb-media-actions">
+            <a class="btn btn-compact" ${dlAttrs}>
+              ${icons.download}
+              <span>${esc(downloadLabel)}</span>
+            </a>
+          </div>
+        </div>
+      `;
+      return `
+        ${mediaBarHtml}
+        <div class="wb-media-stage" id="wb-media-stage" aria-busy="true">
+          <div class="skel-wb-media-stage">
+            <div class="lmcp-skel skel-wb-media-box"></div>
+            <div class="skel-wb-media-caption">${esc(wb.filesMediaLoading || wb.loading || "Loading...")}</div>
+          </div>
+        </div>
+      `;
+    }
+
     if (ms.playbackError) {
       const errBarHtml = hideBar
         ? ""
@@ -474,7 +532,7 @@ export function renderWorkspaceMediaBody(file, { wb, icons, formatBytes, hideBar
         <div class="wb-media-bar" id="wb-media-bar">
           <span class="wb-media-stats">${esc(`${extFmt} · ${sizeText}`)}</span>
           <div class="wb-media-actions">
-            <a class="btn btn-gold btn-compact" href="${esc(downloadUrl)}" download="${esc(file.name)}">
+            <a class="btn btn-gold btn-compact" ${dlAttrs}>
               ${icons.download}
               <span>${esc(downloadLabel)}</span>
             </a>
@@ -489,7 +547,7 @@ export function renderWorkspaceMediaBody(file, { wb, icons, formatBytes, hideBar
             <div class="wb-file-meta">${esc(`${extFmt} · ${sizeText}`)}</div>
             <div class="field-hint">${esc(wb.filesMediaPlaybackError || "Browser playback failed; download the original file instead.")}</div>
             <div>
-              <a class="btn btn-gold" href="${esc(downloadUrl)}" download="${esc(file.name)}">
+              <a class="btn btn-gold" ${dlAttrs}>
                 ${icons.download}
                 <span>${esc(downloadLabel)}</span>
               </a>
@@ -508,7 +566,8 @@ export function renderWorkspaceMediaBody(file, { wb, icons, formatBytes, hideBar
               controls
               preload="metadata"
               playsinline
-              src="${esc(streamUrl)}"
+              webkit-playsinline
+              src="${esc(effectiveStreamUrl)}"
               data-media-player="video"
             ></video>
           </div>
@@ -527,7 +586,7 @@ export function renderWorkspaceMediaBody(file, { wb, icons, formatBytes, hideBar
                 class="wb-audio-player"
                 controls
                 preload="metadata"
-                src="${esc(streamUrl)}"
+                src="${esc(effectiveStreamUrl)}"
                 data-media-player="audio"
               ></audio>
             </div>
@@ -540,7 +599,7 @@ export function renderWorkspaceMediaBody(file, { wb, icons, formatBytes, hideBar
       <div class="wb-media-bar" id="wb-media-bar">
         <span class="wb-media-stats">${esc(`${extFmt} · ${sizeText}`)}</span>
         <div class="wb-media-actions">
-          <a class="btn btn-compact" href="${esc(downloadUrl)}" download="${esc(file.name)}">
+          <a class="btn btn-compact" ${dlAttrs}>
             ${icons.download}
             <span>${esc(downloadLabel)}</span>
           </a>

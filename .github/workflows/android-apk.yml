@@ -37,7 +37,7 @@ jobs:
 
       - name: Install Node dependencies & sync embedded web assets
         run: |
-          npm ci
+          npm ci --prefer-offline --no-audit --no-fund
           npm run ui:web
           node scripts/sync-android-assets.mjs
         env:
@@ -93,12 +93,12 @@ jobs:
             echo "signing_mode=preview-ephemeral" >> "${GITHUB_OUTPUT}"
           fi
 
-      - name: Assemble Release APK
+      - name: Run unit tests & assemble Release APK
         working-directory: android
         env:
           ANDROID_VERSION_NAME: 0.3.0-preview.${{ github.run_number }}
           ANDROID_UPDATE_CHANNEL: preview
-        run: gradle assembleRelease --no-daemon --stacktrace
+        run: gradle testReleaseUnitTest assembleRelease --no-daemon --build-cache --stacktrace
 
       - name: Verify APK size (< 8MB), signature & SHA-256
         id: verify_apk

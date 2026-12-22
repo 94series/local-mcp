@@ -345,13 +345,13 @@ jobs:
             echo "signing_mode=preview-ephemeral" >> "${GITHUB_OUTPUT}"
           fi
 
-      - name: Assemble Release APK
+      - name: Run unit tests & assemble Release APK
         working-directory: android
         env:
           ANDROID_VERSION_NAME: ${{ needs.prepare.outputs.preview_version }}
           ANDROID_VERSION_CODE: ${{ needs.prepare.outputs.android_version_code }}
           ANDROID_UPDATE_CHANNEL: preview
-        run: gradle assembleRelease --no-daemon --stacktrace
+        run: gradle testReleaseUnitTest assembleRelease --no-daemon --build-cache --stacktrace
 
       - name: Verify APK size (< 8MB), signature & SHA-256
         env:
