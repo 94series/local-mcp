@@ -497,7 +497,7 @@ test("queued drain, notifyOrInbox, controller drainQueues, and rooms never silen
       setProviders() {},
       getCompactQuotaMap: async () =>
         new Map([
-          ["gemini", { status: "ok", updatedAt: new Date().toISOString(), tiers: [{ label: "model-exhausted", remainingPct: 0, resetAt: "2026-12-22T00:00:00Z" }] }],
+          ["gemini", { status: "ok", updatedAt: new Date().toISOString(), tiers: [{ label: "model-exhausted", remainingPct: 0, resetAt: new Date(Date.now() + 3600_000).toISOString() }] }],
         ]),
     };
     const pushFailureProvider = {

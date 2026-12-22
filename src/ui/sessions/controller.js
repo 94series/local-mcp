@@ -1225,21 +1225,29 @@ export function createSessionController({
       ...(initialBaselineMtimeMs > 0 ? { baselineMtimeMs: initialBaselineMtimeMs } : {}),
     });
 
-    const pushRes = await agentHub.pushTask(provider, task, {
-      targetId: session.sessionId,
-      title: "远程工作台追问",
-      message: cleanPrompt,
-      cwd,
-      model: cleanModel,
-      effort: cleanEffort,
-      mode: cleanMode,
-      strictNativePermission,
-      asUser: true,
-      ...(botContext ? { botContext } : {}),
-      config,
-      taskId: task.taskId,
-      store: agentHub.store,
-    });
+    let pushRes;
+    try {
+      pushRes = await agentHub.pushTask(provider, task, {
+        targetId: session.sessionId,
+        title: "远程工作台追问",
+        message: cleanPrompt,
+        cwd,
+        model: cleanModel,
+        effort: cleanEffort,
+        mode: cleanMode,
+        strictNativePermission,
+        asUser: true,
+        ...(botContext ? { botContext } : {}),
+        config,
+        taskId: task.taskId,
+        store: agentHub.store,
+      });
+    } catch (err) {
+      if (err && typeof err === "object") {
+        err._recordedTaskId = task.taskId;
+      }
+      throw err;
+    }
     const latestTask = agentHub.store.getTask?.(task.taskId) || task;
     const effectiveTransport = pushRes?.transport || latestTask.transport || session.transport || probe?.transport || "";
     const finalStopCap = resolveSessionStopCapability({
@@ -1312,7 +1320,7 @@ export function createSessionController({
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err || "排队消息发送失败");
             const quota = err?.quota || null;
-            if (agentHub?.store) {
+            if (agentHub?.store && !err?._recordedTaskId) {
               try {
                 const failedTask = agentHub.store.createTask({
                   engine: cur.engine,
