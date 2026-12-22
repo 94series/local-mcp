@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { CONTROL_SECURITY_SCHEMES, okResult, toolMeta } from "../core/protocol.js";
-import { buildRemoteSessionUrl, buildRemoteWorkbenchLinks } from "../core/remote-links.js";
+import { buildRemoteSessionUrl, buildRemoteWorkbenchLinks, normalizeHttpOrigin } from "../core/remote-links.js";
+import { createReplyTicketStore, REPLY_TICKET_SIGNATURE_HEADER } from "../core/reply-ticket-store.js";
 import { isHandoffAnchorRef, readHandoffSnapshot, resolveDefaultHandoffDir } from "../ui/handoff.js";
 import { resolveAndReadSession } from "../agents/session-read.js";
 import { readBotCatalog, resolveBotDataDir } from "../bots/catalog.js";
@@ -36,7 +37,21 @@ function requireAgentReadCapability(auth, config, authContext) {
   auth.requireReadAuth(authContext);
 }
 
-export function createAgentTools({ config, auth, agentHub, getAgentHub = null, ensureRoomService = null, getSessionController = null, getExternalAuthority = null, getExternalBotAdapter = null, getBotStore = null, onBotsChanged = null }) {
+function resolveReplyPublicOrigin(config) {
+  if (config?.state?.connectionMode === "local") return "";
+  const origin = normalizeHttpOrigin(config?.state?.publicMcpUrl || "");
+  if (!origin) return "";
+  try {
+    const host = new URL(origin).hostname.toLowerCase();
+    if (host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]") return "";
+  } catch {
+    return "";
+  }
+  return origin;
+}
+
+export function createAgentTools({ config, auth, audit = null, agentHub, getAgentHub = null, ensureRoomService = null, getSessionController = null, getExternalAuthority = null, getExternalBotAdapter = null, getBotStore = null, onBotsChanged = null, replyTicketStore = null, onReplyTicketsChanged = null }) {
+  const ticketStore = replyTicketStore || createReplyTicketStore();
   const resolveHub = async () => (typeof getAgentHub === "function" ? getAgentHub() : agentHub);
   const resolveRoomService = async (hub) => {
     if (hub?.roomService) return hub.roomService;
@@ -389,11 +404,11 @@ export function createAgentTools({ config, auth, agentHub, getAgentHub = null, e
     {
       name: "agent_notify",
       title: "Notify agent or inbox",
-      description: "Send/steer/interrupt agent, read inbox/session/room, or ask_user; session_read returns key-free sessionUrl.",
+      description: "Send/steer/interrupt agent, read inbox/session, ask_user, or manage reply_url tickets.",
       inputSchema: {
         type: "object",
         properties: {
-          action: { type: "string", enum: ["send", "steer", "interrupt", "inbox", "session_read", "room_read", "room_post", "ask_user"] },
+          action: { type: "string", enum: ["send", "steer", "interrupt", "inbox", "session_read", "room_read", "room_post", "ask_user", "create_reply_url", "list_reply_urls", "revoke_reply_url"] },
           to_agent: { type: "string" },
           engine: { type: "string" },
           message: { type: "string" },
@@ -414,6 +429,12 @@ export function createAgentTools({ config, auth, agentHub, getAgentHub = null, e
           mark_read: { type: "boolean" },
           include_read: { type: "boolean" },
           limit: { type: "integer", minimum: 1, maximum: 100 },
+          ticket_id: { type: "string" },
+          label: { type: "string" },
+          ttl_minutes: { type: "integer", minimum: 5, maximum: 1440 },
+          max_uses: { type: "integer", minimum: 1, maximum: 100 },
+          require_hmac: { type: "boolean" },
+          peer_reply_url: { type: "string" },
           control_pin: { type: "string" },
         },
         additionalProperties: false,
@@ -422,6 +443,125 @@ export function createAgentTools({ config, auth, agentHub, getAgentHub = null, e
       _meta: toolMeta("Delivering agent notification", "Agent notification complete", CONTROL_SECURITY_SCHEMES),
       async handler(args, { authContext }) {
         const action = typeof args?.action === "string" ? args.action.trim().toLowerCase() : "";
+        if (action === "create_reply_url") {
+          auth.requireCapability("ALLOW_AGENTS", config.state.allowAgents, args.control_pin, authContext);
+          if (authContext?.kind === "peer") {
+            throw new Error("Reply tickets require owner authorization.");
+          }
+          const targetSession = String(args.to_agent || args.reply_to || args.from_session || "").trim();
+          const created = ticketStore.createTicket({
+            targetSession,
+            engine: args.engine || "",
+            label: args.label || args.from_agent || "External Peer",
+            ttlMinutes: args.ttl_minutes,
+            maxUses: args.max_uses,
+            requireHmac: Boolean(args.require_hmac),
+            peerReplyUrl: args.peer_reply_url || "",
+          });
+          const port = Number(config?.state?.port || 8787) || 8787;
+          const localUrl = `http://127.0.0.1:${port}/r/${created.token}`;
+          const publicOrigin = resolveReplyPublicOrigin(config);
+          const tunnelOnline = Boolean(publicOrigin);
+          const replyUrl = tunnelOnline ? `${publicOrigin}/r/${created.token}` : null;
+          try {
+            audit?.record?.({
+              tool: "reply_ticket_create",
+              ok: true,
+              authKind: authContext?.kind || "owner",
+              ticketId: created.ticket.ticketId,
+              label: created.ticket.label,
+            });
+          } catch {}
+          try {
+            onReplyTicketsChanged?.({
+              action: "created",
+              ticketId: created.ticket.ticketId,
+              sessionKey: created.ticket.targetSession.sessionKey,
+            });
+          } catch {}
+          const payload = {
+            ok: true,
+            action: "create_reply_url",
+            ticketId: created.ticket.ticketId,
+            replyUrl,
+            localUrl,
+            tunnelOnline,
+            ...(tunnelOnline
+              ? {}
+              : {
+                  notice: "公网隧道未开启，当前仅返回本机回执地址 localUrl；开启公网隧道后重新签发即可获得公网 replyUrl。",
+                }),
+            targetSession: created.ticket.targetSession,
+            label: created.ticket.label,
+            expiresAt: created.ticket.expiresAt,
+            ttlMinutes: created.ticket.ttlMinutes,
+            maxUses: created.ticket.maxUses,
+            requireHmac: created.ticket.requireHmac,
+            peerReplyUrl: created.ticket.peerReplyUrl,
+            ...(created.signingSecret
+              ? {
+                  signingSecret: created.signingSecret,
+                  signatureHeader: REPLY_TICKET_SIGNATURE_HEADER,
+                }
+              : {}),
+          };
+          return okResult(JSON.stringify(payload), payload);
+        }
+        if (action === "list_reply_urls") {
+          requireAgentReadCapability(auth, config, authContext);
+          if (authContext?.kind === "peer") {
+            throw new Error("Reply tickets require owner authorization.");
+          }
+          const sessionFilter = String(args.to_agent || args.reply_to || args.from_session || "").trim();
+          const tickets = ticketStore.listTickets({
+            sessionKey: sessionFilter,
+            engine: args.engine || "",
+            ticketId: args.ticket_id || "",
+            includeMessages: true,
+          });
+          const maxItems = Math.max(1, Math.min(Number(args.limit) || 20, 100));
+          const sliced = tickets.slice(0, maxItems);
+          const payload = {
+            ok: true,
+            action: "list_reply_urls",
+            count: sliced.length,
+            total: tickets.length,
+            tickets: sliced,
+          };
+          return okResult(JSON.stringify(payload), payload);
+        }
+        if (action === "revoke_reply_url") {
+          auth.requireCapability("ALLOW_AGENTS", config.state.allowAgents, args.control_pin, authContext);
+          if (authContext?.kind === "peer") {
+            throw new Error("Reply tickets require owner authorization.");
+          }
+          const ticketId = String(args.ticket_id || "").trim();
+          if (!ticketId) throw new Error("ticket_id is required to revoke a reply URL.");
+          const revoked = ticketStore.revokeTicket(ticketId);
+          if (!revoked) throw new Error(`Reply ticket not found: ${ticketId}`);
+          try {
+            audit?.record?.({
+              tool: "reply_ticket_revoke",
+              ok: true,
+              authKind: authContext?.kind || "owner",
+              ticketId: revoked.ticketId,
+              label: revoked.label,
+            });
+          } catch {}
+          try {
+            onReplyTicketsChanged?.({
+              action: "revoked",
+              ticketId: revoked.ticketId,
+              sessionKey: revoked.targetSession.sessionKey,
+            });
+          } catch {}
+          const payload = {
+            ok: true,
+            action: "revoke_reply_url",
+            ticket: revoked,
+          };
+          return okResult(JSON.stringify(payload), payload);
+        }
         if (action === "ask_user") {
           auth.requireCapability("ALLOW_AGENTS", config.state.allowAgents, args.control_pin, authContext);
           const hub = await resolveHub();

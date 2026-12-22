@@ -837,7 +837,7 @@ function loadHiddenSessionSet() {
 const TOGGLED_GROUPS_STORAGE_KEY = "lmcp_ui_toggled_groups";
 
 function normalizeRightTab(raw) {
-  return raw === "files" || raw === "diff" || raw === "shell" || raw === "subagents" || raw === "launcher"
+  return raw === "files" || raw === "diff" || raw === "shell" || raw === "subagents" || raw === "replies" || raw === "launcher"
     ? raw
     : "launcher";
 }
@@ -849,7 +849,7 @@ function normalizePersistedRightTab(raw) {
 }
 
 function normalizeRightPanelName(raw) {
-  return raw === "diff" || raw === "shell" || raw === "subagents" ? raw : "files";
+  return raw === "diff" || raw === "shell" || raw === "subagents" || raw === "replies" ? raw : "files";
 }
 
 function getSafeSessionStorage() {
@@ -1328,6 +1328,13 @@ const state = {
   bgTaskExpandedLogIds: new Set(), // `${sessionId}::${taskId}`
   bgTaskLogCache: new Map(), // `${sessionId}::${taskId}` -> { loading, error, exists, text, lineCount, totalBytes, updatedAt }
   subagentSelectedId: "",
+  replyTicketsBySession: new Map(), // sessionKey -> { tickets, loading, error, loadedAt }
+  replyTicketSelectedId: "",
+  replyTicketDraftById: new Map(),
+  replyTicketPeerUrlDraftById: new Map(),
+  replyTicketEditingPeerUrlId: "",
+  replyTicketBusyById: new Map(),
+  replyTicketErrorById: new Map(),
   subagentDetail: null,
   subagentLoading: false,
   subagentError: "",
@@ -2784,6 +2791,197 @@ function stripLeadingHandoffShortcutUi(text) {
   const m = raw.match(/^\s*(?:↪\s*)?@handoff\/([a-zA-Z0-9_-]{6,32})\s*(?:\r?\n|$)/i);
   if (!m) return { shortId: "", text: raw };
   return { shortId: m[1], text: raw.slice(m[0].length) };
+}
+
+const EXTERNAL_REPLY_ENVELOPE_RE =
+  /^\s*(?:\[from:[^\]]*\]\s*)?\[external_reply_ticket\s+ticket_id=([A-Za-z0-9_-]+)\s+label="([^"\r\n]+)"\s+untrusted_external_input=true\]\r?\n\[SECURITY NOTICE:[^\r\n]*\]\r?\n(?:\[from_note:\s*([^\r\n\]]+)\]\r?\n)?(?:\[recent_owner_question:[^\r\n]*\]\r?\n)?---\r?\n?/;
+
+function stripExternalReplyEnvelopeUi(text) {
+  const raw = String(text || "");
+  const m = raw.match(EXTERNAL_REPLY_ENVELOPE_RE);
+  if (!m) return { matched: false, ticketId: "", label: "", fromNote: "", text: raw };
+  return {
+    matched: true,
+    ticketId: m[1] || "",
+    label: m[2] || "",
+    fromNote: (m[3] || "").trim(),
+    text: raw.slice(m[0].length),
+  };
+}
+
+function getActiveReplyTicketSessionKey() {
+  const detail = state.activeDetail;
+  if (!detail || !detail.engine || !detail.sessionId) return "";
+  if (state.activeRoomId || isExternalContactTarget()) return "";
+  if (isRemoteDeviceId(activeDetailDeviceId())) return "";
+  if (state.isPeerReadonly || state.authKind === "peer") return "";
+  return `${String(detail.engine).trim().toLowerCase()}:${String(detail.sessionId).trim()}`;
+}
+
+function getActiveSessionReplyTickets() {
+  const key = getActiveReplyTicketSessionKey();
+  if (!key) return [];
+  const entry = state.replyTicketsBySession.get(key);
+  return Array.isArray(entry?.tickets) ? entry.tickets : [];
+}
+
+function formatReplyTicketRemainingTtl(remainingMs) {
+  const ms = Math.max(0, Number(remainingMs) || 0);
+  const totalMin = Math.ceil(ms / 60000);
+  if (totalMin <= 1) return "1m";
+  if (totalMin < 60) return `${totalMin}m`;
+  const hrs = Math.floor(totalMin / 60);
+  const mins = totalMin % 60;
+  return mins > 0 ? `${hrs}h ${mins}m` : `${hrs}h`;
+}
+
+function shortenPeerReplyUrl(rawUrl) {
+  const clean = String(rawUrl || "").trim();
+  if (!clean) return "";
+  try {
+    const u = new URL(clean);
+    const tail = u.pathname.length > 18 ? `${u.pathname.slice(0, 14)}...` : u.pathname;
+    return `${u.host}${tail}`;
+  } catch {
+    return clean.length > 36 ? `${clean.slice(0, 33)}...` : clean;
+  }
+}
+
+async function loadReplyTicketsForSession(sessionKey, { silent = true, force = false } = {}) {
+  const cleanKey = String(sessionKey || "").trim();
+  if (!cleanKey || !state.authenticated) return [];
+  if (isExternalContactTarget() || state.isPeerReadonly || state.authKind === "peer") return [];
+  const existing = state.replyTicketsBySession.get(cleanKey);
+  if (existing?.loading) return existing.tickets || [];
+  if (!force && existing && Date.now() - (existing.loadedAt || 0) < 4000) {
+    return existing.tickets || [];
+  }
+  state.replyTicketsBySession.set(cleanKey, {
+    tickets: existing?.tickets || [],
+    loading: true,
+    error: "",
+    loadedAt: existing?.loadedAt || 0,
+  });
+  try {
+    const res = await apiFetch(`/api/ui/reply-tickets?sessionKey=${encodeURIComponent(cleanKey)}`);
+    if (!res.ok) {
+      state.replyTicketsBySession.set(cleanKey, {
+        tickets: res.status === 403 ? [] : existing?.tickets || [],
+        loading: false,
+        error: res.status === 403 ? "" : String(res.data?.error || "Failed to load reply tickets"),
+        loadedAt: Date.now(),
+      });
+      if (!silent && res.status !== 403 && cleanKey === getActiveReplyTicketSessionKey() && state.rightPanelOpen) {
+        patchRightPane();
+      }
+      return [];
+    }
+    const tickets = Array.isArray(res.data?.tickets) ? res.data.tickets : [];
+    state.replyTicketsBySession.set(cleanKey, {
+      tickets,
+      loading: false,
+      error: "",
+      loadedAt: Date.now(),
+    });
+    if (cleanKey === getActiveReplyTicketSessionKey()) {
+      if (tickets.length > 0) {
+        if (!state.replyTicketSelectedId || !tickets.some((t) => t.ticketId === state.replyTicketSelectedId)) {
+          state.replyTicketSelectedId = tickets[0].ticketId;
+        }
+        ensureRightPanelTab("replies", { activate: state.rightTab === "replies" });
+      } else if (state.rightTab === "replies") {
+        state.rightTab = "launcher";
+        state.activeRightTabId = "";
+      }
+      if (state.rightPanelOpen) {
+        patchRightPane();
+      }
+    }
+    return tickets;
+  } catch {
+    state.replyTicketsBySession.set(cleanKey, {
+      tickets: existing?.tickets || [],
+      loading: false,
+      error: "",
+      loadedAt: Date.now(),
+    });
+    return existing?.tickets || [];
+  }
+}
+
+async function revokeReplyTicketFromUi(ticketId) {
+  const id = String(ticketId || "").trim();
+  if (!id || state.replyTicketBusyById.get(id)) return;
+  state.replyTicketBusyById.set(id, "revoke");
+  state.replyTicketErrorById.delete(id);
+  patchRightPane();
+  try {
+    const res = await apiFetch(`/api/ui/reply-tickets/${encodeURIComponent(id)}`, { method: "DELETE" });
+    if (!res.ok) {
+      state.replyTicketErrorById.set(id, String(res.data?.error || "Revoke failed"));
+    } else {
+      pushToast(wbCopy().replyTicketRevokedToast || "Reply ticket revoked");
+      const key = getActiveReplyTicketSessionKey();
+      if (key) await loadReplyTicketsForSession(key, { silent: false, force: true });
+    }
+  } finally {
+    state.replyTicketBusyById.delete(id);
+    if (state.rightPanelOpen) patchRightPane();
+  }
+}
+
+async function bindReplyTicketPeerUrlFromUi(ticketId, rawUrl) {
+  const id = String(ticketId || "").trim();
+  if (!id || state.replyTicketBusyById.get(id)) return;
+  const peerReplyUrl = String(rawUrl ?? state.replyTicketPeerUrlDraftById.get(id) ?? "").trim();
+  state.replyTicketBusyById.set(id, "bind");
+  state.replyTicketErrorById.delete(id);
+  patchRightPane();
+  try {
+    const res = await apiFetch(`/api/ui/reply-tickets/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ peerReplyUrl }),
+    });
+    if (!res.ok) {
+      state.replyTicketErrorById.set(id, String(res.data?.error || "Invalid peer reply URL"));
+    } else {
+      state.replyTicketEditingPeerUrlId = "";
+      state.replyTicketPeerUrlDraftById.delete(id);
+      pushToast(wbCopy().replyTicketBoundToast || "Peer reply URL bound");
+      const key = getActiveReplyTicketSessionKey();
+      if (key) await loadReplyTicketsForSession(key, { silent: false, force: true });
+    }
+  } finally {
+    state.replyTicketBusyById.delete(id);
+    if (state.rightPanelOpen) patchRightPane();
+  }
+}
+
+async function sendReplyTicketOutboundFromUi(ticketId) {
+  const id = String(ticketId || "").trim();
+  if (!id || state.replyTicketBusyById.get(id)) return;
+  const message = String(state.replyTicketDraftById.get(id) || "").trim();
+  if (!message) return;
+  state.replyTicketBusyById.set(id, "send");
+  state.replyTicketErrorById.delete(id);
+  patchRightPane();
+  try {
+    const res = await apiFetch(`/api/ui/reply-tickets/${encodeURIComponent(id)}/send`, {
+      method: "POST",
+      body: JSON.stringify({ message }),
+    });
+    if (!res.ok) {
+      state.replyTicketErrorById.set(id, String(res.data?.error || "Send failed"));
+    } else {
+      state.replyTicketDraftById.set(id, "");
+      pushToast(wbCopy().replyTicketSentToast || "Sent to peer agent");
+      const key = getActiveReplyTicketSessionKey();
+      if (key) await loadReplyTicketsForSession(key, { silent: false, force: true });
+    }
+  } finally {
+    state.replyTicketBusyById.delete(id);
+    if (state.rightPanelOpen) patchRightPane();
+  }
 }
 
 function getCrossEngineHandoffCandidates(currentEngine) {
@@ -12890,6 +13088,7 @@ function getRightTabScrollKey(tab = state.rightTab) {
     state.filesProjectKey || getActiveWorkspaceProjectContextKey() || state.diffCwd || getActiveWorkspaceCwd() || "default";
   if (tab === "shell") return `shell::${state.activeShellId || "default"}`;
   if (tab === "subagents") return `subagents::${state.selectedId || ""}::${state.subagentSelectedId || ""}`;
+  if (tab === "replies") return `replies::${getActiveReplyTicketSessionKey()}::${state.replyTicketSelectedId || ""}`;
   if (tab === "diff") return `${projKey}::diff::${state.diffCwd || getActiveWorkspaceCwd() || ""}`;
   return `${projKey}::files::${state.openFile?.path || state.filesSub || ""}`;
 }
@@ -12899,6 +13098,7 @@ function getRightPaneScrollEl(tab = state.rightTab) {
   if (!pane) return null;
   if (tab === "shell") return document.getElementById("shell-output-view");
   if (tab === "subagents") return pane.querySelector(".subagent-drawer-feed, .subagent-list-view");
+  if (tab === "replies") return pane.querySelector(".rt-messages-list");
   if (tab === "diff") return pane.querySelector(".wb-scroll");
   return pane.querySelector(".wb-file-preview, .wb-md-preview, .wb-csv-wrap, .wb-svg-wrap, .wb-image-wrap, .wb-media-stage, .wb-scroll");
 }
@@ -13812,12 +14012,22 @@ function syncRightTabsInvariant() {
   if (!Array.isArray(state.rightTabs)) state.rightTabs = [];
   if (isExternalContactTarget()) {
     state.rightTabs = state.rightTabs.filter(
-      (t) => !(t.kind === "panel" && (t.panel === "shell" || t.panel === "diff"))
+      (t) => !(t.kind === "panel" && (t.panel === "shell" || t.panel === "diff" || t.panel === "replies"))
     );
-    if (state.rightTab === "shell" || state.rightTab === "diff") {
+    if (state.rightTab === "shell" || state.rightTab === "diff" || state.rightTab === "replies") {
       state.rightTab = "launcher";
       state.activeRightTabId = "";
     }
+  }
+  const sessionTickets = getActiveSessionReplyTickets();
+  if (sessionTickets.length === 0) {
+    state.rightTabs = state.rightTabs.filter((t) => !(t.kind === "panel" && t.panel === "replies"));
+    if (state.rightTab === "replies") {
+      state.rightTab = "launcher";
+      state.activeRightTabId = "";
+    }
+  } else if (!state.rightTabs.some((t) => t.kind === "panel" && t.panel === "replies")) {
+    state.rightTabs.push({ id: rightPanelTabId("replies"), kind: "panel", panel: "replies" });
   }
   if (state.rightTab === "launcher") {
     state.activeRightTabId = "";
@@ -14912,6 +15122,16 @@ async function syncRightPanelForSession({ force = false, reloadFiles = false } =
       state.subagentError = "";
       patchRightPane();
     }
+  } else if (state.rightTab === "replies") {
+    const rtKey = getActiveReplyTicketSessionKey();
+    if (rtKey) {
+      await loadReplyTicketsForSession(rtKey, { silent: false, force: true });
+    }
+    patchRightPane();
+  }
+  const passiveRtKey = getActiveReplyTicketSessionKey();
+  if (passiveRtKey && state.rightTab !== "replies") {
+    void loadReplyTicketsForSession(passiveRtKey, { silent: true });
   }
 }
 
@@ -16737,6 +16957,13 @@ async function handleLiveServerMessage(msg) {
   }
   if (msg.type === "bots_updated") {
     void refreshBotList();
+    return;
+  }
+  if (msg.type === "reply_ticket_updated") {
+    const activeRtKey = getActiveReplyTicketSessionKey();
+    if (activeRtKey && (!msg.sessionKey || msg.sessionKey === activeRtKey)) {
+      void loadReplyTicketsForSession(activeRtKey, { silent: true, force: true });
+    }
     return;
   }
   if (msg.type === "bot_templates_updated") {
@@ -19716,7 +19943,18 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
     const rel = formatRelativeTime(item.time);
     const inboundHtml = renderInboundCollabMarkup(item.inboundCollab, { UI_COPY, ICONS, engineLabel, detailId });
     const stripped = stripLeadingHandoffShortcutUi(item.text);
-    const displayText = stripped.text || String(item.text || "");
+    const afterHandoffText = stripped.text || String(item.text || "");
+    const replyEnv = stripExternalReplyEnvelopeUi(afterHandoffText);
+    const displayText = replyEnv.matched ? replyEnv.text : afterHandoffText;
+    if (replyEnv.matched) {
+      const rtKey = getActiveReplyTicketSessionKey();
+      if (rtKey && !state.replyTicketsBySession.has(rtKey)) {
+        void loadReplyTicketsForSession(rtKey, { silent: true });
+      }
+    }
+    const replyBadgeHtml = replyEnv.matched
+      ? `<button type="button" class="turn-reply-ticket-tag" data-action="open-reply-ticket-panel" data-ticket-id="${esc(replyEnv.ticketId)}"><span>${esc(wbCopy().externalReplyBadge || "External reply")}</span><span>·</span><span>${esc(replyEnv.label)}</span></button>`
+      : "";
     const handoffShort = String(item.handoffShortId || stripped.shortId || "").trim();
     const handoffTagHtml = handoffShort
       ? `<div class="turn-handoff-tag"><span>↪ @handoff/${esc(handoffShort)}</span><span>·</span><span>${esc(roomCopy().handoffContextBadge || "Prior context")}</span></div>`
@@ -19791,8 +20029,9 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
       ? `<div class="turn-user-bubble has-skills${userBodyText ? "" : " is-skills-only"}" data-user-sig="${esc(userSig)}">${userBodyText ? `<div class="turn-user-body">${esc(userBodyText)}</div>` : ""}${skillsBlockHtml}</div>`
       : `<div class="turn-user-bubble" data-user-sig="${esc(userSig)}">${esc(userBodyText)}</div>`;
     return `
-      <article class="turn-user${item.inboundCollab ? " has-inbound-collab" : ""}${isOpt ? " is-optimistic" : ""}${isOptFailed ? " is-optimistic-failed" : ""}" data-turn-seq="${esc(item.seq ?? "")}" data-opt-status="${esc(item._optimisticStatus || "")}">
+      <article class="turn-user${item.inboundCollab ? " has-inbound-collab" : ""}${replyEnv.matched ? " has-reply-ticket" : ""}${isOpt ? " is-optimistic" : ""}${isOptFailed ? " is-optimistic-failed" : ""}" data-turn-seq="${esc(item.seq ?? "")}" data-opt-status="${esc(item._optimisticStatus || "")}">
         ${inboundHtml}
+        ${replyBadgeHtml}
         ${handoffTagHtml}
         ${attachmentsHtml}
         ${quotesHtml}
@@ -23769,6 +24008,17 @@ function renderLauncherListInnerMarkup() {
       meta: detailSubagents.length > 0 ? String(detailSubagents.length) : "",
       keywords: "subagents agents 子代理 助手",
     },
+    ...(getActiveSessionReplyTickets().length > 0
+      ? [
+          {
+            tab: "replies",
+            icon: ICONS.radio,
+            label: wb.tabReplyTickets || "Replies",
+            meta: String(getActiveSessionReplyTickets().filter((t) => t.status === "active").length || getActiveSessionReplyTickets().length),
+            keywords: "replies reply ticket external 外部回执 票据",
+          },
+        ]
+      : []),
   ];
 
   const matchedPanels = panels.filter(
@@ -23896,6 +24146,131 @@ function renderRightLauncherMarkup() {
   `;
 }
 
+function renderRightRepliesMarkup() {
+  const wb = wbCopy();
+  const tickets = getActiveSessionReplyTickets();
+  if (tickets.length === 0) {
+    return `<div class="rt-pane"><div class="rt-empty">${esc(wb.replyTicketMessagesEmpty || "Waiting for peer reply...")}</div></div>`;
+  }
+  const activeTicket =
+    tickets.find((t) => t.ticketId === state.replyTicketSelectedId) || tickets[0];
+  const tid = activeTicket.ticketId;
+  const isActive = activeTicket.status === "active";
+  const statusLabel =
+    activeTicket.status === "active"
+      ? wb.replyTicketStatusActive || "Active"
+      : activeTicket.status === "revoked"
+      ? wb.replyTicketStatusRevoked || "Revoked"
+      : activeTicket.status === "expired"
+      ? wb.replyTicketStatusExpired || "Expired"
+      : wb.replyTicketStatusExhausted || "Used up";
+  const ttlText = isActive
+    ? String(wb.replyTicketMetaTtl || "{ttl} left").replace("{ttl}", formatReplyTicketRemainingTtl(activeTicket.remainingMs))
+    : wb.replyTicketReadOnly || "Read-only";
+  const usesText = String(wb.replyTicketMetaUses || "Used {used}/{max}")
+    .replace("{used}", String(activeTicket.usedCount ?? 0))
+    .replace("{max}", String(activeTicket.maxUses ?? 0));
+  const busyMode = state.replyTicketBusyById.get(tid) || "";
+  const errText = state.replyTicketErrorById.get(tid) || "";
+  const editingPeerUrl = state.replyTicketEditingPeerUrlId === tid;
+  const hasPeerUrl = Boolean(activeTicket.peerReplyUrl);
+  const peerUrlDraft = state.replyTicketPeerUrlDraftById.has(tid)
+    ? state.replyTicketPeerUrlDraftById.get(tid)
+    : activeTicket.peerReplyUrl || "";
+  const askDraft = state.replyTicketDraftById.get(tid) || "";
+  const messages = Array.isArray(activeTicket.recentMessages) ? activeTicket.recentMessages : [];
+
+  const switcherHtml =
+    tickets.length > 1
+      ? `<div class="rt-switcher">${tickets
+          .map(
+            (t) =>
+              `<button type="button" class="rt-pill${t.ticketId === tid ? " is-active" : ""}${t.status !== "active" ? " is-readonly" : ""}" data-action="reply-ticket-select" data-ticket-id="${esc(t.ticketId)}"><span class="rt-dot is-${esc(t.status)}"></span><span>${esc(t.label)}</span></button>`
+          )
+          .join("")}</div>`
+      : "";
+
+  const peerUrlSectionHtml = !isActive
+    ? ""
+    : hasPeerUrl && !editingPeerUrl
+    ? `<div class="rt-peer-bar">
+         <span class="rt-peer-url" title="${esc(activeTicket.peerReplyUrl)}">${esc(shortenPeerReplyUrl(activeTicket.peerReplyUrl))}</span>
+         <button type="button" class="btn btn-compact btn-ghost rt-inline-btn" data-action="reply-ticket-edit-peer-url" data-ticket-id="${esc(tid)}">${esc(wb.replyTicketChangeUrlBtn || "Change")}</button>
+       </div>`
+    : `<div class="rt-peer-bind">
+         ${!hasPeerUrl ? `<div class="rt-peer-hint">${esc(wb.replyTicketNoPeerUrl || "No peer reply URL bound")}</div>` : ""}
+         <div class="rt-peer-bind-row">
+           <input id="rt-peer-url-input" type="url" class="rt-input" data-ticket-id="${esc(tid)}" value="${esc(peerUrlDraft)}" placeholder="${esc(wb.replyTicketPeerUrlPlaceholder || "Paste peer https://.../r/... URL")}" autocomplete="off" spellcheck="false" />
+           <button type="button" class="btn btn-compact btn-gold rt-inline-btn" data-action="reply-ticket-bind-peer-url" data-ticket-id="${esc(tid)}" ${busyMode ? "disabled" : ""}>${esc(wb.replyTicketBindBtn || "Bind")}</button>
+         </div>
+         ${
+           !hasPeerUrl
+             ? `<button type="button" class="btn btn-compact btn-ghost rt-ai-ask-btn" data-action="reply-ticket-prefill-chat" data-ticket-id="${esc(tid)}" data-label="${esc(activeTicket.label)}">${ICONS.sparkles}<span>${esc(wb.replyTicketAskViaAiBtn || "Ask via local AI")}</span></button>`
+             : ""
+         }
+       </div>`;
+
+  const messagesHtml =
+    messages.length === 0
+      ? `<div class="rt-empty">${esc(wb.replyTicketMessagesEmpty || "Waiting for peer reply...")}</div>`
+      : messages
+          .map((m) => {
+            const isOut = m.direction === "outbound";
+            const who = isOut ? wb.replyTicketDirOutbound || "Asked" : m.label || activeTicket.label;
+            const note = !isOut && m.fromNote && m.fromNote !== who ? ` (${m.fromNote})` : "";
+            const timeRel = formatRelativeTime(m.receivedAt);
+            return `
+              <div class="rt-msg is-${isOut ? "outbound" : "inbound"}">
+                <div class="rt-msg-meta">
+                  <span class="rt-msg-who">${esc(who)}${note ? `<span class="rt-msg-note">${esc(note)}</span>` : ""}</span>
+                  ${timeRel ? `<span class="rt-msg-time">${esc(timeRel)}</span>` : ""}
+                </div>
+                <div class="rt-msg-body">${esc(m.text || "")}</div>
+              </div>
+            `;
+          })
+          .join("");
+
+  const askFooterHtml =
+    isActive && hasPeerUrl
+      ? `<div class="rt-ask-bar">
+           <input id="rt-ask-input" type="text" class="rt-input rt-ask-input" data-ticket-id="${esc(tid)}" value="${esc(askDraft)}" placeholder="${esc(String(wb.replyTicketAskPlaceholder || "Ask {label} directly...").replace("{label}", activeTicket.label))}" autocomplete="off" ${busyMode === "send" ? "disabled" : ""} />
+           <button type="button" class="btn btn-icon btn-gold rt-send-btn" data-action="reply-ticket-send" data-ticket-id="${esc(tid)}" title="${esc(wb.subagentSendBtn || "Send")}" aria-label="${esc(wb.subagentSendBtn || "Send")}" ${busyMode === "send" ? "disabled" : ""}>${ICONS.arrowUp}</button>
+         </div>`
+      : "";
+
+  return `
+    <div class="rt-pane">
+      <div class="rt-top">
+        ${switcherHtml}
+        <div class="rt-card${isActive ? "" : " is-readonly"}">
+          <div class="rt-card-head">
+            <div class="rt-label-wrap">
+              <span class="rt-dot is-${esc(activeTicket.status)}"></span>
+              <span class="rt-label">${esc(activeTicket.label)}</span>
+              <span class="rt-status-badge is-${esc(activeTicket.status)}">${esc(statusLabel)}</span>
+            </div>
+            ${
+              isActive
+                ? `<button type="button" class="btn btn-compact btn-ghost rt-revoke-btn" data-action="reply-ticket-revoke" data-ticket-id="${esc(tid)}" ${busyMode ? "disabled" : ""}>${esc(wb.replyTicketRevokeBtn || "Revoke")}</button>`
+                : ""
+            }
+          </div>
+          <div class="rt-card-meta">
+            <span>${esc(ttlText)}</span>
+            <span>·</span>
+            <span>${esc(usesText)}</span>
+          </div>
+          ${peerUrlSectionHtml}
+          ${errText ? `<div class="rt-error" role="alert">${esc(errText)}</div>` : ""}
+        </div>
+      </div>
+      <div class="rt-messages-list">${messagesHtml}</div>
+      ${askFooterHtml}
+    </div>
+  `;
+}
+
 function renderRightPaneMarkup() {
   if (state.activeRoomId && state.activeRoomDetail) {
     const roomFilePreviewAvailable = state.roomFilePreviewRoomId === state.activeRoomId &&
@@ -23940,6 +24315,8 @@ function renderRightPaneMarkup() {
   syncRightTabsInvariant();
   const wb = wbCopy();
   const detailSubagents = resolveActiveDetailSubagents(state.activeDetail);
+  const sessionReplyTickets = getActiveSessionReplyTickets();
+  const activeReplyTicketCount = sessionReplyTickets.filter((t) => t.status === "active").length;
   const bodyHtml =
     state.rightTab === "launcher"
       ? renderRightLauncherMarkup()
@@ -23949,6 +24326,8 @@ function renderRightPaneMarkup() {
       ? renderRightShellMarkup()
       : state.rightTab === "subagents"
       ? renderRightSubagentsMarkup()
+      : state.rightTab === "replies"
+      ? renderRightRepliesMarkup()
       : renderRightFilesMarkup();
 
   const panelMeta = {
@@ -23958,6 +24337,10 @@ function renderRightPaneMarkup() {
     subagents: {
       icon: ICONS.users,
       label: `${wb.tabSubagents || "Subagents"}${detailSubagents.length > 0 ? ` (${detailSubagents.length})` : ""}`,
+    },
+    replies: {
+      icon: ICONS.radio,
+      label: `${wb.tabReplyTickets || "Replies"}${activeReplyTicketCount > 0 ? ` (${activeReplyTicketCount})` : ""}`,
     },
   };
 
@@ -25907,7 +26290,9 @@ function patchTimelineIncremental(
         existingEl.classList.contains("is-optimistic") !== Boolean(item._optimistic) ||
         (existingEl.dataset.optStatus || "") !== desiredOptStatus ||
         handoffTagChanged;
-      const nextRawText = stripLeadingHandoffShortcutUi(item.text).text || String(item.text || "");
+      const nextAfterHandoff = stripLeadingHandoffShortcutUi(item.text).text || String(item.text || "");
+      const nextReplyEnv = stripExternalReplyEnvelopeUi(nextAfterHandoff);
+      const nextRawText = nextReplyEnv.matched ? nextReplyEnv.text : nextAfterHandoff;
       const nextParsedSkills = parseUserMessageSkillReferences(nextRawText);
       const nextMergedSkills = mergeUserMessageSkills(nextParsedSkills.skills, item.skills);
       const nextText = nextParsedSkills.cleanText;
@@ -33020,6 +33405,74 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
+  if (action === "open-reply-ticket-panel") {
+    const tid = String(actionEl.dataset.ticketId || "").trim();
+    if (tid) state.replyTicketSelectedId = tid;
+    state.rightPanelOpen = true;
+    localStorage.setItem("lmcp_ui_right_open", "1");
+    ensureRightPanelTab("replies", { activate: true });
+    patchRightPane();
+    const rtKey = getActiveReplyTicketSessionKey();
+    if (rtKey) await loadReplyTicketsForSession(rtKey, { silent: false, force: true });
+    return;
+  }
+
+  if (action === "reply-ticket-select") {
+    const tid = String(actionEl.dataset.ticketId || "").trim();
+    if (tid) {
+      state.replyTicketSelectedId = tid;
+      state.replyTicketEditingPeerUrlId = "";
+      patchRightPane();
+    }
+    return;
+  }
+
+  if (action === "reply-ticket-revoke") {
+    await revokeReplyTicketFromUi(actionEl.dataset.ticketId || "");
+    return;
+  }
+
+  if (action === "reply-ticket-edit-peer-url") {
+    const tid = String(actionEl.dataset.ticketId || "").trim();
+    if (tid) {
+      state.replyTicketEditingPeerUrlId = tid;
+      patchRightPane();
+      document.getElementById("rt-peer-url-input")?.focus?.();
+    }
+    return;
+  }
+
+  if (action === "reply-ticket-bind-peer-url") {
+    const tid = String(actionEl.dataset.ticketId || "").trim();
+    const inp = document.getElementById("rt-peer-url-input");
+    await bindReplyTicketPeerUrlFromUi(tid, inp ? inp.value : undefined);
+    return;
+  }
+
+  if (action === "reply-ticket-send") {
+    await sendReplyTicketOutboundFromUi(actionEl.dataset.ticketId || "");
+    return;
+  }
+
+  if (action === "reply-ticket-prefill-chat" && state.activeDetail) {
+    const label = String(actionEl.dataset.label || "Peer").trim();
+    const sid = state.activeDetail.id;
+    const prefix = String(wbCopy().replyTicketAskViaAiPrompt || "Please follow up with {label}: ").replace("{label}", label);
+    const existing = String(state.draftBySession.get(sid) || "");
+    state.draftBySession.set(sid, existing.trim() ? `${prefix}\n${existing}` : prefix);
+    if (isDrawerRightViewport()) {
+      state.rightPanelOpen = false;
+      applyRightPanelBodyClass();
+    }
+    const comp = document.getElementById("composer-input");
+    if (comp) {
+      comp.value = state.draftBySession.get(sid) || "";
+      autoResizeComposer(comp);
+    }
+    focusComposerInputSoon();
+    return;
+  }
+
   if (action === "toggle-combo") {
     const combo = actionEl.dataset.combo || "";
     const isPlusGroup = combo === "plus" && (state.openCombo === "plus" || state.openCombo === "mention" || state.openCombo === "skills");
@@ -36017,6 +36470,16 @@ document.addEventListener("change", async (e) => {
 
 let contactPreviewTimer;
 document.addEventListener("input", async (e) => {
+  if (e.target.id === "rt-ask-input") {
+    const tid = String(e.target.dataset.ticketId || "").trim();
+    if (tid) state.replyTicketDraftById.set(tid, e.target.value);
+    return;
+  }
+  if (e.target.id === "rt-peer-url-input") {
+    const tid = String(e.target.dataset.ticketId || "").trim();
+    if (tid) state.replyTicketPeerUrlDraftById.set(tid, e.target.value);
+    return;
+  }
   if (e.target.id === "temp-file-path-input") {
     state.tempFiles.draftPath = e.target.value;
     return;
@@ -36370,6 +36833,18 @@ document.addEventListener("keydown", (e) => {
       patchDetailPaneOnly({ skipHistorySync: true });
       return;
     }
+  }
+  if (e.target.id === "rt-ask-input" && e.key === "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    const tid = String(e.target.dataset.ticketId || "").trim();
+    if (tid) void sendReplyTicketOutboundFromUi(tid);
+    return;
+  }
+  if (e.target.id === "rt-peer-url-input" && e.key === "Enter") {
+    e.preventDefault();
+    const tid = String(e.target.dataset.ticketId || "").trim();
+    if (tid) void bindReplyTicketPeerUrlFromUi(tid, e.target.value);
+    return;
   }
   if (e.target.id === "wb-file-jump-input" && e.key === "Enter") {
     e.preventDefault();

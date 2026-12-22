@@ -33,6 +33,7 @@ import {
   normalizeAndroidUpdateChannel,
 } from "../core/android-update-proxy.js";
 import { createShareStore, inspectArtifactDescriptorForShare } from "../core/share-store.js";
+import { createReplyTicketStore } from "../core/reply-ticket-store.js";
 import {
   buildFileContentDisposition,
   createFileShareStore,
@@ -625,8 +626,10 @@ export function createUiRouter({
   getExternalAuthority = null,
   externalBotSendMail = null,
   externalBotPost = undefined,
+  replyTicketStore: providedReplyTicketStore = null,
   updateController = null,
 }) {
+  const replyTicketStore = providedReplyTicketStore || createReplyTicketStore({ now });
   const androidUpdateProxy = providedAndroidUpdateProxy || createAndroidUpdateProxy({ now });
   const loginFailures = new Map();
   const wsTickets = new Map();
@@ -3703,6 +3706,156 @@ export function createUiRouter({
     }
     if (pathname === "/api/ui/bots" || pathname.startsWith("/api/ui/bots/")) {
       return handleBotsRoute(req, res, url, { isOwner: isOwner && !peerContext && !peerAuth });
+    }
+
+    if (pathname === "/api/ui/reply-tickets" || pathname.startsWith("/api/ui/reply-tickets/")) {
+      if (!isOwner || peerContext || peerAuth) {
+        sendJson(res, 403, { ok: false, error: "Owner authorization required" }, SECURITY_HEADERS);
+        return true;
+      }
+      if (req.method === "GET" && pathname === "/api/ui/reply-tickets") {
+        const sessionKey = String(url.searchParams.get("sessionKey") || "").trim();
+        const engine = String(url.searchParams.get("engine") || "").trim();
+        const ticketId = String(url.searchParams.get("ticketId") || "").trim();
+        const tickets = replyTicketStore.listTickets({
+          sessionKey,
+          engine,
+          ticketId,
+          includeMessages: true,
+        });
+        sendJson(
+          res,
+          200,
+          { ok: true, count: tickets.length, tickets },
+          { ...SECURITY_HEADERS, "Cache-Control": "no-store" },
+          req
+        );
+        return true;
+      }
+      const sendMatch = pathname.match(/^\/api\/ui\/reply-tickets\/([A-Za-z0-9_-]{4,64})\/send$/);
+      if (sendMatch) {
+        if (req.method !== "POST") {
+          sendJson(res, 405, { ok: false, error: "Method Not Allowed" }, { ...SECURITY_HEADERS, Allow: "POST" });
+          return true;
+        }
+        let body = {};
+        try {
+          body = await readJsonBody(req, 32 * 1024);
+        } catch (err) {
+          const status = err?.statusCode === 413 ? 413 : 400;
+          sendJson(res, status, { ok: false, error: err?.message || "Invalid request body" }, SECURITY_HEADERS);
+          return true;
+        }
+        const ticketId = sendMatch[1];
+        const message = String(body?.message || "").trim();
+        const ownerName = String(roomService?.getOwnerProfile?.()?.displayName || config.state.serverName || "owner").trim();
+        try {
+          const sent = await replyTicketStore.sendOwnerOutbound(ticketId, {
+            message,
+            senderName: ownerName || "owner",
+          });
+          try {
+            audit?.record?.({
+              tool: "reply_ticket_outbound",
+              ok: true,
+              authKind: "ui-owner",
+              ticketId: sent.ticket.ticketId,
+              label: sent.ticket.label,
+              reqBytes: Buffer.byteLength(message, "utf8"),
+              statusCode: sent.peerStatus,
+            });
+          } catch {}
+          broadcastLiveEvent({
+            type: "reply_ticket_updated",
+            action: "outbound",
+            ticketId: sent.ticket.ticketId,
+            sessionKey: sent.ticket.targetSession.sessionKey,
+            messageId: sent.message.id,
+            time: sent.message.receivedAt,
+          });
+          sendJson(
+            res,
+            200,
+            { ok: true, message: sent.message, peerStatus: sent.peerStatus, ticket: sent.ticket },
+            { ...SECURITY_HEADERS, "Cache-Control": "no-store" }
+          );
+        } catch (err) {
+          const status = Number(err?.statusCode) || (/HTTPS|public|DNS/i.test(String(err?.message || "")) ? 400 : 502);
+          sendJson(res, status, { ok: false, error: err?.message || "Failed to send message to peer" }, SECURITY_HEADERS);
+        }
+        return true;
+      }
+      const idMatch = pathname.match(/^\/api\/ui\/reply-tickets\/([A-Za-z0-9_-]{4,64})$/);
+      if (idMatch) {
+        const ticketId = idMatch[1];
+        if (req.method === "DELETE") {
+          const revoked = replyTicketStore.revokeTicket(ticketId);
+          if (!revoked) {
+            sendJson(res, 404, { ok: false, error: "Reply ticket not found" }, SECURITY_HEADERS);
+            return true;
+          }
+          try {
+            audit?.record?.({
+              tool: "reply_ticket_revoke",
+              ok: true,
+              authKind: "ui-owner",
+              ticketId: revoked.ticketId,
+              label: revoked.label,
+            });
+          } catch {}
+          broadcastLiveEvent({
+            type: "reply_ticket_updated",
+            action: "revoked",
+            ticketId: revoked.ticketId,
+            sessionKey: revoked.targetSession.sessionKey,
+            time: revoked.revokedAt || new Date(currentNowMs()).toISOString(),
+          });
+          sendJson(
+            res,
+            200,
+            { ok: true, ticket: revoked },
+            { ...SECURITY_HEADERS, "Cache-Control": "no-store" }
+          );
+          return true;
+        }
+        if (req.method === "PATCH") {
+          let body = {};
+          try {
+            body = await readJsonBody(req, 8 * 1024);
+          } catch {
+            sendJson(res, 400, { ok: false, error: "Invalid request body" }, SECURITY_HEADERS);
+            return true;
+          }
+          const rawPeerUrl = body?.peerReplyUrl ?? body?.peer_reply_url ?? "";
+          try {
+            const updated = replyTicketStore.setPeerReplyUrl(ticketId, rawPeerUrl);
+            if (!updated) {
+              sendJson(res, 404, { ok: false, error: "Reply ticket not found" }, SECURITY_HEADERS);
+              return true;
+            }
+            broadcastLiveEvent({
+              type: "reply_ticket_updated",
+              action: "peer_url_updated",
+              ticketId: updated.ticketId,
+              sessionKey: updated.targetSession.sessionKey,
+              time: new Date(currentNowMs()).toISOString(),
+            });
+            sendJson(
+              res,
+              200,
+              { ok: true, ticket: updated },
+              { ...SECURITY_HEADERS, "Cache-Control": "no-store" }
+            );
+          } catch (err) {
+            sendJson(res, 400, { ok: false, error: err?.message || "Invalid peer reply URL" }, SECURITY_HEADERS);
+          }
+          return true;
+        }
+        sendJson(res, 405, { ok: false, error: "Method Not Allowed" }, { ...SECURITY_HEADERS, Allow: "DELETE, PATCH" });
+        return true;
+      }
+      sendJson(res, 404, { ok: false, error: "Not Found" }, SECURITY_HEADERS);
+      return true;
     }
 
     if (req.method === "GET" && pathname === "/api/ui/ping") {
@@ -7265,6 +7418,7 @@ export function createUiRouter({
     shellMgr,
     shareStore,
     fileShareStore,
+    replyTicketStore,
     webrtcMgr,
     getAssetVersion: () => staticAssets.getVersion(),
     getLiveClientCounts: () => ({

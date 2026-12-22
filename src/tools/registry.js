@@ -78,6 +78,8 @@ export function createToolRegistry({
   getOwnerId = null,
   onBotsChanged = null,
   projectBotReply = null,
+  replyTicketStore = null,
+  onReplyTicketsChanged = null,
 }) {
   const resolveLoadedHub = () =>
     typeof getLoadedAgentHub === "function" ? getLoadedAgentHub() : agentHub;
@@ -112,7 +114,7 @@ export function createToolRegistry({
   const botReadByName = new Map(botReadTools.map((tool) => [tool.name, tool]));
   const guiTools = createWindowsGuiTools({ config, auth });
   const cuaTools = createDesktopCuaTools({ config, auth });
-  const agentTools = createAgentTools({ config, auth, agentHub, getAgentHub, ensureRoomService, getSessionController, getExternalAuthority, getExternalBotAdapter, getBotStore, onBotsChanged });
+  const agentTools = createAgentTools({ config, auth, audit, agentHub, getAgentHub, ensureRoomService, getSessionController, getExternalAuthority, getExternalBotAdapter, getBotStore, onBotsChanged, replyTicketStore, onReplyTicketsChanged });
   const proxyTools = createPortProxyTools({ config, auth, portProxy });
   const botTools = createExternalBotTools({ getExternalAuthority, projectBotReply, ensureRoomService });
   const ownerBotTool = getExternalBotAdapter ? createOwnerBotTool({ getExternalBotAdapter, getBotStore, getSessionController, getAgentHub, agentHub, getOwnerId, onBotsChanged, config }) : null;

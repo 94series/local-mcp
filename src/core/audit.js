@@ -88,6 +88,10 @@ function auditFields({
   denied,
   permission,
   errorCode,
+  ticketId,
+  sourceIp,
+  label,
+  statusCode,
 } = {}) {
   const safeReqBytes = sanitizeAuditByteCount(reqBytes);
   const safeResBytes = sanitizeAuditByteCount(resBytes);
@@ -101,6 +105,13 @@ function auditFields({
       ? permission.trim()
       : "";
   const safeErrorCode = sanitizeAuditCode(errorCode, 64);
+  const safeTicketId = sanitizeAuditIdentifier(ticketId, 64);
+  const safeSourceIp = sanitizeAuditString(sourceIp, 80);
+  const safeLabel = sanitizeAuditString(label, 80);
+  const safeStatusCode =
+    typeof statusCode === "number" && Number.isInteger(statusCode) && statusCode >= 100 && statusCode <= 599
+      ? statusCode
+      : null;
 
   return {
     time,
@@ -119,6 +130,10 @@ function auditFields({
     ...(denied === true ? { denied: true } : {}),
     ...(safePermission ? { permission: safePermission } : {}),
     ...(safeErrorCode ? { errorCode: safeErrorCode } : {}),
+    ...(safeTicketId ? { ticketId: safeTicketId } : {}),
+    ...(safeSourceIp ? { sourceIp: safeSourceIp } : {}),
+    ...(safeLabel ? { label: safeLabel } : {}),
+    ...(safeStatusCode !== null ? { statusCode: safeStatusCode } : {}),
   };
 }
 

@@ -13,6 +13,7 @@ import { ASSET_LINKS_PATH, handleAssetLinksRequest } from "./core/assetlinks.js"
 import { FAVICON_ROUTE_PATHS, handleFaviconRequest } from "./core/favicon.js";
 import { renderNotFoundPageHtml } from "./core/not-found-page.js";
 import { createPortProxy } from "./core/port-proxy.js";
+import { createReplyTicketHttpHandler, createReplyTicketStore } from "./core/reply-ticket-store.js";
 import { corsHeaders, extractMcpSessionId, handleClassicStatelessRpc, handleModernRpc, readRpcBody, sendJson } from "./core/protocol.js";
 import { consumePendingReloadNotification, flushUiEngagementForMcp } from "./core/updater-client.js";
 import { createPeerTransportManager } from "./peers/transport.js";
@@ -134,6 +135,13 @@ function buildTransportPeerConfig(cred) {
 }
 
 const portProxy = createPortProxy({ config });
+const replyTicketStore = createReplyTicketStore();
+const handleReplyTicketHttp = createReplyTicketHttpHandler({
+  replyTicketStore,
+  ensureAgentHub,
+  audit,
+  broadcastEvent: (ev) => uiRouter?.broadcastEvent?.(ev),
+});
 const peerTransport = createPeerTransportManager({
   localDeviceId: config.state.deviceId,
   hubId: config.state.deviceId,
@@ -300,6 +308,7 @@ async function ensureUiRouter() {
           peerGateway,
           getExternalAuthority,
           externalBotSendMail: externalBotMailSender(),
+          replyTicketStore,
           getPeerPresence: () => {
             const map = new Map();
             const states = peerTransport?.listPeerLinkStates?.() || {};
@@ -412,6 +421,13 @@ const registry = createToolRegistry({
   onBotsChanged: () => uiRouterInstance?.broadcastEvent?.({ type: "bots_updated" }),
   getExternalBotAdapter: async () => (await ensureUiRouter()).getExternalBotAdapter(),
   projectBotReply: async (reply) => (await ensureUiRouter()).roomService.projectExternalBotReply(reply),
+  replyTicketStore,
+  onReplyTicketsChanged: (ev) =>
+    uiRouter?.broadcastEvent?.({
+      type: "reply_ticket_updated",
+      ...ev,
+      time: new Date().toISOString(),
+    }),
   portProxy,
   peerGateway,
   onToolsChanged: () => {
@@ -758,8 +774,24 @@ async function route(req, res) {
     return;
   }
 
-  if (url.pathname.startsWith("/p/") || url.pathname.startsWith("/r/")) {
+  if (url.pathname.startsWith("/p/")) {
     if (portProxy.handleHttp(req, res, url)) return;
+  }
+
+  if (url.pathname.startsWith("/r/")) {
+    const rawRest = url.pathname.slice(3).replace(/\/+$/, "");
+    const singleToken = rawRest && !rawRest.includes("/") ? rawRest : "";
+    const isPortProxyRelay = Boolean(
+      singleToken &&
+        (portProxy.lookup(singleToken)?.mode === "reverse" ||
+          url.searchParams.has("key") ||
+          Boolean(req.headers["x-relay-key"]))
+    );
+    if (isPortProxyRelay) {
+      if (portProxy.handleHttp(req, res, url)) return;
+    } else {
+      if (await handleReplyTicketHttp(req, res, url, singleToken)) return;
+    }
   }
 
   if (handleFaviconRequest(req, res, url, config.state)) return;
