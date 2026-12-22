@@ -68,6 +68,7 @@ import {
   readWorkspaceTextWindow,
 } from "./file-window.js";
 import { renderQrSvg } from "./qr.js";
+import { createTailRemoteManager, redactSensitiveText } from "../remote-desktop/tailremote-manager.js";
 import { createLanDiscovery } from "../peers/lan-discovery.js";
 import { createPeersRouter } from "../peers/router.js";
 import { createPeerStore } from "../peers/store.js";
@@ -628,9 +629,16 @@ export function createUiRouter({
   externalBotPost = undefined,
   replyTicketStore: providedReplyTicketStore = null,
   updateController = null,
+  tailremoteManager: providedTailremoteManager = null,
 }) {
   const replyTicketStore = providedReplyTicketStore || createReplyTicketStore({ now });
   const androidUpdateProxy = providedAndroidUpdateProxy || createAndroidUpdateProxy({ now });
+  const tailremoteManager = providedTailremoteManager || createTailRemoteManager({
+    dataDir: config?.state?.artifactDir
+      ? path.join(config.state.artifactDir, "external", "tailremote")
+      : "",
+    renderQr: renderQrSvg,
+  });
   const loginFailures = new Map();
   const wsTickets = new Map();
   const sendIdempotencyCache = new Map();
@@ -5684,6 +5692,62 @@ export function createUiRouter({
       return true;
     }
 
+    if (
+      pathname === "/api/ui/remote-desktop/status" ||
+      pathname === "/api/ui/remote-desktop/enable" ||
+      pathname === "/api/ui/remote-desktop/disable" ||
+      pathname === "/api/ui/remote-desktop/uninstall"
+    ) {
+      if (!isOwner) {
+        sendJson(res, 403, { ok: false, error: "Owner authorization required." }, SECURITY_HEADERS);
+        return true;
+      }
+      if (req.method === "GET" && pathname === "/api/ui/remote-desktop/status") {
+        sendJson(res, 200, { ok: true, remoteDesktop: tailremoteManager.getStatus() }, SECURITY_HEADERS);
+        return true;
+      }
+      if (req.method === "POST" && pathname === "/api/ui/remote-desktop/enable") {
+        try {
+          const status = await tailremoteManager.enable();
+          await audit.record({ tool: "ui_remote_desktop_enable", ok: true, authKind: "ui-session" });
+          sendJson(res, 200, { ok: true, remoteDesktop: status }, SECURITY_HEADERS);
+        } catch (err) {
+          const msg = redactSensitiveText(err?.message || "Failed to enable TailRemote.");
+          await audit.record({ tool: "ui_remote_desktop_enable", ok: false, errorCode: err?.code || "ENABLE_FAILED", authKind: "ui-session" });
+          const httpCode = err?.code === "UNSUPPORTED_PLATFORM" || err?.code === "LINUX_WAYLAND_REQUIRED" ? 400 : 500;
+          sendJson(
+            res,
+            httpCode,
+            { ok: false, code: err?.code || "ENABLE_FAILED", error: msg, remoteDesktop: tailremoteManager.getStatus() },
+            SECURITY_HEADERS
+          );
+        }
+        return true;
+      }
+      if (req.method === "POST" && pathname === "/api/ui/remote-desktop/disable") {
+        try {
+          const status = await tailremoteManager.disable();
+          await audit.record({ tool: "ui_remote_desktop_disable", ok: true, authKind: "ui-session" });
+          sendJson(res, 200, { ok: true, remoteDesktop: status }, SECURITY_HEADERS);
+        } catch (err) {
+          sendJson(res, 500, { ok: false, error: redactSensitiveText(err?.message || "Failed to disable TailRemote.") }, SECURITY_HEADERS);
+        }
+        return true;
+      }
+      if (req.method === "POST" && pathname === "/api/ui/remote-desktop/uninstall") {
+        try {
+          const status = await tailremoteManager.uninstall();
+          await audit.record({ tool: "ui_remote_desktop_uninstall", ok: true, authKind: "ui-session" });
+          sendJson(res, 200, { ok: true, remoteDesktop: status }, SECURITY_HEADERS);
+        } catch (err) {
+          sendJson(res, 500, { ok: false, error: redactSensitiveText(err?.message || "Failed to remove TailRemote.") }, SECURITY_HEADERS);
+        }
+        return true;
+      }
+      sendJson(res, 405, { ok: false, error: "Method not allowed." }, SECURITY_HEADERS);
+      return true;
+    }
+
     if (req.method === "POST" && pathname === "/api/ui/shares/revoke") {
       try {
         const body = await readJsonBody(req);
@@ -7392,6 +7456,7 @@ export function createUiRouter({
     fileShareStore.dispose();
     agentHub?.setSessionSearcher?.(null);
     sessionCtl.close();
+    void tailremoteManager?.close?.();
     webrtcMgr.closeAll("server_shutdown");
     for (const [ws] of Array.from(wsClients.entries())) {
       try {

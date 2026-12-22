@@ -1647,6 +1647,7 @@ export function renderMobileMeTabMarkup({
   quotaLabel = "",
   logoutLabel = "",
   publicShareStats = null,
+  remoteDesktopState = null,
   shareCopy = {},
   copy = {},
   wbCopy = {},
@@ -1804,6 +1805,56 @@ export function renderMobileMeTabMarkup({
             </div>
           </div>
         </div>
+
+        ${(() => {
+          const rd = remoteDesktopState || {};
+          const rdBusy = Boolean(rd.busy);
+          const rdState = String(rd.state || "disabled");
+          const rdRunning = Boolean(rd.running);
+          const rdInstalled = Boolean(rd.installed);
+          const rdSupported = rd.supported !== false;
+          const rdStatusText =
+            rdState === "running"
+              ? shareCopy.rdStatusRunning || "Running"
+              : rdState === "downloading"
+                ? shareCopy.rdStatusDownloading || "Downloading"
+                : rdState === "verifying"
+                  ? shareCopy.rdStatusVerifying || "Verifying SHA-256"
+                  : rdState === "starting"
+                    ? shareCopy.rdStatusStarting || "Starting"
+                    : rdState === "unsupported"
+                      ? shareCopy.rdStatusUnsupported || "Unsupported platform"
+                      : rdState === "error"
+                        ? shareCopy.rdStatusError || "Error"
+                        : shareCopy.rdStatusDisabled || "Disabled";
+          const rdUrl = rdRunning && /^https?:\/\//i.test(String(rd.connectUrl || "")) ? String(rd.connectUrl) : "";
+          return `
+        <div class="me-group-block" data-remote-desktop-card="true">
+          <div class="me-net-section-title">${esc(shareCopy.rdTitle || "Remote Desktop (TailRemote)")}</div>
+          <div class="me-policy-card">
+            <div class="me-policy-token-row">
+              <span class="me-policy-token-label">${esc(rdStatusText)}</span>
+              <code class="me-policy-token-val">${esc(String(rd.version || "v2.4.0"))}</code>
+              ${
+                rdRunning || rd.enabled
+                  ? `<button type="button" class="btn btn-compact" data-action="me-rd-disable"${rdBusy ? " disabled" : ""}>${esc(shareCopy.rdDisableBtn || "Disable")}</button>`
+                  : `<button type="button" class="btn btn-gold btn-compact" data-action="me-rd-enable"${rdBusy || !rdSupported ? " disabled" : ""}>${esc(shareCopy.rdEnableBtn || "Enable")}</button>`
+              }
+              ${
+                rdInstalled
+                  ? `<button type="button" class="btn btn-compact" data-action="me-rd-uninstall"${rdBusy ? " disabled" : ""}>${esc(shareCopy.rdUninstallBtn || "Remove")}</button>`
+                  : ""
+              }
+            </div>
+            ${rdUrl ? `<div class="me-policy-token-row"><a class="me-release-link" href="${esc(rdUrl)}" target="_blank" rel="noopener noreferrer">${esc(rdUrl)}</a></div>` : ""}
+            ${rdRunning && rd.qrSvg ? `<div class="me-rd-qr">${rd.qrSvg}</div>` : ""}
+            ${rd.unsupportedReason ? `<p class="me-release-summary">${esc(rd.unsupportedReason)}</p>` : ""}
+            ${rd.error && !rd.unsupportedReason ? `<p class="me-release-summary">${esc(rd.error)}</p>` : ""}
+            <p class="me-release-summary">${esc(shareCopy.rdNetworkNote || "LAN / Tailscale only (TCP 7443/7444 + WebRTC UDP). Not exposed to public tunnel.")}</p>
+            <p class="me-release-summary">${esc(shareCopy.rdAttribution || "TailRemote is an independent AGPL-3.0 external component by Lewis Orton. Not bundled with LocalMCP.")}</p>
+          </div>
+        </div>`;
+        })()}
 
         <div class="me-group-block">
           <div class="me-net-section-title">${esc(c.mePolicyRuntimeTitle || "Session Runtime")}</div>

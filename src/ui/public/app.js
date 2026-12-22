@@ -1487,6 +1487,7 @@ const state = {
   globalPolicy: null,
   policyDraft: null,
   publicShareStats: { loaded: false, loading: false, enabled: true, activeCount: 0, revoking: false },
+  remoteDesktopState: { loaded: false, busy: false, enabled: false, state: "disabled", supported: true, installed: false, running: false, version: "v2.4.0", connectUrl: "", qrSvg: "", error: "", unsupportedReason: "" },
   allRoomsTriggers: new Map(),
   roomDraftById: new DeviceScopedMap(),
   roomSkillsById: new DeviceScopedMap(),
@@ -19673,6 +19674,7 @@ function renderSessionListMarkup() {
         quotaLabel: UI_COPY.session?.quotaBtn || "",
         logoutLabel: UI_COPY.auth?.logout || "",
         publicShareStats: state.publicShareStats,
+        remoteDesktopState: state.remoteDesktopState,
         shareCopy: UI_COPY.desktop?.settings || {},
         copy: roomCopy(),
         wbCopy: wbCopy(),
@@ -25758,6 +25760,47 @@ async function loadPublicShareStats() {
   state.publicShareStats.loading = false;
 }
 
+async function loadRemoteDesktopStatus() {
+  try {
+    const res = await apiFetch("/api/ui/remote-desktop/status");
+    if (res.ok && res.data?.remoteDesktop) {
+      state.remoteDesktopState = {
+        ...state.remoteDesktopState,
+        ...res.data.remoteDesktop,
+        loaded: true,
+        busy: false,
+      };
+      patchSessionListOnly({ force: true });
+    }
+  } catch {}
+}
+
+async function mutateRemoteDesktop(endpoint) {
+  if (state.remoteDesktopState?.busy) return;
+  state.remoteDesktopState = { ...state.remoteDesktopState, busy: true, error: "" };
+  patchSessionListOnly({ force: true });
+  try {
+    const res = await apiFetch(endpoint, { method: "POST" });
+    if (res.data?.remoteDesktop) {
+      state.remoteDesktopState = {
+        ...state.remoteDesktopState,
+        ...res.data.remoteDesktop,
+        loaded: true,
+        busy: false,
+      };
+    } else {
+      state.remoteDesktopState = { ...state.remoteDesktopState, busy: false };
+    }
+    if (!res.ok) {
+      pushToast(res.data?.error || "Remote desktop action failed", true);
+    }
+  } catch (err) {
+    state.remoteDesktopState = { ...state.remoteDesktopState, busy: false, error: err?.message || String(err) };
+    pushToast(err?.message || "Remote desktop action failed", true);
+  }
+  patchSessionListOnly({ force: true });
+}
+
 function patchSessionListOnly({ force = false } = {}) {
   if (!force && isLeftListRefreshFrozen()) {
     state.pendingListPatch = true;
@@ -31095,6 +31138,7 @@ document.addEventListener("click", async (e) => {
         } catch {}
       }
       void loadPublicShareStats();
+      void loadRemoteDesktopStatus();
     }
     return;
   }
@@ -31395,6 +31439,21 @@ document.addEventListener("click", async (e) => {
       actionEl.checked = !nextEnabled;
       pushToast(res.data?.error || "Failed to update share settings", true);
     }
+    return;
+  }
+
+  if (action === "me-rd-enable") {
+    void mutateRemoteDesktop("/api/ui/remote-desktop/enable");
+    return;
+  }
+
+  if (action === "me-rd-disable") {
+    void mutateRemoteDesktop("/api/ui/remote-desktop/disable");
+    return;
+  }
+
+  if (action === "me-rd-uninstall") {
+    void mutateRemoteDesktop("/api/ui/remote-desktop/uninstall");
     return;
   }
 
