@@ -537,7 +537,7 @@ const STICKY_BOTTOM_REENGAGE_THRESHOLD = 24;
 const PROJECT_LOAD_MORE_PAGE_SIZE = 30;
 const MOBILE_INITIAL_PER_PROJECT = 10;
 const MOBILE_INITIAL_RECENT_DAYS = 30;
-const MOBILE_INITIAL_UNGROUPED_LIMIT = 25;
+const MOBILE_INITIAL_UNGROUPED_LIMIT = 20;
 const LEFT_W_STORAGE_KEY = "lmcp_ui_left_w";
 const RIGHT_W_STORAGE_KEY = "lmcp_ui_right_w";
 const SEAM_MIGRATION_KEY = "lmcp_ui_seam_w_v2";
@@ -10803,12 +10803,26 @@ async function refreshAggregatedPeerSessions({
       const peerMeta = getDeviceMetaById(pid);
       if (res.ok && res.payload) {
         state.degradedDevices.delete(pid);
+        const prevPeerEntry = state.devicePayloadById.get(pid);
+        const prevPeerSessions = Array.isArray(prevPeerEntry?.payload?.sessions) ? prevPeerEntry.payload.sessions : [];
+        const incomingPeerSessions = Array.isArray(res.payload.sessions) ? res.payload.sessions : [];
+        const isFirstPeerPayload = prevPeerSessions.length === 0 && incomingPeerSessions.length > 0;
+        const nextPeerSessions =
+          background && prevPeerSessions.length > 0 && isListOrderAnchorActive()
+            ? mergeSessionRecords(prevPeerSessions, incomingPeerSessions, { prepend: true })
+            : incomingPeerSessions;
         state.devicePayloadById.set(pid, {
           deviceMeta: peerMeta,
-          payload: res.payload,
+          payload: {
+            ...res.payload,
+            sessions: nextPeerSessions,
+          },
           ok: true,
           fetchedAt: Date.now(),
         });
+        if (!background || isFirstPeerPayload) {
+          resetProjectOrderAnchor();
+        }
         const prevCtx = state.peerContextById.get(pid) || {};
         state.peerContextById.set(pid, {
           ...prevCtx,
@@ -16711,9 +16725,11 @@ async function handleLiveServerMessage(msg) {
       applySessionPinFields(cached, nextPinned, nextScope, nextPinnedAt, nextPinned ? false : undefined);
     }
     if (foundLocally) {
+      resetProjectOrderAnchor();
       patchSessionListOnly({ force: true });
     } else if (nextPinned) {
-      void refreshSessionsSlice({ background: true });
+      resetProjectOrderAnchor();
+      void refreshSessionsSlice({ background: false });
     }
     return;
   }
@@ -19370,7 +19386,9 @@ function renderSessionListMarkup() {
       .map((g) => {
         const groupBots = botsByGroup.get(g.key) || [];
         const rawItems = byGroup.get(g.key) || [];
-        const items = anchorActive && hasExistingSessionAnchor ? anchorOrderedSessionsForView(rawItems) : rawItems;
+        const items = anchorActive && hasExistingSessionAnchor
+          ? sortSessionsByPinScope(anchorOrderedSessionsForView(rawItems), { includeProjectScope: true })
+          : rawItems;
         const projectPinnedCount = items.reduce((acc, s) => acc + (getSessionPinScope(s) === "project" ? 1 : 0), 0);
         const defaultCap = g.isUngrouped
           ? (isPhoneViewport() ? MOBILE_INITIAL_UNGROUPED_LIMIT : 20)
@@ -33149,6 +33167,7 @@ document.addEventListener("click", async (e) => {
     if (isEng) state.engineFilters = next;
     else state.projectFilters = next;
     syncLegacyFilterMirrors();
+    resetProjectOrderAnchor();
 
     const rootCombo = document.querySelector(`[data-combo-root="${isEng ? "engine" : "project"}"]`);
     if (rootCombo) {
@@ -36642,6 +36661,7 @@ async function submitDraftNewSession(
   state.creating = false;
 
   if (res.ok) {
+    resetProjectOrderAnchor();
     state.pendingCreateClientMsg = null;
     state.draftBySession.delete(DRAFT_SESSION_ID);
     state.composerCaretBySession.delete(DRAFT_SESSION_ID);
@@ -38305,6 +38325,7 @@ document.addEventListener("submit", async (e) => {
     }
     state.creating = false;
     if (res.ok) {
+      resetProjectOrderAnchor();
       if (res.data?.sessionKey) {
         const nextKey = res.data.sessionKey;
         if (chosenModel) setSessionModelPref(nextKey, chosenModel);
@@ -39052,6 +39073,7 @@ async function togglePinSession(id, requestedScope = "") {
   };
 
   applyEverywhere(nextPinned, nextScope, nowTs, nextPinned ? false : undefined);
+  resetProjectOrderAnchor();
   if (nextPinned && nextScope === "global") {
     state.expandedProjects.set("__pinned__", true);
   } else if (nextPinned && nextScope === "project" && target.projectKey) {
@@ -39074,6 +39096,7 @@ async function togglePinSession(id, requestedScope = "") {
     const finalPinned = Boolean(payload.pinned);
     const finalScope = finalPinned ? (payload.pinScope === "project" ? "project" : "global") : "";
     applyEverywhere(finalPinned, finalScope, Number(payload.pinnedAt) || nowTs, Boolean(payload.archived));
+    resetProjectOrderAnchor();
     patchSessionListOnly({ force: true });
     patchActiveDetailHeaderIfNeeded(id);
     const toastMsg = finalPinned
@@ -39096,6 +39119,7 @@ async function togglePinSession(id, requestedScope = "") {
         state.activeDetail.archivedAt = prevArchivedAt;
       }
     }
+    resetProjectOrderAnchor();
     patchSessionListOnly({ force: true });
     patchActiveDetailHeaderIfNeeded(id);
     pushToast(`${UI_COPY.session.pinFailed || "Pin failed"}: ${err?.message || String(err)}`, true);
@@ -39140,6 +39164,7 @@ async function toggleArchiveSession(id) {
   if (state.showArchived && getArchivedSessionsCount() === 0) {
     state.showArchived = false;
   }
+  resetProjectOrderAnchor();
   patchSessionListOnly({ force: true });
   patchActiveDetailHeaderIfNeeded(id);
 
