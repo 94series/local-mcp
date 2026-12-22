@@ -69,9 +69,9 @@
   --dot-inactive: rgba(22, 21, 19, 0.20);
   --panel-shadow: 0 2px 8px rgba(22, 21, 19, 0.05);
   --shadow-modal: 0 20px 48px -16px rgba(22, 21, 19, 0.24);
-  --font-display: "Chakra Petch", "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Noto Sans CJK SC", system-ui, sans-serif;
-  --font-sans: "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "HarmonyOS Sans SC", "MiSans", "Noto Sans CJK SC", "Noto Sans SC", system-ui, sans-serif;
-  --font-mono: "Cascadia Mono", "Cascadia Code", "SFMono-Regular", ui-monospace, "JetBrains Mono", "Menlo", "Monaco", "Consolas", "Liberation Mono", "PingFang SC", "Microsoft YaHei UI", "Noto Sans Mono CJK SC", monospace;
+  --font-display: "Chakra Petch", "Noto Sans", "Noto Sans SC", "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Noto Sans CJK SC", system-ui, sans-serif;
+  --font-sans: "Noto Sans", "Noto Sans SC", "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "HarmonyOS Sans SC", "MiSans", "Noto Sans CJK SC", system-ui, sans-serif;
+  --font-mono: "Cascadia Mono", "Cascadia Code", "SFMono-Regular", ui-monospace, "JetBrains Mono", "Menlo", "Monaco", "Consolas", "Liberation Mono", "Noto Sans SC", "PingFang SC", "Microsoft YaHei UI", "Noto Sans Mono CJK SC", monospace;
   --safe-top: 0px;
   --safe-bottom: 0px;
   --safe-left: 0px;
@@ -111,6 +111,21 @@
   --sh-heading: #cf222e;
   --wb-gutter-fg: rgba(22, 21, 19, 0.42);
   --wb-editor-selection: rgba(54, 110, 199, 0.22);
+}
+
+:lang(zh-Hant) {
+  --font-display: "Chakra Petch", "Noto Sans", "Noto Sans TC", "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, "PingFang TC", "Microsoft JhengHei UI", "Noto Sans CJK TC", system-ui, sans-serif;
+  --font-sans: "Noto Sans", "Noto Sans TC", "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang TC", "Microsoft JhengHei UI", "Noto Sans CJK TC", system-ui, sans-serif;
+}
+
+:lang(ja) {
+  --font-display: "Chakra Petch", "Noto Sans", "Noto Sans JP", "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic UI", "Meiryo", "Noto Sans CJK JP", system-ui, sans-serif;
+  --font-sans: "Noto Sans", "Noto Sans JP", "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Hiragino Sans", "Yu Gothic UI", "Meiryo", "Noto Sans CJK JP", system-ui, sans-serif;
+}
+
+:lang(ko) {
+  --font-display: "Chakra Petch", "Noto Sans", "Noto Sans KR", "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans CJK KR", system-ui, sans-serif;
+  --font-sans: "Noto Sans", "Noto Sans KR", "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans CJK KR", system-ui, sans-serif;
 }
 
 html.dark {

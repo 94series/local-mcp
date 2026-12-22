@@ -31,9 +31,9 @@
 ## 3. 排版与文案规范
 
 - **字体栈**：
-  - 品牌代号、核心计时器与机能数字标题优先使用内置离线 `Chakra Petch`（`desktop/renderer-src/assets/fonts/chakra-petch-{500,600,700}.woff2`）。
-  - 界面正文采用系统现代无衬线字体（`"Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif`）。
-  - 路径、域名、编号、工具名与状态代号采用等宽字体（`"Cascadia Mono", "Consolas", monospace`）并启用 `tabular-nums`。
+  - 品牌代号、核心计时器与机能数字标题优先使用内置离线 `Chakra Petch`（`desktop/renderer-src/assets/fonts/chakra-petch-{500,600,700}.woff2`，三端统一 `unicode-range` 含 `&`）。
+  - 界面正文三端统一优先使用 `Noto Sans` / `Noto Sans SC`（并按 `:lang(zh-Hant|ja|ko)` 切换 `TC`/`JP`/`KR`），回退至系统现代无衬线字体（`"Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "HarmonyOS Sans SC", "MiSans", system-ui, sans-serif`）。
+  - 路径、域名、编号、工具名与状态代号三端统一采用等宽字体（`"Cascadia Mono", "Cascadia Code", "SFMono-Regular", ui-monospace, "JetBrains Mono", "Menlo", "Monaco", "Consolas", monospace`）并启用 `tabular-nums`。
 - **字号阶梯（全端 >= 13px）**：
   - 核心计时器：`24px`（加粗等宽数字）
   - 一级分区标题 / 弹窗标题：`15px`–`16px`（字重 600）

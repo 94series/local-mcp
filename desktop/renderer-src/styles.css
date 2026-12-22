@@ -7,7 +7,7 @@
   font-weight: 500;
   font-display: swap;
   src: url("./assets/fonts/chakra-petch-500.woff2") format("woff2");
-  unicode-range: U+0000-0025, U+0027-00FF, U+2000-206F;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+2074, U+20AC, U+2122, U+2191, U+2193, U+2212;
 }
 
 @font-face {
@@ -16,7 +16,7 @@
   font-weight: 600;
   font-display: swap;
   src: url("./assets/fonts/chakra-petch-600.woff2") format("woff2");
-  unicode-range: U+0000-0025, U+0027-00FF, U+2000-206F;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+2074, U+20AC, U+2122, U+2191, U+2193, U+2212;
 }
 
 @font-face {
@@ -25,12 +25,13 @@
   font-weight: 700;
   font-display: swap;
   src: url("./assets/fonts/chakra-petch-700.woff2") format("woff2");
-  unicode-range: U+0000-0025, U+0027-00FF, U+2000-206F;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+2074, U+20AC, U+2122, U+2191, U+2193, U+2212;
 }
 
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
+  --font-display: var(--font-display);
   --font-sans: var(--font-sans);
   --font-mono: var(--font-mono);
   --color-background: var(--background);
@@ -111,8 +112,9 @@
   --panel-shadow: 0 24px 60px -20px rgba(15, 23, 42, 0.14), 0 1px 3px rgba(15, 23, 42, 0.06), inset 0 1px 0 var(--panel-inset);
   --ease-expo: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
-  --font-sans: "Chakra Petch", "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
-  --font-mono: "Chakra Petch", "Cascadia Mono", "Consolas", "Microsoft YaHei UI", monospace;
+  --font-display: "Chakra Petch", "Noto Sans", "Noto Sans SC", "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Noto Sans CJK SC", system-ui, sans-serif;
+  --font-sans: "Noto Sans", "Noto Sans SC", "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "HarmonyOS Sans SC", "MiSans", "Noto Sans CJK SC", system-ui, sans-serif;
+  --font-mono: "Cascadia Mono", "Cascadia Code", "SFMono-Regular", ui-monospace, "JetBrains Mono", "Menlo", "Monaco", "Consolas", "Liberation Mono", "Noto Sans SC", "PingFang SC", "Microsoft YaHei UI", "Noto Sans Mono CJK SC", monospace;
 
   --hg-titlebar-h: 40px;
   --hg-rail-w: 76px;
@@ -129,6 +131,21 @@
   --hg-core-hint-size: 13px;
   --hg-core-icon-size: 26px;
   --hg-page-pad: 24px;
+}
+
+:lang(zh-Hant) {
+  --font-display: "Chakra Petch", "Noto Sans", "Noto Sans TC", "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, "PingFang TC", "Microsoft JhengHei UI", "Noto Sans CJK TC", system-ui, sans-serif;
+  --font-sans: "Noto Sans", "Noto Sans TC", "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang TC", "Microsoft JhengHei UI", "Noto Sans CJK TC", system-ui, sans-serif;
+}
+
+:lang(ja) {
+  --font-display: "Chakra Petch", "Noto Sans", "Noto Sans JP", "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic UI", "Meiryo", "Noto Sans CJK JP", system-ui, sans-serif;
+  --font-sans: "Noto Sans", "Noto Sans JP", "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Hiragino Sans", "Yu Gothic UI", "Meiryo", "Noto Sans CJK JP", system-ui, sans-serif;
+}
+
+:lang(ko) {
+  --font-display: "Chakra Petch", "Noto Sans", "Noto Sans KR", "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans CJK KR", system-ui, sans-serif;
+  --font-sans: "Noto Sans", "Noto Sans KR", "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans CJK KR", system-ui, sans-serif;
 }
 
 @media (min-width: 1120px) and (min-height: 660px) {
@@ -1068,10 +1085,13 @@
 }
 
 .hg-core-clock {
+  font-family: var(--font-display);
+  font-variant-numeric: tabular-nums;
   font-size: var(--hg-core-clock-size);
 }
 
 .hg-core-title {
+  font-family: var(--font-display);
   font-size: var(--hg-core-title-size);
 }
 
