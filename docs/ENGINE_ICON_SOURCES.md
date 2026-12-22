@@ -44,6 +44,7 @@ Icons in `src/ui/public/engine-icons.js` are bundled for offline use. A product-
 | Mistral Vibe | https://github.com/mistralai/mistral-vibe/blob/main/distribution/zed/icons/mistral_vibe.svg |
 | Deep Agents | https://github.com/langchain-ai/deepagents/blob/main/.github/images/logo-dark.svg (symbol cropped from lockup) |
 | MiMo | https://cdn.cnbj1.fds.api.mi-img.com/aife/mimo-blog-fe/doc_build/mimo.ico |
+| Muse | Official Meta Muse Windows desktop app (`Facebook.Muse`, `Assets/Square44x44Logo.targetsize-256_altform-unplated.png` / `muse.ico`, vectorized offline in `caller-source.js` and `engine-icons.js`) |
 
 Auggie, AutoHand, CoRust Agent, Crow CLI, Dirac, GLM ACP Agent, Minion Code, Nova and Stakpak use the corresponding entry's icon from the [ACP registry](https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json). Registry icons identify the registered agent; they are not independently certified here as brand-owner assets.
 

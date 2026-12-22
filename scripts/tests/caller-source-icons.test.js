@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { SUPPORTED_UI_LOCALES, getUiCopy } from "../../src/ui/copy.js";
-import { ENGINE_ICON_COUNT } from "../../src/ui/public/engine-icons.js";
+import { ENGINE_ICON_COUNT, getEngineIconSpec, resolveEngineIconId } from "../../src/ui/public/engine-icons.js";
 import {
   RECOMMENDED_ACCESS_CLIENTS,
   getCallerIconRenderSpec,
@@ -96,6 +96,14 @@ test("caller-source reuses offline engine icons and provides clean offline fallb
     assert.ok(spec.body.length > 0);
     assert.doesNotMatch(spec.body, /https?:|cdn|<image/i);
   }
+
+  const museSpec = getCustomCallerIconSpec("muse");
+  assert.match(museSpec.body, /<circle cx="8" cy="8" r="7\.85" fill="#fff"\/>/);
+  assert.match(museSpec.body, /fill="#016CEB"/);
+  assert.doesNotMatch(museSpec.body, /cx="12\.6" cy="3\.1"/);
+  assert.equal(resolveEngineIconId("muse"), "muse");
+  assert.equal(resolveEngineIconId("muse-custom-connector"), "muse");
+  assert.equal(getEngineIconSpec("muse").body, museSpec.body);
 
   for (const client of RECOMMENDED_ACCESS_CLIENTS) {
     const info = parseCallerSource(client.id);
