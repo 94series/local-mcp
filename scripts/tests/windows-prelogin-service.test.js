@@ -37,15 +37,31 @@ const {
   RESERVED_PRELOGIN_NAMES,
   buildElevatedLauncherCommand,
   buildElevatedPowerShellScript,
+  buildLinuxSystemdUnit,
+  buildMacLaunchDaemonPlist,
+  buildMacOsascriptElevationCommand,
+  buildPosixElevationInvocation,
+  buildPosixLauncherScript,
   buildPreloginCliConfig,
   decodeWindowsBuffer,
   findAttachableHeadlessCandidate,
+  installLinuxPreloginTunnel,
+  installMacPreloginTunnel,
   installWindowsPreloginTunnel,
   isAccessDeniedError,
+  isElevationCanceledError,
   isNotFoundError,
+  isPreloginSystemSupported,
   isReservedHeadlessCandidate,
+  queryLinuxPreloginStatus,
+  queryMacPreloginStatus,
+  queryPreloginStatus,
   queryWindowsPreloginStatus,
+  resolveLinuxSystemdUnitName,
+  resolveMacLaunchDaemonLabel,
   tightenWindowsFileAcl,
+  uninstallLinuxPreloginTunnelAsync,
+  uninstallMacPreloginTunnelAsync,
   uninstallWindowsPreloginTunnel,
   uninstallWindowsPreloginTunnelAsync,
   writePreloginCliConfigFile,
@@ -192,9 +208,40 @@ test("service install/uninstall on win32 enforces cli.json, marker guard, and ca
       () => service("service uninstall", t, { platform: "win32", profile: "boot-test", profileHome: tmp, userHome: tmp, exec })
     );
 
+    const darwinCalls = [];
+    const darwinExec = (bin, args) => { darwinCalls.push([bin, ...args]); return ""; };
+    const darwinPlist = path.join(tmp, "com.localmcp.prelogin.boot-mac.plist");
+    const darwinCfgDir = path.join(tmp, ".local-mcp", "profiles", "boot-mac");
+    fs.mkdirSync(darwinCfgDir, { recursive: true });
+    fs.writeFileSync(path.join(darwinCfgDir, "cli.json"), "{}\n", "utf8");
+    const macInstall = service("service install", t, {
+      platform: "darwin",
+      profile: "boot-mac",
+      profileHome: darwinCfgDir,
+      userHome: tmp,
+      plistPath: darwinPlist,
+      exec: darwinExec,
+    });
+    assert.equal(macInstall.installed, true);
+    assert.equal(macInstall.label, "com.localmcp.prelogin.boot-mac");
+    assert.equal(fs.existsSync(darwinPlist), true);
+    assert.deepEqual(darwinCalls[0], ["launchctl", "bootstrap", "system", darwinPlist]);
+    assert.deepEqual(darwinCalls[1], ["launchctl", "enable", "system/com.localmcp.prelogin.boot-mac"]);
+
+    const macUn = service("service uninstall", t, {
+      platform: "darwin",
+      profile: "boot-mac",
+      profileHome: darwinCfgDir,
+      userHome: tmp,
+      plistPath: darwinPlist,
+      exec: darwinExec,
+    });
+    assert.equal(macUn.removed, true);
+    assert.equal(fs.existsSync(darwinPlist), false);
+
     assert.throws(
-      () => service("service install", t, { platform: "darwin", exec }),
-      /systemd|Task Scheduler/
+      () => service("service install", t, { platform: "freebsd", exec }),
+      /systemd|launchd|Task Scheduler/
     );
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -731,14 +778,17 @@ test("Issue #95 startup copy parity, non-optimistic 3-state UI, and master-slave
   assert.match(appSrc, /api\.invoke\("elevatePreloginStartup"\)/);
   assert.match(appSrc, /data-prelogin-status="configuring"/);
   assert.match(appSrc, /data-prelogin-status="ready"/);
+  assert.match(appSrc, /state\.settings\.launchAtStartup && ps\.supported !== false && ps\.state === "login-only"/);
   assert.match(appSrc, /<Button[\s\S]{0,240}data-prelogin-status="login-only"/);
+  assert.match(appSrc, /checked && res && !res\.ok && !res\.skipped/);
   assert.match(appSrc, /disabled=\{preloginBusy\}/);
 
   const mainSrc = fs.readFileSync(path.resolve("desktop/main.cjs"), "utf8");
   assert.match(mainSrc, /case "setLaunchAtStartup":/);
   assert.match(mainSrc, /case "elevatePreloginStartup":/);
   assert.match(mainSrc, /launchAtStartup: true,\s*autoConnect: true,/);
-  assert.match(mainSrc, /await uninstallWindowsPreloginTunnelAsync\(/);
+  assert.match(mainSrc, /await uninstallPreloginTunnelAsync\(/);
+  assert.match(mainSrc, /await installPreloginTunnel\(/);
   assert.match(mainSrc, /if \(!unRes\.ok\)/);
   assert.match(mainSrc, /await this\.runtime\.tryAttachHeadlessInstance\(\)/);
 });
@@ -872,6 +922,208 @@ test("Issue #95 Windows GBK stderr decoding, elevation path quoting, and safe un
     assert.equal(psCalled, false);
     assert.equal(fs.existsSync(scriptPath), false);
     assert.equal(fs.existsSync(xmlPath), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Issue #95 macOS LaunchDaemon and Linux system systemd pre-login elevation, status, cancel, and uninstall guards", async () => {
+  assert.equal(isPreloginSystemSupported("win32"), true);
+  assert.equal(isPreloginSystemSupported("darwin"), true);
+  assert.equal(isPreloginSystemSupported("linux"), true);
+  assert.equal(isPreloginSystemSupported("freebsd"), false);
+
+  assert.equal(isElevationCanceledError({ status: 1, stderr: "execution error: User canceled. (-128)" }), true);
+  assert.equal(isElevationCanceledError({ status: 126, stderr: "Request dismissed" }), true);
+  assert.equal(isElevationCanceledError({ status: 1, stderr: "Permission denied" }), false);
+
+  assert.equal(resolveMacLaunchDaemonLabel("desktop-prelogin"), "com.localmcp.prelogin.desktop-prelogin");
+  assert.equal(resolveLinuxSystemdUnitName("desktop-prelogin"), "localmcp-prelogin-desktop-prelogin.service");
+
+  const osa = buildMacOsascriptElevationCommand("/Users/John O'Brien/.local-mcp/run.sh");
+  assert.equal(
+    osa,
+    `do shell script "/bin/sh '/Users/John O'\\\\''Brien/.local-mcp/run.sh'" with administrator privileges`
+  );
+  assert.deepEqual(buildPosixElevationInvocation("linux", "/tmp/a b.sh"), ["pkexec", ["/bin/sh", "/tmp/a b.sh"]]);
+
+  const shScript = buildPosixLauncherScript({
+    nodePath: "/Applications/LocalMCP.app/Contents/MacOS/LocalMCP",
+    entryPath: "/Applications/LocalMCP.app/Contents/Resources/app/bin/cli.js",
+    userHome: "/Users/alice",
+    profileHome: "/Users/alice/.local-mcp/profiles/desktop-prelogin",
+    profile: "desktop-prelogin",
+    lang: "zh",
+    electronAsNode: true,
+  });
+  assert.match(shScript, /^#!\/bin\/sh/);
+  assert.match(shScript, /# Managed by localmcp-cli/);
+  assert.match(shScript, /ELECTRON_RUN_AS_NODE=1/);
+  assert.match(shScript, /ALLOW_GUI=0/);
+
+  const plist = buildMacLaunchDaemonPlist({
+    label: "com.localmcp.prelogin.desktop-prelogin",
+    scriptPath: "/Users/alice/.local-mcp/profiles/desktop-prelogin/run-service.sh",
+    workingDir: "/Users/alice/.local-mcp/profiles/desktop-prelogin",
+    logPath: "/Users/alice/.local-mcp/profiles/desktop-prelogin/service.log",
+    userHome: "/Users/alice",
+    userName: "alice",
+    electronAsNode: true,
+  });
+  assert.match(plist, /<key>RunAtLoad<\/key>\s*<true\/>/);
+  assert.match(plist, /<key>KeepAlive<\/key>\s*<true\/>/);
+  assert.match(plist, /<key>UserName<\/key>\s*<string>alice<\/string>/);
+  assert.match(plist, /<key>ELECTRON_RUN_AS_NODE<\/key>\s*<string>1<\/string>/);
+
+  const unit = buildLinuxSystemdUnit({
+    profile: "desktop-prelogin",
+    scriptPath: "/home/alice/.local-mcp/profiles/desktop-prelogin/run-service.sh",
+    workingDir: "/home/alice/.local-mcp/profiles/desktop-prelogin",
+    userHome: "/home/alice",
+    userName: "alice",
+    electronAsNode: true,
+  });
+  assert.match(unit, /# Managed by localmcp-cli/);
+  assert.match(unit, /WantedBy=multi-user\.target/);
+  assert.match(unit, /User=alice/);
+  assert.match(unit, /Restart=always/);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "localmcp-posix-prelogin-"));
+  try {
+    // macOS LaunchDaemon install -> status ready -> cancel uninstall keeps files -> elevated uninstall cleans up
+    const macPlist = path.join(tmp, "com.localmcp.prelogin.mac-test.plist");
+    const macHome = path.join(tmp, "mac-home");
+    const macCalls = [];
+    const macOkExec = (bin, args) => {
+      macCalls.push([bin, ...args]);
+      if (bin === "osascript") {
+        // Simulate elevated install copying staged plist to macPlist
+        fs.copyFileSync(path.join(macHome, "com.localmcp.prelogin.mac-test.plist"), macPlist);
+      }
+      return "";
+    };
+    const macInstall = await installMacPreloginTunnel({
+      profile: "mac-test",
+      profileHome: macHome,
+      userHome: tmp,
+      userName: "alice",
+      plistPath: macPlist,
+      elevate: true,
+      isElevated: false,
+      execFn: macOkExec,
+    });
+    assert.equal(macInstall.ok, true);
+    assert.equal(macInstall.backend, "launchd");
+    assert.equal(macInstall.state, "ready");
+    assert.equal(macCalls[0][0], "osascript");
+    assert.match(macCalls[0][2], /with administrator privileges/);
+    assert.equal(queryMacPreloginStatus({ profile: "mac-test", plistPath: macPlist, launchAtStartup: true }).state, "ready");
+    assert.equal(queryPreloginStatus({ platform: "darwin", profile: "mac-test", plistPath: macPlist, launchAtStartup: true }).backend, "launchd");
+
+    const macCancelUn = await uninstallMacPreloginTunnelAsync({
+      profile: "mac-test",
+      profileHome: macHome,
+      plistPath: macPlist,
+      elevate: true,
+      isElevated: false,
+      execFn: (bin) => {
+        if (bin === "osascript") throw Object.assign(new Error("User canceled. (-128)"), { status: 1, stderr: "User canceled. (-128)" });
+        return "";
+      },
+    });
+    assert.equal(macCancelUn.ok, false);
+    assert.equal(macCancelUn.canceled, true);
+    assert.equal(macCancelUn.state, "ready");
+    assert.equal(fs.existsSync(macPlist), true);
+    assert.equal(fs.existsSync(path.join(macHome, "run-service.sh")), true);
+
+    const macUn = await uninstallMacPreloginTunnelAsync({
+      profile: "mac-test",
+      profileHome: macHome,
+      plistPath: macPlist,
+      elevate: true,
+      isElevated: false,
+      execFn: (bin) => {
+        if (bin === "osascript") fs.rmSync(macPlist, { force: true });
+        return "";
+      },
+    });
+    assert.equal(macUn.ok, true);
+    assert.equal(macUn.state, "idle");
+    assert.equal(fs.existsSync(path.join(macHome, "run-service.sh")), false);
+
+    // Refuse overwriting unmanaged LaunchDaemon plist
+    fs.writeFileSync(macPlist, "<plist><dict><key>Label</key><string>com.other.daemon</string></dict></plist>", "utf8");
+    const macRefuse = await installMacPreloginTunnel({
+      profile: "mac-test",
+      profileHome: macHome,
+      userHome: tmp,
+      plistPath: macPlist,
+      elevate: true,
+      isElevated: false,
+      execFn: macOkExec,
+    });
+    assert.equal(macRefuse.ok, false);
+    assert.match(macRefuse.error, /unmanaged/i);
+
+    // Linux system systemd install (with APPIMAGE override) -> status ready -> pkexec 126 cancel -> uninstall
+    const linuxUnit = path.join(tmp, "localmcp-prelogin-linux-test.service");
+    const linuxHome = path.join(tmp, "linux-home");
+    const linuxCalls = [];
+    const linuxInstall = await installLinuxPreloginTunnel({
+      profile: "linux-test",
+      profileHome: linuxHome,
+      userHome: tmp,
+      userName: "alice",
+      unitPath: linuxUnit,
+      env: { APPIMAGE: "/opt/LocalMCP.AppImage" },
+      elevate: true,
+      isElevated: false,
+      execFn: (bin, args) => {
+        linuxCalls.push([bin, ...args]);
+        if (bin === "pkexec") {
+          fs.copyFileSync(path.join(linuxHome, "localmcp-prelogin-linux-test.service"), linuxUnit);
+        }
+        return "";
+      },
+    });
+    assert.equal(linuxInstall.ok, true);
+    assert.equal(linuxInstall.backend, "systemd");
+    assert.equal(linuxInstall.state, "ready");
+    assert.equal(linuxCalls[0][0], "pkexec");
+    assert.match(fs.readFileSync(path.join(linuxHome, "run-service.sh"), "utf8"), /\/opt\/LocalMCP\.AppImage/);
+    assert.equal(queryLinuxPreloginStatus({ profile: "linux-test", unitPath: linuxUnit, launchAtStartup: true }).state, "ready");
+
+    const linuxCancel = await uninstallLinuxPreloginTunnelAsync({
+      profile: "linux-test",
+      profileHome: linuxHome,
+      unitPath: linuxUnit,
+      elevate: true,
+      isElevated: false,
+      execFn: (bin) => {
+        if (bin === "pkexec") throw Object.assign(new Error("dismissed"), { status: 126, stderr: "Error executing command as another user: Request dismissed" });
+        return "";
+      },
+    });
+    assert.equal(linuxCancel.ok, false);
+    assert.equal(linuxCancel.canceled, true);
+    assert.equal(linuxCancel.state, "ready");
+    assert.equal(fs.existsSync(linuxUnit), true);
+
+    const linuxUn = await uninstallLinuxPreloginTunnelAsync({
+      profile: "linux-test",
+      profileHome: linuxHome,
+      unitPath: linuxUnit,
+      elevate: true,
+      isElevated: false,
+      execFn: (bin) => {
+        if (bin === "pkexec") fs.rmSync(linuxUnit, { force: true });
+        return "";
+      },
+    });
+    assert.equal(linuxUn.ok, true);
+    assert.equal(linuxUn.state, "idle");
+    assert.equal(fs.existsSync(path.join(linuxHome, "run-service.sh")), false);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

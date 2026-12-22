@@ -7,6 +7,12 @@ import { entry, home, resolveCliHome } from "./runtime.js";
 
 const require = createRequire(import.meta.url);
 const { sanitizeProfileSlug } = require("../core/instance-coordination.cjs");
+const {
+  buildMacLaunchDaemonPlist,
+  buildPosixLauncherScript,
+  resolveMacLaunchDaemonLabel,
+  resolveMacLaunchDaemonPlistPath,
+} = require("../core/prelogin-helper.cjs");
 
 const LINUX_MARKER = "# Managed by localmcp-cli\n";
 const WIN_MARKER = "@rem Managed by localmcp-cli";
@@ -370,17 +376,78 @@ function manageWindowsService(command, t, opts = {}) {
   return { taskName, scriptPath, xmlPath, installed: true };
 }
 
+function manageMacService(command, t, opts = {}) {
+  const fsMod = opts.fs || fs;
+  const exec = opts.exec || execFileSync;
+  const userHome = opts.userHome || os.homedir();
+  const profile = opts.profile || "";
+  const profileHome = opts.profileHome || (profile ? path.join(userHome, ".local-mcp", "profiles", profile) : home);
+  const label = resolveMacLaunchDaemonLabel(profile || "cli");
+  const plistPath = opts.plistPath || resolveMacLaunchDaemonPlistPath(profile || "cli");
+  const scriptPath = path.join(profileHome, "run-service.sh");
+  const stagedPlistPath = path.join(profileHome, `${label}.plist`);
+  const logPath = path.join(profileHome, "service.log");
+  const isManaged = (fp, marker = "# Managed by localmcp-cli") => {
+    if (!fsMod.existsSync(fp)) return true;
+    const text = fsMod.readFileSync(fp, "utf8");
+    return text.includes(marker) || text.includes(label);
+  };
+  if (!isManaged(scriptPath) || !isManaged(plistPath)) {
+    throw Error(`Refusing to modify unmanaged LaunchDaemon files: ${plistPath}`);
+  }
+  if (command === "service uninstall") {
+    exec("launchctl", ["bootout", `system/${label}`], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    if (fsMod.existsSync(plistPath)) fsMod.unlinkSync(plistPath);
+    if (fsMod.existsSync(scriptPath)) fsMod.unlinkSync(scriptPath);
+    if (fsMod.existsSync(stagedPlistPath)) fsMod.unlinkSync(stagedPlistPath);
+    return { label, plistPath, removed: true };
+  }
+  const cfgPath = path.join(profileHome, "cli.json");
+  if (!fsMod.existsSync(cfgPath)) {
+    throw Error(t("Start LocalMCP once first", "请先启动一次 LocalMCP", "先に LocalMCP を一度起動してください"));
+  }
+  fsMod.mkdirSync(profileHome, { recursive: true, mode: 0o700 });
+  const script = buildPosixLauncherScript({
+    nodePath: opts.nodePath || process.execPath,
+    entryPath: opts.entryPath || entry,
+    userHome,
+    profileHome,
+    profile: profile || "cli",
+    lang: opts.lang || "en",
+    logPath,
+    electronAsNode: Boolean(opts.electronAsNode),
+  });
+  const plist = buildMacLaunchDaemonPlist({
+    label,
+    scriptPath,
+    workingDir: profileHome,
+    logPath,
+    userHome,
+    userName: opts.userName || "",
+    electronAsNode: Boolean(opts.electronAsNode),
+  });
+  fsMod.writeFileSync(scriptPath, script, { encoding: "utf8", mode: 0o700 });
+  fsMod.writeFileSync(stagedPlistPath, plist, { encoding: "utf8", mode: 0o644 });
+  fsMod.writeFileSync(plistPath, plist, { encoding: "utf8", mode: 0o644 });
+  exec("launchctl", ["bootstrap", "system", plistPath], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+  exec("launchctl", ["enable", `system/${label}`], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+  return { label, scriptPath, plistPath, installed: true };
+}
+
 export function service(command, t, opts = {}) {
   const platform = opts.platform || process.platform;
   if (platform === "win32") {
     return manageWindowsService(command, t, opts);
   }
+  if (platform === "darwin") {
+    return manageMacService(command, t, opts);
+  }
   if (platform !== "linux") {
     throw Error(
       t(
-        "Linux systemd or Windows Task Scheduler required",
-        "需要 Linux systemd 或 Windows 计划任务",
-        "Linux systemd または Windows タスクスケジューラが必要です"
+        "Linux systemd, macOS launchd, or Windows Task Scheduler required",
+        "需要 Linux systemd、macOS launchd 或 Windows 计划任务",
+        "Linux systemd、macOS launchd、または Windows タスクスケジューラが必要です"
       )
     );
   }

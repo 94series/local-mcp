@@ -2059,11 +2059,11 @@ let registerLocalAppProtocolHandler;
 let registerLocalAppScheme;
 let DESKTOP_PRELOGIN_PROFILE;
 let buildPreloginCliConfig;
-let installWindowsPreloginTunnel;
-let queryWindowsPreloginStatus;
+let installPreloginTunnel;
+let isPreloginSystemSupported;
+let queryPreloginStatus;
 let resolvePreloginProfileHome;
-let uninstallWindowsPreloginTunnel;
-let uninstallWindowsPreloginTunnelAsync;
+let uninstallPreloginTunnelAsync;
 
 let localModulesLoaded = false;
 if (IS_ELECTRON_MAIN) {
@@ -2147,11 +2147,11 @@ if (IS_ELECTRON_MAIN) {
     ({
       DESKTOP_PRELOGIN_PROFILE,
       buildPreloginCliConfig,
-      installWindowsPreloginTunnel,
-      queryWindowsPreloginStatus,
+      installPreloginTunnel,
+      isPreloginSystemSupported,
+      queryPreloginStatus,
       resolvePreloginProfileHome,
-      uninstallWindowsPreloginTunnel,
-      uninstallWindowsPreloginTunnelAsync,
+      uninstallPreloginTunnelAsync,
     } = require("../src/core/prelogin-helper.cjs"));
     localModulesLoaded = true;
   } catch (bootLoadErr) {
@@ -4325,8 +4325,9 @@ async function doOpenDir(){
   }
 
   refreshPreloginStatus() {
+    const supported = isPreloginSystemSupported(process.platform);
     try {
-      const status = queryWindowsPreloginStatus({
+      const status = queryPreloginStatus({
         profile: DESKTOP_PRELOGIN_PROFILE,
         launchAtStartup: Boolean(this.runtime.settings.launchAtStartup),
       });
@@ -4334,11 +4335,11 @@ async function doOpenDir(){
       return status;
     } catch (err) {
       const fallback = {
-        supported: process.platform === "win32",
+        supported,
         profile: DESKTOP_PRELOGIN_PROFILE,
         backend: "none",
         state: this.runtime.settings.launchAtStartup ? "login-only" : "idle",
-        needsElevation: Boolean(process.platform === "win32" && this.runtime.settings.launchAtStartup),
+        needsElevation: Boolean(supported && this.runtime.settings.launchAtStartup),
         lastError: String(err?.message || err || ""),
       };
       this.runtime.setPreloginStatus(fallback);
@@ -4353,49 +4354,67 @@ async function doOpenDir(){
     this._preloginInFlight = true;
     const wantEnabled = Boolean(enabled);
     const prevStatus = { ...this.runtime.preloginStatus };
-    this.runtime.setPreloginStatus({
-      state: "configuring",
-      needsElevation: false,
-      lastError: "",
-    });
+    const supported = isPreloginSystemSupported(process.platform);
+    const canManageSystem = supported && this.runtimePaths?.mode !== "dev" && !IS_SMOKE_TEST;
+    if (canManageSystem) {
+      this.runtime.setPreloginStatus({
+        state: "configuring",
+        needsElevation: false,
+        lastError: "",
+      });
+    }
     try {
       const profileHome = resolvePreloginProfileHome(os.homedir(), DESKTOP_PRELOGIN_PROFILE);
       if (wantEnabled) {
-        const canManageSystem = process.platform === "win32" && this.runtimePaths?.mode !== "dev" && !IS_SMOKE_TEST;
+        if (!canManageSystem) {
+          const updated = this.runtime.saveSettings({
+            launchAtStartup: true,
+            autoConnect: true,
+          });
+          this.applyAutoLaunchSetting(true, updated.silentStartup);
+          this.runtime.setPreloginStatus({
+            supported: false,
+            profile: DESKTOP_PRELOGIN_PROFILE,
+            backend: "none",
+            state: "idle",
+            needsElevation: false,
+            lastError: "",
+          });
+          return {
+            ok: true,
+            skipped: true,
+            canceled: false,
+            error: "",
+            state: this.runtime.getSnapshot(),
+          };
+        }
         const cliConfig = buildPreloginCliConfig(this.runtime.settings, {
           userHome: os.homedir(),
           tsStateReady: Boolean(this.runtime.isTailscaleFunnelAutoReady?.()),
         });
-        let result = {
-          ok: false,
-          backend: "none",
-          state: "login-only",
-          needsElevation: process.platform === "win32",
-          canceled: false,
-          error: canManageSystem ? "" : "Pre-login registration skipped in dev/non-Windows mode",
-        };
-        if (canManageSystem) {
-          const langRaw = String(this.runtime.settings.language || "zh");
-          const cliLang = langRaw.startsWith("zh") ? "zh" : langRaw.startsWith("ja") ? "ja" : "en";
-          result = await installWindowsPreloginTunnel({
-            profile: DESKTOP_PRELOGIN_PROFILE,
-            profileHome,
-            cliConfig,
-            nodePath: process.execPath,
-            entryPath: path.join(this.runtimePaths.appDir, "bin", "cli.js"),
-            userHome: os.homedir(),
-            lang: cliLang,
-            binDir: this.runtimePaths.binDir,
-            electronAsNode: Boolean(process.versions.electron),
-            elevate,
-            warnFn: (msg) => this.runtime.writeAppLog("warn", msg),
-          });
-          if (result?.cliConfigAcl && !result.cliConfigAcl.ok) {
-            this.runtime.writeAppLog(
-              "warn",
-              `Pre-login cli.json ACL tightening warning: ${result.cliConfigAcl.error || "unknown error"}`
-            );
-          }
+        const langRaw = String(this.runtime.settings.language || "zh");
+        const cliLang = langRaw.startsWith("zh") ? "zh" : langRaw.startsWith("ja") ? "ja" : "en";
+        const runtimeNodePath = process.platform === "linux" && process.env.APPIMAGE
+          ? process.env.APPIMAGE
+          : process.execPath;
+        const result = await installPreloginTunnel({
+          profile: DESKTOP_PRELOGIN_PROFILE,
+          profileHome,
+          cliConfig,
+          nodePath: runtimeNodePath,
+          entryPath: path.join(this.runtimePaths.appDir, "bin", "cli.js"),
+          userHome: os.homedir(),
+          lang: cliLang,
+          binDir: this.runtimePaths.binDir,
+          electronAsNode: Boolean(process.versions.electron),
+          elevate,
+          warnFn: (msg) => this.runtime.writeAppLog("warn", msg),
+        });
+        if (result?.cliConfigAcl && !result.cliConfigAcl.ok) {
+          this.runtime.writeAppLog(
+            "warn",
+            `Pre-login cli.json ACL tightening warning: ${result.cliConfigAcl.error || "unknown error"}`
+          );
         }
         const updated = this.runtime.saveSettings({
           launchAtStartup: true,
@@ -4403,11 +4422,11 @@ async function doOpenDir(){
         });
         this.applyAutoLaunchSetting(true, updated.silentStartup);
         const nextStatus = {
-          supported: process.platform === "win32",
+          supported: true,
           profile: DESKTOP_PRELOGIN_PROFILE,
           backend: result.backend || "none",
           state: result.ok ? "ready" : "login-only",
-          needsElevation: Boolean(!result.ok && process.platform === "win32"),
+          needsElevation: Boolean(!result.ok),
           lastError: result.ok ? "" : String(result.error || ""),
         };
         this.runtime.setPreloginStatus(nextStatus);
@@ -4419,9 +4438,8 @@ async function doOpenDir(){
         };
       }
 
-      const canManageSystem = process.platform === "win32" && this.runtimePaths?.mode !== "dev" && !IS_SMOKE_TEST;
       if (canManageSystem) {
-        const unRes = await uninstallWindowsPreloginTunnelAsync({
+        const unRes = await uninstallPreloginTunnelAsync({
           profile: DESKTOP_PRELOGIN_PROFILE,
           profileHome,
           userHome: os.homedir(),
@@ -4431,7 +4449,7 @@ async function doOpenDir(){
           this.runtime.setPreloginStatus({
             supported: true,
             profile: DESKTOP_PRELOGIN_PROFILE,
-            backend: unRes.backend || prevStatus.backend || "task",
+            backend: unRes.backend || prevStatus.backend || "none",
             state: unRes.state === "idle" ? prevStatus.state : (unRes.state || "ready"),
             needsElevation: Boolean(unRes.needsElevation),
             lastError: String(unRes.error || ""),
@@ -4449,7 +4467,7 @@ async function doOpenDir(){
       });
       this.applyAutoLaunchSetting(false, updated.silentStartup);
       this.runtime.setPreloginStatus({
-        supported: process.platform === "win32",
+        supported: canManageSystem,
         profile: DESKTOP_PRELOGIN_PROFILE,
         backend: "none",
         state: "idle",

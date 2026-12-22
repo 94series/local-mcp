@@ -335,15 +335,28 @@ function normalizeCommandError(err, bin, args) {
   return normalized;
 }
 
+function isPreloginSystemSupported(platform = process.platform) {
+  return platform === "win32" || platform === "darwin" || platform === "linux";
+}
+
+const POSIX_MARKER = "# Managed by localmcp-cli";
+const MAC_LAUNCHD_PREFIX = "com.localmcp.prelogin.";
+const LINUX_SYSTEMD_PREFIX = "localmcp-prelogin-";
+
 function isAccessDeniedError(err) {
   if (err?.code === "EACCES" || err?.code === "EPERM" || Number(err?.status) === 5) return true;
   const text = `${decodeWindowsBuffer(err?.stderr)}\n${decodeWindowsBuffer(err?.stdout)}\n${err?.message || ""}`;
-  return /access is denied|拒绝访问|拒絕存取|アクセスが拒否|acceso denegado|액세스가 거부|accès refusé|zugriff verweigert|acesso negado|elevation|requires administrator|error 5\b|0x80070005/i.test(text);
+  return /access is denied|permission denied|not authorized|authorization failed|must be root|requires root|拒绝访问|拒絕存取|アクセスが拒否|acceso denegado|액세스가 거부|accès refusé|zugriff verweigert|acesso negado|elevation|requires administrator|error 5\b|0x80070005/i.test(text);
 }
 
 function isElevationCanceledError(err) {
   const text = `${decodeWindowsBuffer(err?.stderr)}\n${decodeWindowsBuffer(err?.stdout)}\n${err?.message || ""}`;
-  return Number(err?.status) === 1223 || /canceled by the user|cancelled by the user|操作已被用户取消|操作已由使用者取消|ユーザーによって取り消されました|1223/i.test(text);
+  const status = Number(err?.status);
+  return (
+    status === 1223 ||
+    status === 126 ||
+    /\(-128\)|user cancel(?:ed|led)|request dismissed|authentication.*dismissed|canceled by the user|cancelled by the user|操作已被用户取消|操作已由使用者取消|用户已取消|使用者已取消|ユーザーによって取り消されました|ユーザーによってキャンセル|1223/i.test(text)
+  );
 }
 
 function isNotFoundError(err) {
@@ -1149,6 +1162,721 @@ async function uninstallWindowsPreloginTunnelAsync({
   return finalizeUninstallFiles({ scriptPath, xmlPath, profile, taskName, svcName, platform, fsMod });
 }
 
+function resolveMacLaunchDaemonLabel(profile = DESKTOP_PRELOGIN_PROFILE) {
+  const slug = sanitizeProfileSlug(profile || DESKTOP_PRELOGIN_PROFILE) || DESKTOP_PRELOGIN_PROFILE;
+  const label = `${MAC_LAUNCHD_PREFIX}${slug}`;
+  assertSafePreloginName(label, "launchd label");
+  return label;
+}
+
+function resolveMacLaunchDaemonPlistPath(profile = DESKTOP_PRELOGIN_PROFILE) {
+  return path.posix.join("/Library/LaunchDaemons", `${resolveMacLaunchDaemonLabel(profile)}.plist`);
+}
+
+function resolveLinuxSystemdUnitName(profile = DESKTOP_PRELOGIN_PROFILE) {
+  const slug = sanitizeProfileSlug(profile || DESKTOP_PRELOGIN_PROFILE) || DESKTOP_PRELOGIN_PROFILE;
+  const unit = `${LINUX_SYSTEMD_PREFIX}${slug}.service`;
+  assertSafePreloginName(unit, "systemd unit");
+  return unit;
+}
+
+function resolveLinuxSystemdUnitPath(profile = DESKTOP_PRELOGIN_PROFILE) {
+  return path.posix.join("/etc/systemd/system", resolveLinuxSystemdUnitName(profile));
+}
+
+function escapePosixShellSingle(value) {
+  return `'${String(value ?? "").replace(/'/g, "'\\''")}'`;
+}
+
+function escapeAppleScriptString(value) {
+  return String(value ?? "").replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+}
+
+function escapeXmlValue(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+function escapeSystemdValue(value) {
+  return `"${String(value ?? "").replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/%/g, "%%").replace(/\$/g, "$$")}"`;
+}
+
+function sanitizePosixUserName(rawUser) {
+  const cleaned = String(rawUser || "").trim();
+  if (!cleaned || cleaned === "root") return "";
+  if (!/^[A-Za-z0-9._-]+$/.test(cleaned)) return "";
+  return cleaned;
+}
+
+function isManagedPosixFile(filePath, { fsMod = fs, marker = POSIX_MARKER, labelPrefix = "" } = {}) {
+  if (!fsMod.existsSync(filePath)) return true;
+  try {
+    const content = fsMod.readFileSync(filePath, "utf8");
+    if (content.includes(marker)) return true;
+    if (labelPrefix && content.includes(labelPrefix)) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function detectPosixElevation({ platform = process.platform, getuidFn = process.getuid } = {}) {
+  if (platform !== "darwin" && platform !== "linux") return null;
+  if (typeof getuidFn === "function") {
+    try {
+      return getuidFn() === 0;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function buildPosixLauncherScript({
+  nodePath = process.execPath,
+  entryPath = "",
+  userHome = os.homedir(),
+  profileHome = "",
+  profile = DESKTOP_PRELOGIN_PROFILE,
+  lang = "en",
+  logPath = "",
+  electronAsNode = false,
+} = {}) {
+  const resolvedProfile = sanitizeProfileSlug(profile || DESKTOP_PRELOGIN_PROFILE) || DESKTOP_PRELOGIN_PROFILE;
+  const resolvedLog = logPath || path.posix.join(profileHome, "service.log");
+  const lines = [
+    "#!/bin/sh",
+    POSIX_MARKER,
+    "set -eu",
+    `HOME=${escapePosixShellSingle(userHome)}`,
+    `export HOME`,
+    `LOCALMCP_RUNTIME_DIR=${escapePosixShellSingle(profileHome)}`,
+    `export LOCALMCP_RUNTIME_DIR`,
+    `NODE_BIN=${escapePosixShellSingle(nodePath)}`,
+    `ENTRY_SCRIPT=${escapePosixShellSingle(entryPath)}`,
+    `LOG_FILE=${escapePosixShellSingle(resolvedLog)}`,
+    `LOCALMCP_PRELOGIN_HEADLESS=1`,
+    `export LOCALMCP_PRELOGIN_HEADLESS`,
+    `ALLOW_GUI=0`,
+    `ALLOW_SCREENSHOT=0`,
+    `ALLOW_OPEN=0`,
+    `export ALLOW_GUI ALLOW_SCREENSHOT ALLOW_OPEN`,
+  ];
+  if (electronAsNode) {
+    lines.push("ELECTRON_RUN_AS_NODE=1");
+    lines.push("export ELECTRON_RUN_AS_NODE");
+  }
+  lines.push(
+    'cd "$LOCALMCP_RUNTIME_DIR"',
+    'if [ -f "$LOG_FILE" ]; then',
+    '  LOG_SIZE=$(wc -c < "$LOG_FILE" 2>/dev/null || echo 0)',
+    '  if [ "$LOG_SIZE" -gt 5242880 ] 2>/dev/null; then',
+    '    mv -f "$LOG_FILE" "${LOG_FILE}.1" 2>/dev/null || true',
+    "  fi",
+    "fi",
+    `exec "$NODE_BIN" --optimize-for-size "$ENTRY_SCRIPT" --resume --foreground --profile ${escapePosixShellSingle(resolvedProfile)} --lang ${escapePosixShellSingle(lang || "en")} >> "$LOG_FILE" 2>&1`
+  );
+  return `${lines.join("\n")}\n`;
+}
+
+function buildMacLaunchDaemonPlist({
+  label,
+  scriptPath,
+  workingDir,
+  logPath,
+  userHome,
+  userName = "",
+  electronAsNode = false,
+} = {}) {
+  const safeUser = sanitizePosixUserName(userName);
+  const envEntries = [
+    ["HOME", userHome],
+    ["LOCALMCP_PRELOGIN_HEADLESS", "1"],
+    ["ALLOW_GUI", "0"],
+    ["ALLOW_SCREENSHOT", "0"],
+    ["ALLOW_OPEN", "0"],
+  ];
+  if (electronAsNode) envEntries.push(["ELECTRON_RUN_AS_NODE", "1"]);
+  if (safeUser) {
+    envEntries.push(["USER", safeUser]);
+    envEntries.push(["LOGNAME", safeUser]);
+  }
+  const envXml = envEntries
+    .map(([k, v]) => `    <key>${escapeXmlValue(k)}</key>\n    <string>${escapeXmlValue(v)}</string>`)
+    .join("\n");
+  const userXml = safeUser
+    ? `  <key>UserName</key>\n  <string>${escapeXmlValue(safeUser)}</string>\n`
+    : "";
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    `<!-- ${POSIX_MARKER} -->`,
+    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+    '<plist version="1.0">',
+    "<dict>",
+    "  <key>Label</key>",
+    `  <string>${escapeXmlValue(label)}</string>`,
+    userXml.trimEnd(),
+    "  <key>ProgramArguments</key>",
+    "  <array>",
+    "    <string>/bin/sh</string>",
+    `    <string>${escapeXmlValue(scriptPath)}</string>`,
+    "  </array>",
+    "  <key>WorkingDirectory</key>",
+    `  <string>${escapeXmlValue(workingDir)}</string>`,
+    "  <key>StandardOutPath</key>",
+    `  <string>${escapeXmlValue(logPath)}</string>`,
+    "  <key>StandardErrorPath</key>",
+    `  <string>${escapeXmlValue(logPath)}</string>`,
+    "  <key>RunAtLoad</key>",
+    "  <true/>",
+    "  <key>KeepAlive</key>",
+    "  <true/>",
+    "  <key>ThrottleInterval</key>",
+    "  <integer>5</integer>",
+    "  <key>ProcessType</key>",
+    "  <string>Background</string>",
+    "  <key>EnvironmentVariables</key>",
+    "  <dict>",
+    envXml,
+    "  </dict>",
+    "</dict>",
+    "</plist>",
+    "",
+  ]
+    .filter((line) => line !== "")
+    .join("\n") + "\n";
+}
+
+function buildLinuxSystemdUnit({
+  profile = DESKTOP_PRELOGIN_PROFILE,
+  scriptPath,
+  workingDir,
+  userHome,
+  userName = "",
+  electronAsNode = false,
+} = {}) {
+  const safeUser = sanitizePosixUserName(userName);
+  const envLines = [
+    `Environment=${escapeSystemdValue(`HOME=${userHome}`)}`,
+    'Environment="LOCALMCP_PRELOGIN_HEADLESS=1"',
+    'Environment="ALLOW_GUI=0"',
+    'Environment="ALLOW_SCREENSHOT=0"',
+    'Environment="ALLOW_OPEN=0"',
+  ];
+  if (electronAsNode) envLines.push('Environment="ELECTRON_RUN_AS_NODE=1"');
+  const lines = [
+    POSIX_MARKER,
+    "[Unit]",
+    `Description=LocalMCP Pre-Login Headless Tunnel (${sanitizeProfileSlug(profile || DESKTOP_PRELOGIN_PROFILE)})`,
+    "After=network-online.target",
+    "Wants=network-online.target",
+    "",
+    "[Service]",
+    "Type=simple",
+  ];
+  if (safeUser) lines.push(`User=${safeUser}`);
+  lines.push(
+    ...envLines,
+    `WorkingDirectory=${workingDir}`,
+    `ExecStart=/bin/sh ${escapeSystemdValue(scriptPath)}`,
+    "Restart=always",
+    "RestartSec=5",
+    "",
+    "[Install]",
+    "WantedBy=multi-user.target",
+    ""
+  );
+  return lines.join("\n");
+}
+
+function buildMacOsascriptElevationCommand(shPath) {
+  const shellCmd = `/bin/sh ${escapePosixShellSingle(shPath)}`;
+  return `do shell script "${escapeAppleScriptString(shellCmd)}" with administrator privileges`;
+}
+
+function buildPosixElevationInvocation(platform, shPath) {
+  if (platform === "darwin") {
+    return ["osascript", ["-e", buildMacOsascriptElevationCommand(shPath)]];
+  }
+  return ["pkexec", ["/bin/sh", shPath]];
+}
+
+async function runPosixScriptWithOptionalElevation({
+  scriptContent,
+  platform,
+  tmpDir,
+  elevate = false,
+  isElevated = false,
+  execFn = execFileSync,
+  fsMod = fs,
+}) {
+  const shPath = path.join(tmpDir, `localmcp-elevate-${crypto.randomUUID()}.sh`);
+  fsMod.mkdirSync(tmpDir, { recursive: true, mode: 0o700 });
+  fsMod.writeFileSync(shPath, scriptContent, { encoding: "utf8", mode: 0o700 });
+  try {
+    const [bin, args] = isElevated
+      ? ["/bin/sh", [shPath]]
+      : buildPosixElevationInvocation(platform, shPath);
+    if (!isElevated && !elevate) {
+      return {
+        ok: false,
+        stdout: "",
+        error: Object.assign(new Error("Administrator privileges required"), { code: "EACCES", status: 5 }),
+      };
+    }
+    if (execFn === execFileSync) {
+      return await runCommandSafeAsync(bin, args, { timeout: 120000 });
+    }
+    return runCommandSafe(execFn, bin, args, { timeout: 120000 });
+  } finally {
+    try {
+      fsMod.rmSync(shPath, { force: true });
+    } catch {}
+  }
+}
+
+function queryMacPreloginStatus({
+  profile = DESKTOP_PRELOGIN_PROFILE,
+  launchAtStartup = false,
+  plistPath = "",
+  fsMod = fs,
+  execFn = execFileSync,
+} = {}) {
+  const label = resolveMacLaunchDaemonLabel(profile);
+  const resolvedPlist = plistPath || resolveMacLaunchDaemonPlistPath(profile);
+  const base = {
+    supported: true,
+    profile: sanitizeProfileSlug(profile),
+    taskName: label,
+    serviceName: label,
+    backend: "none",
+    state: launchAtStartup ? "login-only" : "idle",
+    needsElevation: Boolean(launchAtStartup),
+    lastError: "",
+  };
+  if (fsMod.existsSync(resolvedPlist) && isManagedPosixFile(resolvedPlist, { fsMod, labelPrefix: label })) {
+    return { ...base, backend: "launchd", state: "ready", needsElevation: false };
+  }
+  const probe = runCommandSafe(execFn, "launchctl", ["print", `system/${label}`]);
+  if (probe.ok) {
+    return { ...base, backend: "launchd", state: "ready", needsElevation: false };
+  }
+  return base;
+}
+
+function queryLinuxPreloginStatus({
+  profile = DESKTOP_PRELOGIN_PROFILE,
+  launchAtStartup = false,
+  unitPath = "",
+  fsMod = fs,
+  execFn = execFileSync,
+} = {}) {
+  const unitName = resolveLinuxSystemdUnitName(profile);
+  const resolvedUnit = unitPath || resolveLinuxSystemdUnitPath(profile);
+  const base = {
+    supported: true,
+    profile: sanitizeProfileSlug(profile),
+    taskName: unitName,
+    serviceName: unitName,
+    backend: "none",
+    state: launchAtStartup ? "login-only" : "idle",
+    needsElevation: Boolean(launchAtStartup),
+    lastError: "",
+  };
+  if (fsMod.existsSync(resolvedUnit) && isManagedPosixFile(resolvedUnit, { fsMod })) {
+    return { ...base, backend: "systemd", state: "ready", needsElevation: false };
+  }
+  const enabled = runCommandSafe(execFn, "systemctl", ["is-enabled", unitName]);
+  if (enabled.ok && /enabled/i.test(enabled.stdout || "")) {
+    return { ...base, backend: "systemd", state: "ready", needsElevation: false };
+  }
+  return base;
+}
+
+async function installMacPreloginTunnel({
+  profile = DESKTOP_PRELOGIN_PROFILE,
+  profileHome = "",
+  cliConfig = null,
+  nodePath = process.execPath,
+  entryPath = "",
+  userHome = os.homedir(),
+  userName = "",
+  lang = "en",
+  electronAsNode = false,
+  elevate = false,
+  plistPath = "",
+  execFn = execFileSync,
+  fsMod = fs,
+  env = process.env,
+  userInfoFn = os.userInfo,
+  warnFn = null,
+  isElevated = undefined,
+  getuidFn = process.getuid,
+} = {}) {
+  const label = resolveMacLaunchDaemonLabel(profile);
+  const resolvedPlist = plistPath || resolveMacLaunchDaemonPlistPath(profile);
+  const resolvedProfileHome = profileHome || resolvePreloginProfileHome(userHome, profile);
+  const scriptPath = path.join(resolvedProfileHome, "run-service.sh");
+  const stagedPlistPath = path.join(resolvedProfileHome, `${label}.plist`);
+  const logPath = path.join(resolvedProfileHome, "service.log");
+  const effectiveCliConfig = cliConfig && typeof cliConfig === "object"
+    ? cliConfig
+    : { mode: "full", root: userHome, daemon: false, port: 8787, tunnel: "auto" };
+
+  if (!isManagedPosixFile(scriptPath, { fsMod })) {
+    return {
+      ok: false, supported: true, profile: sanitizeProfileSlug(profile), taskName: label, serviceName: label,
+      backend: "none", state: "login-only", needsElevation: false, canceled: false,
+      error: `Refusing to overwrite unmanaged script: ${scriptPath}`, cliConfig: effectiveCliConfig,
+    };
+  }
+  if (!isManagedPosixFile(resolvedPlist, { fsMod, labelPrefix: label })) {
+    return {
+      ok: false, supported: true, profile: sanitizeProfileSlug(profile), taskName: label, serviceName: label,
+      backend: "none", state: "login-only", needsElevation: false, canceled: false,
+      error: `Refusing to overwrite unmanaged LaunchDaemon plist: ${resolvedPlist}`, cliConfig: effectiveCliConfig,
+    };
+  }
+
+  let resolvedUser = userName;
+  if (!resolvedUser) {
+    try { resolvedUser = userInfoFn()?.username || ""; } catch {}
+  }
+  const { acl: cliConfigAcl } = writePreloginCliConfigFile({
+    profileHome: resolvedProfileHome,
+    cliConfig: effectiveCliConfig,
+    fsMod, platform: "darwin", execFn, env, userInfoFn, warnFn,
+  });
+  const scriptContent = buildPosixLauncherScript({
+    nodePath, entryPath, userHome, profileHome: resolvedProfileHome, profile, lang, logPath, electronAsNode,
+  });
+  const plistContent = buildMacLaunchDaemonPlist({
+    label, scriptPath, workingDir: resolvedProfileHome, logPath, userHome, userName: resolvedUser, electronAsNode,
+  });
+  fsMod.mkdirSync(resolvedProfileHome, { recursive: true, mode: 0o700 });
+  fsMod.writeFileSync(scriptPath, scriptContent, { encoding: "utf8", mode: 0o700 });
+  fsMod.writeFileSync(stagedPlistPath, plistContent, { encoding: "utf8", mode: 0o644 });
+
+  const resolvedElevated = typeof isElevated === "boolean"
+    ? isElevated
+    : detectPosixElevation({ platform: "darwin", getuidFn });
+  const installSh = [
+    "#!/bin/sh",
+    "set -eu",
+    `cp -f ${escapePosixShellSingle(stagedPlistPath)} ${escapePosixShellSingle(resolvedPlist)}`,
+    `chown root:wheel ${escapePosixShellSingle(resolvedPlist)}`,
+    `chmod 644 ${escapePosixShellSingle(resolvedPlist)}`,
+    `launchctl bootout ${escapePosixShellSingle(`system/${label}`)} >/dev/null 2>&1 || true`,
+    `launchctl bootstrap system ${escapePosixShellSingle(resolvedPlist)}`,
+    `launchctl enable ${escapePosixShellSingle(`system/${label}`)} >/dev/null 2>&1 || true`,
+    "",
+  ].join("\n");
+
+  const res = await runPosixScriptWithOptionalElevation({
+    scriptContent: installSh,
+    platform: "darwin",
+    tmpDir: resolvedProfileHome,
+    elevate,
+    isElevated: resolvedElevated === true,
+    execFn,
+    fsMod,
+  });
+  if (res.ok) {
+    return {
+      ok: true, supported: true, profile: sanitizeProfileSlug(profile), taskName: label, serviceName: label,
+      backend: "launchd", state: "ready", needsElevation: false, canceled: false, lastError: "",
+      cliConfig: effectiveCliConfig, cliConfigAcl,
+    };
+  }
+  const canceled = isElevationCanceledError(res.error);
+  return {
+    ok: false, supported: true, profile: sanitizeProfileSlug(profile), taskName: label, serviceName: label,
+    backend: "none", state: "login-only", needsElevation: true, canceled,
+    error: canceled ? "Elevation canceled" : String(res.error?.message || "Elevation failed"),
+    cliConfig: effectiveCliConfig, cliConfigAcl,
+  };
+}
+
+async function uninstallMacPreloginTunnelAsync({
+  profile = DESKTOP_PRELOGIN_PROFILE,
+  profileHome = "",
+  userHome = os.homedir(),
+  elevate = false,
+  plistPath = "",
+  execFn = execFileSync,
+  fsMod = fs,
+  isElevated = undefined,
+  getuidFn = process.getuid,
+} = {}) {
+  const label = resolveMacLaunchDaemonLabel(profile);
+  const resolvedPlist = plistPath || resolveMacLaunchDaemonPlistPath(profile);
+  const resolvedProfileHome = profileHome || resolvePreloginProfileHome(userHome, profile);
+  const scriptPath = path.join(resolvedProfileHome, "run-service.sh");
+  const stagedPlistPath = path.join(resolvedProfileHome, `${label}.plist`);
+
+  if (!isManagedPosixFile(scriptPath, { fsMod }) || !isManagedPosixFile(resolvedPlist, { fsMod, labelPrefix: label })) {
+    return {
+      ok: false, supported: true, profile: sanitizeProfileSlug(profile), taskName: label, serviceName: label,
+      backend: "launchd", state: "ready", needsElevation: false, canceled: false,
+      error: "Refusing to remove unmanaged LaunchDaemon files",
+    };
+  }
+
+  if (fsMod.existsSync(resolvedPlist)) {
+    const resolvedElevated = typeof isElevated === "boolean"
+      ? isElevated
+      : detectPosixElevation({ platform: "darwin", getuidFn });
+    const uninstallSh = [
+      "#!/bin/sh",
+      "set -eu",
+      `launchctl bootout ${escapePosixShellSingle(`system/${label}`)} >/dev/null 2>&1 || true`,
+      `rm -f ${escapePosixShellSingle(resolvedPlist)}`,
+      "",
+    ].join("\n");
+    const res = await runPosixScriptWithOptionalElevation({
+      scriptContent: uninstallSh,
+      platform: "darwin",
+      tmpDir: resolvedProfileHome,
+      elevate,
+      isElevated: resolvedElevated === true,
+      execFn,
+      fsMod,
+    });
+    if (!res.ok) {
+      const canceled = isElevationCanceledError(res.error);
+      return {
+        ok: false, supported: true, profile: sanitizeProfileSlug(profile), taskName: label, serviceName: label,
+        backend: "launchd", state: "ready", needsElevation: true, canceled,
+        error: canceled ? "Elevation canceled" : String(res.error?.message || "Elevation failed"),
+      };
+    }
+  }
+  try { if (fsMod.existsSync(scriptPath)) fsMod.unlinkSync(scriptPath); } catch {}
+  try { if (fsMod.existsSync(stagedPlistPath)) fsMod.unlinkSync(stagedPlistPath); } catch {}
+  return {
+    ok: true, supported: true, profile: sanitizeProfileSlug(profile), taskName: label, serviceName: label,
+    backend: "none", state: "idle", needsElevation: false, canceled: false, lastError: "",
+  };
+}
+
+async function installLinuxPreloginTunnel({
+  profile = DESKTOP_PRELOGIN_PROFILE,
+  profileHome = "",
+  cliConfig = null,
+  nodePath = process.execPath,
+  entryPath = "",
+  userHome = os.homedir(),
+  userName = "",
+  lang = "en",
+  electronAsNode = false,
+  elevate = false,
+  unitPath = "",
+  execFn = execFileSync,
+  fsMod = fs,
+  env = process.env,
+  userInfoFn = os.userInfo,
+  warnFn = null,
+  isElevated = undefined,
+  getuidFn = process.getuid,
+} = {}) {
+  const unitName = resolveLinuxSystemdUnitName(profile);
+  const resolvedUnit = unitPath || resolveLinuxSystemdUnitPath(profile);
+  const resolvedProfileHome = profileHome || resolvePreloginProfileHome(userHome, profile);
+  const scriptPath = path.join(resolvedProfileHome, "run-service.sh");
+  const stagedUnitPath = path.join(resolvedProfileHome, unitName);
+  const logPath = path.join(resolvedProfileHome, "service.log");
+  const effectiveNodePath = env?.APPIMAGE ? String(env.APPIMAGE) : nodePath;
+  const effectiveCliConfig = cliConfig && typeof cliConfig === "object"
+    ? cliConfig
+    : { mode: "full", root: userHome, daemon: false, port: 8787, tunnel: "auto" };
+
+  if (!isManagedPosixFile(scriptPath, { fsMod }) || !isManagedPosixFile(resolvedUnit, { fsMod })) {
+    return {
+      ok: false, supported: true, profile: sanitizeProfileSlug(profile), taskName: unitName, serviceName: unitName,
+      backend: "none", state: "login-only", needsElevation: false, canceled: false,
+      error: "Refusing to overwrite unmanaged systemd service files", cliConfig: effectiveCliConfig,
+    };
+  }
+
+  let resolvedUser = userName;
+  if (!resolvedUser) {
+    try { resolvedUser = userInfoFn()?.username || ""; } catch {}
+  }
+  const { acl: cliConfigAcl } = writePreloginCliConfigFile({
+    profileHome: resolvedProfileHome,
+    cliConfig: effectiveCliConfig,
+    fsMod, platform: "linux", execFn, env, userInfoFn, warnFn,
+  });
+  const scriptContent = buildPosixLauncherScript({
+    nodePath: effectiveNodePath, entryPath, userHome, profileHome: resolvedProfileHome, profile, lang, logPath, electronAsNode,
+  });
+  const unitContent = buildLinuxSystemdUnit({
+    profile, scriptPath, workingDir: resolvedProfileHome, userHome, userName: resolvedUser, electronAsNode,
+  });
+  fsMod.mkdirSync(resolvedProfileHome, { recursive: true, mode: 0o700 });
+  fsMod.writeFileSync(scriptPath, scriptContent, { encoding: "utf8", mode: 0o700 });
+  fsMod.writeFileSync(stagedUnitPath, unitContent, { encoding: "utf8", mode: 0o644 });
+
+  const resolvedElevated = typeof isElevated === "boolean"
+    ? isElevated
+    : detectPosixElevation({ platform: "linux", getuidFn });
+  const installSh = [
+    "#!/bin/sh",
+    "set -eu",
+    `cp -f ${escapePosixShellSingle(stagedUnitPath)} ${escapePosixShellSingle(resolvedUnit)}`,
+    `chmod 644 ${escapePosixShellSingle(resolvedUnit)}`,
+    "systemctl daemon-reload",
+    `systemctl enable --now ${escapePosixShellSingle(unitName)}`,
+    "",
+  ].join("\n");
+
+  const res = await runPosixScriptWithOptionalElevation({
+    scriptContent: installSh,
+    platform: "linux",
+    tmpDir: resolvedProfileHome,
+    elevate,
+    isElevated: resolvedElevated === true,
+    execFn,
+    fsMod,
+  });
+  if (res.ok) {
+    return {
+      ok: true, supported: true, profile: sanitizeProfileSlug(profile), taskName: unitName, serviceName: unitName,
+      backend: "systemd", state: "ready", needsElevation: false, canceled: false, lastError: "",
+      cliConfig: effectiveCliConfig, cliConfigAcl,
+    };
+  }
+  const canceled = isElevationCanceledError(res.error);
+  return {
+    ok: false, supported: true, profile: sanitizeProfileSlug(profile), taskName: unitName, serviceName: unitName,
+    backend: "none", state: "login-only", needsElevation: true, canceled,
+    error: canceled ? "Elevation canceled" : String(res.error?.message || "Elevation failed"),
+    cliConfig: effectiveCliConfig, cliConfigAcl,
+  };
+}
+
+async function uninstallLinuxPreloginTunnelAsync({
+  profile = DESKTOP_PRELOGIN_PROFILE,
+  profileHome = "",
+  userHome = os.homedir(),
+  elevate = false,
+  unitPath = "",
+  execFn = execFileSync,
+  fsMod = fs,
+  isElevated = undefined,
+  getuidFn = process.getuid,
+} = {}) {
+  const unitName = resolveLinuxSystemdUnitName(profile);
+  const resolvedUnit = unitPath || resolveLinuxSystemdUnitPath(profile);
+  const resolvedProfileHome = profileHome || resolvePreloginProfileHome(userHome, profile);
+  const scriptPath = path.join(resolvedProfileHome, "run-service.sh");
+  const stagedUnitPath = path.join(resolvedProfileHome, unitName);
+
+  if (!isManagedPosixFile(scriptPath, { fsMod }) || !isManagedPosixFile(resolvedUnit, { fsMod })) {
+    return {
+      ok: false, supported: true, profile: sanitizeProfileSlug(profile), taskName: unitName, serviceName: unitName,
+      backend: "systemd", state: "ready", needsElevation: false, canceled: false,
+      error: "Refusing to remove unmanaged systemd service files",
+    };
+  }
+
+  if (fsMod.existsSync(resolvedUnit)) {
+    const resolvedElevated = typeof isElevated === "boolean"
+      ? isElevated
+      : detectPosixElevation({ platform: "linux", getuidFn });
+    const uninstallSh = [
+      "#!/bin/sh",
+      "set -eu",
+      `systemctl disable --now ${escapePosixShellSingle(unitName)} >/dev/null 2>&1 || true`,
+      `rm -f ${escapePosixShellSingle(resolvedUnit)}`,
+      "systemctl daemon-reload",
+      "",
+    ].join("\n");
+    const res = await runPosixScriptWithOptionalElevation({
+      scriptContent: uninstallSh,
+      platform: "linux",
+      tmpDir: resolvedProfileHome,
+      elevate,
+      isElevated: resolvedElevated === true,
+      execFn,
+      fsMod,
+    });
+    if (!res.ok) {
+      const canceled = isElevationCanceledError(res.error);
+      return {
+        ok: false, supported: true, profile: sanitizeProfileSlug(profile), taskName: unitName, serviceName: unitName,
+        backend: "systemd", state: "ready", needsElevation: true, canceled,
+        error: canceled ? "Elevation canceled" : String(res.error?.message || "Elevation failed"),
+      };
+    }
+  }
+  try { if (fsMod.existsSync(scriptPath)) fsMod.unlinkSync(scriptPath); } catch {}
+  try { if (fsMod.existsSync(stagedUnitPath)) fsMod.unlinkSync(stagedUnitPath); } catch {}
+  return {
+    ok: true, supported: true, profile: sanitizeProfileSlug(profile), taskName: unitName, serviceName: unitName,
+    backend: "none", state: "idle", needsElevation: false, canceled: false, lastError: "",
+  };
+}
+
+function queryPreloginStatus(opts = {}) {
+  const platform = opts.platform || process.platform;
+  if (platform === "win32") return queryWindowsPreloginStatus(opts);
+  if (platform === "darwin") return queryMacPreloginStatus(opts);
+  if (platform === "linux") return queryLinuxPreloginStatus(opts);
+  return {
+    supported: false,
+    profile: sanitizeProfileSlug(opts.profile || DESKTOP_PRELOGIN_PROFILE),
+    taskName: "",
+    serviceName: "",
+    backend: "none",
+    state: "idle",
+    needsElevation: false,
+    lastError: "",
+  };
+}
+
+async function installPreloginTunnel(opts = {}) {
+  const platform = opts.platform || process.platform;
+  if (platform === "win32") return await installWindowsPreloginTunnel(opts);
+  if (platform === "darwin") return await installMacPreloginTunnel(opts);
+  if (platform === "linux") return await installLinuxPreloginTunnel(opts);
+  return {
+    ok: false,
+    supported: false,
+    profile: sanitizeProfileSlug(opts.profile || DESKTOP_PRELOGIN_PROFILE),
+    taskName: "",
+    serviceName: "",
+    backend: "none",
+    state: "idle",
+    needsElevation: false,
+    canceled: false,
+    error: `Unsupported pre-login platform: ${platform}`,
+  };
+}
+
+async function uninstallPreloginTunnelAsync(opts = {}) {
+  const platform = opts.platform || process.platform;
+  if (platform === "win32") return await uninstallWindowsPreloginTunnelAsync(opts);
+  if (platform === "darwin") return await uninstallMacPreloginTunnelAsync(opts);
+  if (platform === "linux") return await uninstallLinuxPreloginTunnelAsync(opts);
+  return {
+    ok: true,
+    supported: false,
+    profile: sanitizeProfileSlug(opts.profile || DESKTOP_PRELOGIN_PROFILE),
+    taskName: "",
+    serviceName: "",
+    backend: "none",
+    state: "idle",
+    needsElevation: false,
+    canceled: false,
+    lastError: "",
+  };
+}
+
 async function defaultProbeAdminState(port, secret) {
   if (!port || !secret) return { ok: false };
   try {
@@ -1278,27 +2006,50 @@ async function findAttachableHeadlessCandidate({
 module.exports = {
   DESKTOP_PRELOGIN_PROFILE,
   DESKTOP_PRELOGIN_TASK_NAME,
+  LINUX_SYSTEMD_PREFIX,
+  MAC_LAUNCHD_PREFIX,
+  POSIX_MARKER,
   RESERVED_HOT_STANDBY_PORTS,
   RESERVED_PRELOGIN_NAMES,
   assertSafePreloginName,
   buildElevatedLauncherCommand,
   buildElevatedPowerShellScript,
+  buildLinuxSystemdUnit,
+  buildMacLaunchDaemonPlist,
+  buildMacOsascriptElevationCommand,
+  buildPosixElevationInvocation,
+  buildPosixLauncherScript,
   buildPreloginCliConfig,
   decodeWindowsBuffer,
+  detectPosixElevation,
   detectWindowsElevation,
   findAttachableHeadlessCandidate,
+  installLinuxPreloginTunnel,
+  installMacPreloginTunnel,
+  installPreloginTunnel,
   installWindowsPreloginTunnel,
   isAccessDeniedError,
   isElevationCanceledError,
   isNotFoundError,
+  isPreloginSystemSupported,
   isReservedHeadlessCandidate,
   isReservedHotStandbyDataDir,
   isReservedHotStandbyIdentity,
+  queryLinuxPreloginStatus,
+  queryMacPreloginStatus,
+  queryPreloginStatus,
   queryWindowsPreloginStatus,
   resolveCurrentWindowsPrincipal,
+  resolveLinuxSystemdUnitName,
+  resolveLinuxSystemdUnitPath,
+  resolveMacLaunchDaemonLabel,
+  resolveMacLaunchDaemonPlistPath,
   resolvePreloginProfileHome,
   resolvePreloginTaskName,
   tightenWindowsFileAcl,
+  uninstallLinuxPreloginTunnelAsync,
+  uninstallMacPreloginTunnelAsync,
+  uninstallPreloginTunnelAsync,
   uninstallWindowsPreloginTunnel,
   uninstallWindowsPreloginTunnelAsync,
   writePreloginCliConfigFile,

@@ -4452,9 +4452,9 @@ export default function App() {
         elevate: true,
       });
       if (res?.state) setState(res.state);
-      if (checked && res && !res.ok) {
+      if (checked && res && !res.ok && !res.skipped) {
         pushToast(dCopy.settings.preloginElevateFailedToast, true);
-      } else if (!checked && res && !res.ok) {
+      } else if (!checked && res && !res.ok && !res.skipped) {
         pushToast(dCopy.settings.preloginUninstallFailedToast || dCopy.settings.preloginElevateFailedToast, true);
       }
     } catch (err) {
@@ -7412,7 +7412,7 @@ export default function App() {
                                 </span>
                               );
                             }
-                            if (state.settings.launchAtStartup && ps.state === "login-only") {
+                            if (state.settings.launchAtStartup && ps.supported !== false && ps.state === "login-only") {
                               return (
                                 <Button
                                   type="button"

@@ -71,6 +71,7 @@ const {
   DESKTOP_PRELOGIN_PROFILE,
   DESKTOP_PRELOGIN_TASK_NAME,
   findAttachableHeadlessCandidate,
+  isPreloginSystemSupported,
   isReservedHeadlessCandidate,
   resolvePreloginProfileHome,
 } = require("../src/core/prelogin-helper.cjs");
@@ -1105,7 +1106,7 @@ class RuntimeManager extends EventEmitter {
     this.generation = 0;
     this.attachedHeadless = null;
     this.preloginStatus = {
-      supported: process.platform === "win32",
+      supported: isPreloginSystemSupported(process.platform),
       profile: DESKTOP_PRELOGIN_PROFILE,
       taskName: DESKTOP_PRELOGIN_TASK_NAME,
       serviceName: DESKTOP_PRELOGIN_TASK_NAME,
