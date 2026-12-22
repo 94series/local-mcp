@@ -296,6 +296,9 @@ test("real isolated backend supports external Bot UI pairing, polling, reset, re
     assert.equal(bot.name, "Isolated external Bot");
     assert.equal(bot.description, "Isolated test profile");
     assert.equal(bot.avatar, "https://avatar.example/ui.svg");
+    assert.deepEqual(bot.contactTransports, [{ type: "signal_poll", address: "/api/external-bots/signal" }]);
+    assert.equal(JSON.stringify(bot).includes(signalToken), false);
+    assert.equal(JSON.stringify(bot).includes(botToken), false);
     const storageCheck = await page.evaluate(async (values) => {
       let saved = JSON.stringify({ local: { ...localStorage }, session: { ...sessionStorage } });
       if (typeof indexedDB.databases !== "function" || !globalThis.caches) return { inspected: false, leaked: false };
@@ -333,10 +336,27 @@ test("real isolated backend supports external Bot UI pairing, polling, reset, re
     assert.equal(storageCheck.leaked, false, "sensitive pairing material was persisted in browser storage");
     await page.locator('#bot-manager-modal [data-action="close-modals"]').first().click();
     assert.equal(await page.locator("#external-bot-guide").count(), 0, "guide remained visible after close");
+    await page.locator('[data-action="mobile-switch-tab"][data-mobile-tab="contacts"]').first().evaluate((button) => button.click());
+    const contactRow = page.locator(`[data-contact-key="bot:${registration.botId}"]`);
+    await contactRow.waitFor();
+    const contactText = await contactRow.innerText();
+    assert.match(contactText, /Isolated external Bot/);
+    assert.match(contactText, /Signal polling|Signal Poll|信号轮询/);
+    assert.match(contactText, /\/api\/external-bots\/signal/);
+    assert.equal(contactText.includes(signalToken), false);
+    assert.equal(await contactRow.locator(".oba-avatar-shell, .oba-avatar-img, img").count() > 0, true);
+    await contactRow.locator(".mobile-contact-main-btn").click();
+    const detail = page.locator(`[data-contact-detail-key="bot:${registration.botId}"]`);
+    if (await detail.count()) {
+      const detailText = await detail.innerText();
+      assert.match(detailText, /Isolated external Bot/);
+      assert.match(detailText, /\/api\/external-bots\/signal/);
+      assert.equal(detailText.includes(signalToken), false);
+    }
     for (const [width, height] of viewports) {
       await page.setViewportSize({ width, height });
       await page.locator('[data-action="open-bot-manager"]').first().click();
-      await page.locator(`[data-action="open-external-bot-details"][data-bot-id="${registration.botId}"]`).click();
+      await page.locator(`#bot-manager-modal [data-action="open-external-bot-details"][data-bot-id="${registration.botId}"]`).click();
       await page.locator('#bot-manager-modal [data-action="external-bot-reset"]').waitFor();
       assert.equal(await page.locator("#external-bot-add-room-form").count(), 0, "room membership form must stay hidden in preview");
       const modal = page.locator("#bot-manager-modal");
@@ -355,8 +375,8 @@ test("real isolated backend supports external Bot UI pairing, polling, reset, re
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.locator('[data-action="open-bot-manager"]').first().click();
     phase("reset-poll-revoke");
-    await page.locator('[data-action="open-external-bot-details"]').waitFor();
-    await page.locator(`[data-action="open-external-bot-details"][data-bot-id="${registration.botId}"]`).click();
+    await page.locator('#bot-manager-modal [data-action="open-external-bot-details"]').waitFor();
+    await page.locator(`#bot-manager-modal [data-action="open-external-bot-details"][data-bot-id="${registration.botId}"]`).click();
     await page.locator('[data-action="external-bot-reset"]').waitFor();
     const resetResponse = page.waitForResponse((response) => new URL(response.url()).pathname === `/api/ui/bots/${registration.botId}/external/reset` && response.request().method() === "POST", { timeout: 110000 });
     await page.locator('[data-action="external-bot-reset"]').click();

@@ -4,6 +4,7 @@ import { normalizeBotAvatar } from "../bots/avatar.js";
 import { seedBotAvatar } from "../ui/public/bot-avatar-gallery.js";
 import { createBotStore } from "../bots/store.js";
 import { resolveBotDataDir } from "../bots/catalog.js";
+import { inboxMemberChecker, isDirectRoomId } from "../bots/direct-inbox.js";
 
 const result = (value) => okResult(JSON.stringify(value), value);
 
@@ -12,6 +13,11 @@ export function createExternalBotTools({ getExternalAuthority, projectBotReply, 
     if (authContext?.kind !== "external-bot" || !authContext.scopes?.includes(scope) || typeof getExternalAuthority !== "function") throw new Error("Bot authorization required.");
     return { authority: await getExternalAuthority(), botId: authContext.botId, credentialHash: authContext.credentialHash };
   }
+  async function memberCheck(authority) {
+    const rooms = typeof ensureRoomService === "function" ? await ensureRoomService().catch(() => null) : null;
+    if (rooms?.uiDb) authority.bindRoomDb?.(rooms.uiDb);
+    return { rooms, isCurrentMember: inboxMemberChecker(authority, rooms?.isExternalBotMember) };
+  }
   const delivery = { type: "string", pattern: "^[a-zA-Z0-9_-]{1,128}$" };
   return [
     {
@@ -19,10 +25,8 @@ export function createExternalBotTools({ getExternalAuthority, projectBotReply, 
       inputSchema: { type: "object", properties: { deliveryId: delivery, claimId: delivery }, additionalProperties: false },
       async handler({ deliveryId, claimId = "" }, { authContext }) {
         const { authority, botId, credentialHash } = await context(authContext, "bot_inbox_claim");
-        const rooms = await ensureRoomService?.();
-        if (!rooms?.isExternalBotMember) throw new Error("Room authorization is unavailable.");
-        authority.bindRoomDb?.(rooms.uiDb);
-        const item = authority.claimInboxHash(botId, credentialHash, deliveryId, rooms.isExternalBotMember, claimId);
+        const { isCurrentMember } = await memberCheck(authority);
+        const item = authority.claimInboxHash(botId, credentialHash, deliveryId, isCurrentMember, claimId);
         return result({ ok: Boolean(item), delivery: item });
       },
     },
@@ -31,15 +35,17 @@ export function createExternalBotTools({ getExternalAuthority, projectBotReply, 
       inputSchema: { type: "object", properties: { deliveryId: delivery, content: { type: "string", minLength: 1, maxLength: 64000 }, status: { type: "string", enum: ["done", "failed"] } }, required: ["deliveryId", "content", "status"], additionalProperties: false },
       async handler({ deliveryId, content, status }, { authContext }) {
         const { authority, botId, credentialHash } = await context(authContext, "bot_reply");
-        if (typeof projectBotReply !== "function") throw new Error("Bot reply projection is unavailable.");
-        const rooms = await ensureRoomService?.();
-        if (!rooms?.isExternalBotMember) throw new Error("Room authorization is unavailable.");
-        authority.bindRoomDb?.(rooms.uiDb);
-        const reply = authority.prepareInboxReply(botId, credentialHash, deliveryId, content, status, rooms.isExternalBotMember);
+        const { isCurrentMember } = await memberCheck(authority);
+        const reply = authority.prepareInboxReply(botId, credentialHash, deliveryId, content, status, isCurrentMember);
         if (!reply.projected) {
           const clientMsgId = `external_${createHash("sha256").update(JSON.stringify([botId, deliveryId])).digest("hex").slice(0, 48)}`;
-          await projectBotReply({ botId, credentialHash, deliveryId, roomId: reply.roomId, memberId: reply.memberId, content: reply.content, status, clientMsgId });
-          authority.finishInboxReply(botId, credentialHash, deliveryId, rooms.isExternalBotMember);
+          if (isDirectRoomId(reply.roomId, botId)) {
+            authority.projectInboxReply({ botId, credentialHash, deliveryId, clientMsgId, isCurrentMember });
+          } else {
+            if (typeof projectBotReply !== "function") throw new Error("Bot reply projection is unavailable.");
+            await projectBotReply({ botId, credentialHash, deliveryId, roomId: reply.roomId, memberId: reply.memberId, content: reply.content, status, clientMsgId });
+          }
+          authority.finishInboxReply(botId, credentialHash, deliveryId, isCurrentMember);
         }
         return result({ ok: true, deliveryId, status });
       },
@@ -49,10 +55,8 @@ export function createExternalBotTools({ getExternalAuthority, projectBotReply, 
       inputSchema: { type: "object", properties: { deliveryId: delivery }, additionalProperties: false },
       async handler({ deliveryId = "" }, { authContext }) {
         const { authority, botId, credentialHash } = await context(authContext, "bot_heartbeat");
-        const rooms = deliveryId ? await ensureRoomService?.() : null;
-        if (deliveryId && !rooms?.isExternalBotMember) throw new Error("Room authorization is unavailable.");
-        if (rooms?.uiDb) authority.bindRoomDb?.(rooms.uiDb);
-        return result(authority.heartbeatBot(botId, credentialHash, deliveryId, rooms?.isExternalBotMember));
+        const { isCurrentMember } = deliveryId ? await memberCheck(authority) : { isCurrentMember: null };
+        return result(authority.heartbeatBot(botId, credentialHash, deliveryId, isCurrentMember));
       },
     },
   ];
@@ -61,7 +65,7 @@ export function createExternalBotTools({ getExternalAuthority, projectBotReply, 
 const BOT_CREATE_JSON_KEYS = new Set([
   "requestId", "name", "avatar", "description", "permissions", "transports", "email",
   "engine", "defaultEngine", "cwd", "defaultCwd", "soul", "memory",
-  "model", "defaultModel", "effort", "defaultEffort", "runtimeKind",
+  "model", "defaultModel", "effort", "defaultEffort", "runtimeKind", "source",
 ]);
 
 export function createOwnerBotTool({ getExternalBotAdapter, getBotStore = null, getSessionController = null, getAgentHub = null, agentHub = null, getOwnerId = null, onBotsChanged = null, config }) {
@@ -116,6 +120,7 @@ export function createOwnerBotTool({ getExternalBotAdapter, getBotStore = null, 
           ...(input.cwd ?? input.defaultCwd ? { defaultCwd: String(input.cwd ?? input.defaultCwd ?? "").trim() } : {}),
           ...(input.soul !== undefined ? { soul: String(input.soul) } : {}),
           ...(input.memory !== undefined ? { memory: String(input.memory) } : {}),
+          ...(typeof input.source === "string" && input.source.trim() ? { source: input.source.trim() } : {}),
           transports: hasTransports ? input.transports : [{ type: "signal_poll" }],
         };
         if (extPayload.defaultCwd && typeof config?.resolveAllowedPath === "function") {

@@ -3,6 +3,7 @@ import { validateSignatureHeader, validateWebhookUrl } from "./external-transpor
 import { parseMessageMentions } from "../rooms/triggers.js";
 import { normalizeRoomAlias } from "../rooms/db.js";
 import { BOT_ALLOWED_SCOPES, BOT_LIFECYCLE_TOOLS } from "./scopes.js";
+import { DIRECT_MEMBER_ID, directRoomId, isDirectInboxTarget, isDirectRoomId } from "./direct-inbox.js";
 
 // Private external-bot authority shared by enrollment and reference delivery.
 // Public room messages are projections and must never authorize callbacks.
@@ -111,6 +112,7 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
     INSERT OR IGNORE INTO ext_bot_rate_policy (id) VALUES (1);
   `);
   if (!db.prepare("PRAGMA table_info(ext_bot_inbox)").all().some((column) => column.name === "claim_key_hash")) db.exec("ALTER TABLE ext_bot_inbox ADD COLUMN claim_key_hash TEXT NOT NULL DEFAULT ''");
+  if (!db.prepare("PRAGMA table_info(ext_bot_binding)").all().some((column) => column.name === "wake_secret_sealed")) db.exec("ALTER TABLE ext_bot_binding ADD COLUMN wake_secret_sealed TEXT NOT NULL DEFAULT ''");
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_ext_bot_claim_key ON ext_bot_inbox(bot_id,claim_key_hash) WHERE claim_key_hash != ''");
   verify();
   let boundUiDb = null;
@@ -158,6 +160,9 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
     };
   }
   function roomMemberExists({ botId, roomId, memberId }, isCurrentMember = null) {
+    if (isDirectInboxTarget({ botId, roomId, memberId })) {
+      return Boolean(db.prepare("SELECT 1 FROM ext_bot_room_members WHERE room_id=? AND bot_id=? AND member_id=? AND enabled=1").get(roomId, botId, memberId));
+    }
     if (privateStore.isRoomDbAttached?.()) {
       const room = db.prepare("SELECT id FROM ui_db.collab_rooms WHERE id=?").get(roomId);
       if (!room) return false;
@@ -263,7 +268,7 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
         if (!grant?.enabled || request?.bot_id !== botId || (old && (old.state !== "pending_enroll" || old.enrollment_principal !== `oauth:${agentClientId}`))) throw new Error("External enrollment cannot be reset");
       }
       db.prepare(`INSERT INTO ext_bot_binding (bot_id,state,enroll_hash,enroll_expires,enrollment_principal,updated_at) VALUES (?,'pending_enroll',?,?,?,?)
-        ON CONFLICT(bot_id) DO UPDATE SET state='pending_enroll',agent_id='',url_sealed='',url_hash='',secret_sealed='',signature_header='',
+        ON CONFLICT(bot_id) DO UPDATE SET state='pending_enroll',agent_id='',url_sealed='',url_hash='',secret_sealed='',signature_header='',wake_secret_sealed='',
         enroll_hash=excluded.enroll_hash,enroll_expires=excluded.enroll_expires,enrollment_principal=excluded.enrollment_principal,callback_hash='',challenge_hash='',challenge_delivery='',challenge_expires=0,challenge_attempts=0,next_challenge_at=0,updated_at=excluded.updated_at`)
         .run(botId, digest(token), expiresAt, actor === "agent" ? `oauth:${agentClientId}` : "owner", now());
       return { token, expiresAt };
@@ -416,7 +421,7 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
   function revoke(botId) {
     if (!validBotId(botId)) throw new Error("Invalid external bot identity");
     return transaction(() => {
-      const changed = db.prepare(`UPDATE ext_bot_binding SET state='revoked',url_sealed='',url_hash='',secret_sealed='',signature_header='',
+      const changed = db.prepare(`UPDATE ext_bot_binding SET state='revoked',url_sealed='',url_hash='',secret_sealed='',signature_header='',wake_secret_sealed='',
         enroll_hash='',enroll_expires=0,callback_hash='',challenge_hash='',challenge_delivery='',challenge_expires=0,updated_at=? WHERE bot_id=?`).run(now(), botId).changes;
       db.prepare("UPDATE ext_bot_room_members SET revision=revision+CASE WHEN enabled=1 THEN 1 ELSE 0 END,enabled=0,updated_at=? WHERE bot_id=?").run(now(), botId);
       db.prepare("UPDATE ext_bot_wake_settings SET signal_hash='',updated_at=? WHERE bot_id=?").run(now(), botId);
@@ -442,6 +447,38 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
   function member(roomId, botId) {
     verify();
     return db.prepare("SELECT member_id FROM ext_bot_room_members WHERE room_id=? AND bot_id=? AND enabled=1").get(roomId, botId) || null;
+  }
+  function ensureDirectMember(botId) {
+    if (!validBotId(botId)) throw new Error("Invalid external bot identity");
+    const roomId = directRoomId(botId);
+    const existing = member(roomId, botId);
+    if (existing?.member_id === DIRECT_MEMBER_ID) return { roomId, memberId: DIRECT_MEMBER_ID };
+    setMember({ roomId, botId, memberId: DIRECT_MEMBER_ID, alias: "direct", enabled: true });
+    return { roomId, memberId: DIRECT_MEMBER_ID };
+  }
+  function ensureSigningSecret(botId) {
+    if (!validBotId(botId)) throw new Error("Invalid external bot identity");
+    return transaction(() => {
+      const row = db.prepare("SELECT wake_secret_sealed FROM ext_bot_binding WHERE bot_id=?").get(botId);
+      if (!row) throw new Error("External bot not found");
+      if (row.wake_secret_sealed) {
+        const existing = privateStore.unseal(row.wake_secret_sealed);
+        if (typeof existing === "string" && existing.length >= 32) return existing;
+      }
+      const secret = randomBytes(32).toString("base64url");
+      const sealed = privateStore.seal(secret);
+      if (!sealed || sealed === secret) throw new Error("Private signing secret sealing failed");
+      db.prepare("UPDATE ext_bot_binding SET wake_secret_sealed=?, updated_at=? WHERE bot_id=?").run(sealed, now(), botId);
+      return secret;
+    });
+  }
+  function wakeSigningSecret(botId) {
+    verify();
+    const row = db.prepare("SELECT wake_secret_sealed FROM ext_bot_binding WHERE bot_id=?").get(botId);
+    if (!row?.wake_secret_sealed) return null;
+    const secret = privateStore.unseal(row.wake_secret_sealed);
+    if (typeof secret !== "string" || secret.length < 32) return null;
+    return { secret, signatureHeader: "x-localmcp-signature-256" };
   }
   function routeIsAuthorized(route) {
     const current = db.prepare(`SELECT m.revision AS member_revision,i.revision AS identity_revision,b.callback_hash FROM ext_bot_room_members m
@@ -711,7 +748,7 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
       if (previous) {
         if (previous.content_hash !== hash || previous.final_state !== finalState) throw new Error("Inbox reply conflict");
         let alreadyProjected = Boolean(previous.projected);
-        if (!alreadyProjected && privateStore.isRoomDbAttached?.()) {
+        if (!alreadyProjected && privateStore.isRoomDbAttached?.() && !isDirectRoomId(row.room_id, botId)) {
           const clientMsgId = replyClientMsgId(botId, deliveryId);
           alreadyProjected = Boolean(
             db.prepare("SELECT 1 FROM ui_db.collab_room_messages WHERE room_id=? AND client_msg_id=?").get(row.room_id, clientMsgId) ||
@@ -735,6 +772,10 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
       const replyContent = privateStore.unseal(reply.content_sealed);
       if (digest(replyContent) !== reply.content_hash) throw new Error("Inbox reply integrity failure");
       if (!["running", "done", "failed"].includes(row.state)) throw new Error("Inbox delivery is not running");
+      if (isDirectRoomId(row.room_id, botId)) {
+        if (!roomMemberExists({ botId, roomId: row.room_id, memberId: row.member_id }, isCurrentMember)) throw new Error("Inbox reply is not authorized");
+        return { message: null, inserted: !reply.projected, direct: true };
+      }
       if (!privateStore.isRoomDbAttached?.()) {
         if (!roomMemberExists({ botId, roomId: row.room_id, memberId: row.member_id }, isCurrentMember)) throw new Error("Inbox reply is not authorized");
         if (typeof projectInMemory !== "function") throw new Error("Bot reply projection is unavailable.");
@@ -778,7 +819,7 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
       if (!row || !reply || !inboxAuthority(row) || !authorizedHash(botId, credentialHash, "bot_reply") || !roomMemberExists({ botId, roomId: row.room_id, memberId: row.member_id }, isCurrentMember)) throw new Error("Inbox reply is not authorized");
       if (reply.projected) return true;
       if (row.state !== "running") throw new Error("Inbox delivery is not running");
-      if (privateStore.isRoomDbAttached?.()) {
+      if (privateStore.isRoomDbAttached?.() && !isDirectRoomId(row.room_id, botId)) {
         const clientMsgId = replyClientMsgId(botId, deliveryId);
         const present = db.prepare("SELECT 1 FROM ui_db.collab_room_messages WHERE room_id=? AND client_msg_id=?").get(row.room_id, clientMsgId) ||
           db.prepare("SELECT 1 FROM ui_db.collab_room_message_tombstones WHERE room_id=? AND client_msg_id=?").get(row.room_id, clientMsgId);
@@ -797,10 +838,62 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
   }
   function inboxStatus(botId, deliveryId) {
     verify();
-    const row = db.prepare("SELECT state,created_at,updated_at FROM ext_bot_inbox WHERE bot_id=? AND delivery_id=?").get(botId, deliveryId);
+    const row = db.prepare("SELECT room_id,member_id,state,content_sealed,content_hash,created_at,updated_at FROM ext_bot_inbox WHERE bot_id=? AND delivery_id=?").get(botId, deliveryId);
     if (!row) return null;
     const attempts = db.prepare("SELECT transport,status,created_at,updated_at FROM ext_bot_wake_attempts WHERE bot_id=? AND delivery_id=? ORDER BY id").all(botId, deliveryId);
-    return { deliveryId, status: row.state, createdAt: row.created_at, updatedAt: row.updated_at, attempts };
+    const reply = db.prepare("SELECT content_sealed,content_hash,final_state FROM ext_bot_inbox_replies WHERE bot_id=? AND delivery_id=?").get(botId, deliveryId);
+    let content = "";
+    try { content = privateStore.unseal(row.content_sealed); } catch { content = ""; }
+    if (content && digest(content) !== row.content_hash) throw new Error("Inbox delivery integrity failure");
+    let replyContent = "";
+    if (reply) {
+      replyContent = privateStore.unseal(reply.content_sealed);
+      if (digest(replyContent) !== reply.content_hash) throw new Error("Inbox reply integrity failure");
+    }
+    return {
+      deliveryId,
+      status: row.state,
+      roomId: row.room_id,
+      memberId: row.member_id,
+      channel: isDirectRoomId(row.room_id, botId) ? "direct" : "room",
+      content,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      attempts,
+      ...(reply ? { reply: replyContent, replyStatus: reply.final_state } : {}),
+    };
+  }
+  function findInboxDelivery(deliveryId) {
+    verify();
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(String(deliveryId || ""))) return null;
+    const rows = db.prepare("SELECT bot_id,delivery_id,room_id,state FROM ext_bot_inbox WHERE delivery_id=? ORDER BY updated_at DESC").all(deliveryId);
+    if (!rows.length) return null;
+    const direct = rows.find((row) => isDirectRoomId(row.room_id, row.bot_id)) || rows[0];
+    return { botId: direct.bot_id, deliveryId: direct.delivery_id, roomId: direct.room_id, status: direct.state };
+  }
+  function listDirectInbox(botId, { limit = 50 } = {}) {
+    verify();
+    if (!validBotId(botId)) throw new Error("Invalid external bot identity");
+    const cap = Math.max(1, Math.min(100, Number(limit) || 50));
+    const roomId = directRoomId(botId);
+    return db.prepare("SELECT delivery_id,state,content_sealed,content_hash,created_at,updated_at FROM ext_bot_inbox WHERE bot_id=? AND room_id=? ORDER BY created_at,delivery_id LIMIT ?").all(botId, roomId, cap).map((row) => {
+      const content = privateStore.unseal(row.content_sealed);
+      if (digest(content) !== row.content_hash) throw new Error("Inbox delivery integrity failure");
+      const reply = db.prepare("SELECT content_sealed,content_hash,final_state FROM ext_bot_inbox_replies WHERE bot_id=? AND delivery_id=?").get(botId, row.delivery_id);
+      let replyContent = "";
+      if (reply) {
+        replyContent = privateStore.unseal(reply.content_sealed);
+        if (digest(replyContent) !== reply.content_hash) throw new Error("Inbox reply integrity failure");
+      }
+      return {
+        deliveryId: row.delivery_id,
+        status: row.state,
+        content,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+        ...(reply ? { reply: replyContent, replyStatus: reply.final_state } : {}),
+      };
+    });
   }
   function pendingEvents(limit = 100) {
     verify();
@@ -980,5 +1073,5 @@ export function createExternalBotAuthority(privateStore, { now = () => Date.now(
     if (!previouslyProjected) markProjected(botId, eventId);
     return { projected: true, deduplicated: previouslyProjected };
   }
-  return { verify, bindRoomDb, transaction, createIdentity, setEnabled, publicStatus, listIdentities, latestInboxStates, setAgentGrant, reserveRequest, reserveCreationFingerprint, findRequest, findOwnerRequestByBot, issueEnrollment, bindEnrollment, bindSimpleEnrollment, canEnroll, enrollmentPhase, authenticate, resolveBotToken, setBotScopes, getBotScopes, isScopeAuthorized, heartbeatBot, startChallenge, completeChallenge, dueChallenges, privateBinding, revoke, setMember, member, startHumanChain, reserveDelivery, transitionDelivery, getDelivery, validateWakeSettings, setWakeSettings, wakeSettings, countSignal, queueInbox, beginInboxWake, finishInboxWake, requeueInboxWake, dueInboxWakes, claimInbox, claimInboxHash, advanceInbox, advanceInboxHash, prepareInboxReply, projectInboxReply, finishInboxReply, pendingInboxCount, inboxStatus, getRatePolicy, setRatePolicy, recordEvent, eventStatus, pendingEvents, pendingRoutes, claimRoute, routeAuthorityState, finishRoute, eventsForReconcile, projectEvent };
+  return { verify, bindRoomDb, transaction, createIdentity, setEnabled, publicStatus, listIdentities, latestInboxStates, setAgentGrant, reserveRequest, reserveCreationFingerprint, findRequest, findOwnerRequestByBot, issueEnrollment, bindEnrollment, bindSimpleEnrollment, canEnroll, enrollmentPhase, authenticate, resolveBotToken, setBotScopes, getBotScopes, isScopeAuthorized, heartbeatBot, startChallenge, completeChallenge, dueChallenges, privateBinding, revoke, setMember, member, ensureDirectMember, ensureSigningSecret, wakeSigningSecret, startHumanChain, reserveDelivery, transitionDelivery, getDelivery, validateWakeSettings, setWakeSettings, wakeSettings, countSignal, queueInbox, beginInboxWake, finishInboxWake, requeueInboxWake, dueInboxWakes, claimInbox, claimInboxHash, advanceInbox, advanceInboxHash, prepareInboxReply, projectInboxReply, finishInboxReply, pendingInboxCount, inboxStatus, findInboxDelivery, listDirectInbox, getRatePolicy, setRatePolicy, recordEvent, eventStatus, pendingEvents, pendingRoutes, claimRoute, routeAuthorityState, finishRoute, eventsForReconcile, projectEvent };
 }

@@ -2225,7 +2225,10 @@ export function createUiRouter({
         authority.bindRoomDb?.(roomService.uiDb);
         const adapter = adapterModule.createPrivateExternalBotAdapter({ authority, config,
           getOwnerId: () => roomService.getOwnerProfile()?.ownerId || "", getDeviceId: () => String(config?.state?.deviceId || ""),
-          getBotStore, isCurrentMember: roomService.isExternalBotMember, post: externalBotPost, sendMail: externalBotSendMail,
+          getBotStore, isCurrentMember: (input) => {
+            if (String(input?.roomId || "").startsWith("direct_")) return Boolean(authority.member(input.roomId, input.botId)?.member_id === input.memberId);
+            return roomService.isExternalBotMember(input);
+          }, post: externalBotPost, sendMail: externalBotSendMail,
           projectMessage: async () => { throw new Error("Legacy external projection is unavailable"); } });
         externalBotHandler = routerModule.createExternalBotHttpHandler({ adapter, readJsonBody,
           sendJson: (res, status, payload) => sendJson(res, status, payload, SECURITY_HEADERS), allowLegacyEvents: false });

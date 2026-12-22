@@ -34,7 +34,15 @@ const SAMPLE_PROPS = {
   rooms: [{ id: "room_1", title: "测试1", memberCount: 3, cwd: "C:/repo" }],
   bots: [
     { botId: "bot_local", name: "Helper", defaultEngine: "codex", enabled: true },
-    { botId: "bot_ext", name: "Outside", runtimeKind: "external", description: "Remote bot" },
+    {
+      botId: "bot_ext",
+      name: "Outside",
+      runtimeKind: "external",
+      description: "Remote bot",
+      source: "Grok Bot",
+      avatar: "https://example.test/atagrok.png",
+      contactTransports: [{ type: "webhook", address: "https://bot.example/wake" }],
+    },
   ],
   engines: [
     { engine: "antigravity", available: true },
@@ -86,8 +94,14 @@ test("renderDesktopContactDetailMarkup renders clean profile cards for each cont
 
   const extBotHtml = renderDesktopContactDetailMarkup({ ...SAMPLE_PROPS, selectedContactKey: "bot:bot_ext" });
   assert.match(extBotHtml, /Outside/);
+  assert.match(extBotHtml, /https:\/\/example\.test\/atagrok\.png/);
+  assert.match(extBotHtml, /Grok Bot · Webhook/);
+  assert.match(extBotHtml, /https:\/\/bot\.example\/wake/);
   assert.match(extBotHtml, /Remote bot/);
-  assert.doesNotMatch(extBotHtml, /data-action="(?:chat-bot|edit-bot)"/);
+  assert.match(extBotHtml, /data-action="chat-bot" data-bot-id="bot_ext"/);
+  assert.match(extBotHtml, /data-action="open-external-bot-details" data-bot-id="bot_ext"/);
+  assert.doesNotMatch(extBotHtml, /data-action="edit-bot"/);
+  assert.doesNotMatch(extBotHtml, /receiver-bearer|signingSecret|Bearer /);
 
   const readyEngineHtml = renderDesktopContactDetailMarkup({ ...SAMPLE_PROPS, selectedContactKey: "engine:gemini" });
   assert.match(readyEngineHtml, /Gemini CLI/);
@@ -128,11 +142,28 @@ test("renderMobileContactsTabMarkup keeps disabled bot and external bot rows sel
     ...SAMPLE_PROPS,
     bots: [
       { botId: "bot_off", name: "OfflineBot", defaultEngine: "codex", enabled: false },
-      { botId: "bot_ext", name: "Outside", runtimeKind: "external", description: "Remote bot" },
+      {
+        botId: "bot_ext",
+        name: "AtaGrok",
+        runtimeKind: "external",
+        description: "Remote bot",
+        source: "Grok Bot",
+        avatar: "https://example.test/atagrok.png",
+        contactTransports: [
+          { type: "email", address: "ata@example.test" },
+          { type: "signal_poll", address: "/api/external-bots/signal" },
+        ],
+      },
     ],
   });
   assert.match(html, /data-contact-key="bot:bot_off"><button type="button" class="mobile-contact-main-btn" data-action="select-contact" data-bot-id="bot_off">/);
-  assert.match(html, /role="button" tabindex="0" class="mobile-contact-row is-split" data-contact-key="bot:bot_ext"/);
+  assert.match(html, /data-contact-key="bot:bot_ext"/);
+  assert.match(html, /AtaGrok/);
+  assert.match(html, /https:\/\/example\.test\/atagrok\.png/);
+  assert.match(html, /Grok Bot · Email · Signal polling|Grok Bot · Email · Signal Poll/);
+  assert.match(html, /ata@example\.test/);
+  assert.match(html, /\/api\/external-bots\/signal/);
+  assert.match(html, /data-action="chat-bot" data-bot-id="bot_ext"/);
   assert.doesNotMatch(html, /data-contact-key="tpl:tpl_1"/);
   assert.match(html, /data-contacts-bottom-create="1"[\s\S]*data-action="create-bot"/);
 });

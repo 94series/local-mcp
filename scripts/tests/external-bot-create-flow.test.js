@@ -111,7 +111,7 @@ test("external Bot creation keeps one-time guide private and stops on uncertain 
     await page.locator('[data-action="open-bot-manager"]').first().click();
     await page.locator('#bot-manager-modal').waitFor({ state: "visible" });
     const detailLoaded = page.waitForResponse((response) => response.url().endsWith("/api/ui/bots/remote-1/external") && response.request().method() === "GET");
-    await page.locator('[data-action="open-external-bot-details"]').click();
+    await page.locator('#bot-manager-modal [data-action="open-external-bot-details"]').click();
     await detailLoaded;
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     await page.locator('#bot-manager-modal [data-action="external-bot-reset"]').waitFor({ state: "visible" });

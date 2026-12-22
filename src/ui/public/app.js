@@ -202,6 +202,7 @@ import {
   renderMobileMeTabMarkup,
   renderMobileQuickAddPopoverMarkup,
   resolveSelectedContactKey,
+  resolveExternalBotContactFields,
   sortBotsByRecent,
   renderDeviceTypeIconSvg,
   resolveDeviceIconKind,
@@ -3719,7 +3720,6 @@ async function openBotDirectChat(botId) {
   const id = String(botId || "").trim();
   if (!id) return;
   let bot = findBotById(id);
-  if (bot?.runtimeKind === "external") return;
   if (!bot) {
     try {
       const res = await apiFetch(`/api/ui/bots/${encodeURIComponent(id)}`);
@@ -3733,7 +3733,6 @@ async function openBotDirectChat(botId) {
       return;
     }
   }
-  if (bot.runtimeKind === "external") return;
   if (bot.enabled === false) {
     pushToast(roomCopy().botUnavailable || "Bot is not ready", true);
     return;
@@ -3756,7 +3755,7 @@ async function openBotDirectChat(botId) {
   state.mobileQuickAddOpen = false;
 
   const rt = bot.runtime || {};
-  if (rt.engine && rt.sessionId) {
+  if (bot.runtimeKind !== "external" && rt.engine && rt.sessionId) {
     const sessionKey = `${rt.engine}:${rt.sessionId}`;
     await selectSessionById(sessionKey);
     focusComposerInputSoon();
@@ -3764,6 +3763,9 @@ async function openBotDirectChat(botId) {
   }
   state.selectedId = `${BOT_DRAFT_SESSION_PREFIX}${id}`;
   state.activeDetail = buildBotDraftSessionDetail(bot);
+  if (bot.runtimeKind === "external") {
+    void refreshExternalBotChatTimeline(id);
+  }
   state.stickyBottom = true;
   state.hasUnreadBelow = false;
   render();
@@ -3822,6 +3824,53 @@ function scheduleBotDraftSessionBindPoll(botId, deliveryId, draftSid, attempts =
   }, 1000);
 }
 
+function externalBotTimelineFromMessages(messages, botName) {
+  const timeline = [];
+  for (const item of Array.isArray(messages) ? messages : []) {
+    if (!item || typeof item.content !== "string") continue;
+    timeline.push({ kind: "user", seq: timeline.length + 1, text: item.content, time: item.createdAt ? new Date(item.createdAt).toISOString() : new Date().toISOString() });
+    if (typeof item.reply === "string" && item.reply) {
+      timeline.push({ kind: "assistant", seq: timeline.length + 1, text: item.reply, time: item.updatedAt ? new Date(item.updatedAt).toISOString() : new Date().toISOString(), senderAlias: botName || "" });
+    }
+  }
+  return timeline;
+}
+
+async function refreshExternalBotChatTimeline(botId) {
+  const draftSid = `${BOT_DRAFT_SESSION_PREFIX}${botId}`;
+  if (state.selectedId !== draftSid) return;
+  try {
+    const res = await apiFetch(`/api/ui/bots/${encodeURIComponent(botId)}/messages`);
+    if (state.selectedId !== draftSid || !res.ok) return;
+    const bot = findBotById(botId);
+    const timeline = externalBotTimelineFromMessages(res.data?.messages, bot?.name || botId);
+    if (state.activeDetail?.id === draftSid) {
+      const pending = ["queued", "waking", "claimed", "running"].includes(res.data?.messages?.at?.(-1)?.status);
+      state.activeDetail = { ...state.activeDetail, timeline, status: pending ? "running" : "ready" };
+      patchLiveRegions({ timelineChanged: true });
+    }
+  } catch {}
+}
+
+function scheduleExternalBotChatPoll(botId, deliveryId, draftSid, attempts = 0) {
+  stopBotDraftSessionPoll();
+  if (attempts >= 40 || state.selectedId !== draftSid) return;
+  botDraftPollTimer = setTimeout(async () => {
+    if (state.selectedId !== draftSid) return;
+    try {
+      const recRes = deliveryId ? await apiFetch(`/api/ui/bots/${encodeURIComponent(botId)}/deliveries/${encodeURIComponent(deliveryId)}`) : null;
+      await refreshExternalBotChatTimeline(botId);
+      const status = recRes?.data?.status;
+      if (status === "done" || status === "failed") {
+        if (status === "failed") pushToast(roomCopy().botChatFailed || "Message did not complete; check the session", true);
+        void refreshBotList();
+        return;
+      }
+    } catch {}
+    scheduleExternalBotChatPoll(botId, deliveryId, draftSid, attempts + 1);
+  }, 1000);
+}
+
 async function submitBotDraftChat(botId, promptText) {
   const draftSid = `${BOT_DRAFT_SESSION_PREFIX}${botId}`;
   const detail = state.activeDetail;
@@ -3856,13 +3905,21 @@ async function submitBotDraftChat(botId, promptText) {
   patchComposerSendButton();
 
   try {
-    const res = await apiFetch(`/api/ui/bots/${encodeURIComponent(botId)}/session`, {
+    const endpoint = bot.runtimeKind === "external" ? "messages" : "session";
+    const res = await apiFetch(`/api/ui/bots/${encodeURIComponent(botId)}/${endpoint}`, {
       method: "POST",
       timeoutMs: HTTP_WRITE_TIMEOUT_MS,
       body: JSON.stringify({ content: prompt, deliveryId, cwd: bot.defaultCwd || "" }),
     });
     if (!res.ok || res.data?.ok === false) {
       throw new Error(res.data?.error || roomCopy().botChatFailed || "Message did not complete; check the session");
+    }
+    if (bot.runtimeKind === "external") {
+      await refreshExternalBotChatTimeline(botId);
+      scheduleExternalBotChatPoll(botId, deliveryId, draftSid, 0);
+      void refreshBotList();
+      focusComposerInputSoon();
+      return true;
     }
     const rt = res.data?.runtime || {};
     state.botList = state.botList.map((b) => (b.botId === botId ? { ...b, runtime: rt } : b));
@@ -18923,7 +18980,7 @@ function renderBotSidebarRowMarkup(bot, { inProjectGroup = false } = {}) {
   const cwdShort = !inProjectGroup && bot.defaultCwd ? shortPath(bot.defaultCwd) : "";
   const timeTs = Number(bot.lastActiveAt || bot.runtime?.lastInteraction || bot.updatedAt || bot.createdAt || 0);
   const timeText = timeTs > 0 ? formatCompactSidebarTime(new Date(timeTs).toISOString()) : "";
-  const action = isExternal ? "open-external-bot-details" : "chat-bot";
+  const action = "chat-bot";
   const selected = isBotChatRowSelected(bot);
   const rowCls = inProjectGroup ? "session-item is-bot-pinned is-bot-in-project" : "session-item is-bot-pinned";
   const dragAttrs = !inProjectGroup && !isExternal ? ` draggable="true" data-bot-drag-id="${esc(bot.botId)}"` : "";
@@ -18938,7 +18995,9 @@ function renderBotSidebarRowMarkup(bot, { inProjectGroup = false } = {}) {
               <div class="session-title" data-full-title="${esc(bot.name || bot.botId)}">${esc(bot.name || bot.botId)}</div>
             </span>
             <span class="session-item-top-right">
-              ${!isExternal ? `<button type="button" class="session-inline-action-btn" data-action="edit-bot" data-bot-id="${esc(bot.botId)}" title="${esc(c.botEdit || "Edit Bot")}" aria-label="${esc(c.botEdit || "Edit Bot")}">${ICONS.moreHorizontal}</button>` : ""}
+              ${isExternal
+                ? `<button type="button" class="session-inline-action-btn" data-action="open-external-bot-details" data-bot-id="${esc(bot.botId)}" title="${esc(c.externalBotDetails || "Details")}" aria-label="${esc(c.externalBotDetails || "Details")}">${ICONS.moreHorizontal}</button>`
+                : `<button type="button" class="session-inline-action-btn" data-action="edit-bot" data-bot-id="${esc(bot.botId)}" title="${esc(c.botEdit || "Edit Bot")}" aria-label="${esc(c.botEdit || "Edit Bot")}">${ICONS.moreHorizontal}</button>`}
               <span class="session-time">${esc(timeText || stateLabel)}</span>
             </span>
           </div>
@@ -28253,8 +28312,9 @@ function renderModalsMarkup() {
               showStateDot: true,
               copy: c,
             })}</span>`;
+            const externalContact = bot.runtimeKind === "external" ? resolveExternalBotContactFields(bot, c) : null;
             return bot.runtimeKind === "external"
-              ? `<div class="mobile-contact-row is-split">${avatarHtml}<span class="mobile-contact-body"><span class="mobile-contact-title">${esc(bot.name || bot.botId)}</span><span class="mobile-contact-meta">${esc(c.externalBotExternal || "External Bot")} · ${esc(stateLabel)}${bot.description ? ` · ${esc(bot.description)}` : ""}</span></span>${state.externalBotCaps ? `<button type="button" class="btn btn-compact" data-action="open-external-bot-details" data-bot-id="${esc(bot.botId)}">${esc(c.externalBotDetails)}</button>` : ""}</div>`
+              ? `<div class="mobile-contact-row is-split"><button type="button" class="mobile-contact-main-btn" data-action="chat-bot" data-bot-id="${esc(bot.botId)}" ${bot.enabled === false ? "disabled" : ""}>${avatarHtml}<span class="mobile-contact-body"><span class="mobile-contact-title">${esc(bot.name || bot.botId)}</span><span class="mobile-contact-meta">${esc(externalContact.sourceText)}</span>${externalContact.addressText ? `<span class="mobile-contact-meta mobile-contact-address">${esc(externalContact.addressText)}</span>` : ""}</span></button>${state.externalBotCaps ? `<button type="button" class="btn btn-compact" data-action="open-external-bot-details" data-bot-id="${esc(bot.botId)}">${esc(c.externalBotDetails)}</button>` : ""}</div>`
               : `<div class="mobile-contact-row is-split"><button type="button" class="mobile-contact-main-btn" data-action="chat-bot" data-bot-id="${esc(bot.botId)}" ${bot.enabled === false ? "disabled" : ""}>${avatarHtml}<span class="mobile-contact-body"><span class="mobile-contact-title">${esc(bot.name || bot.botId)}</span><span class="mobile-contact-meta">${esc(bot.enabled === false ? c.botUnavailable || "Bot is not ready" : bot.defaultEngine ? engineLabel(bot.defaultEngine) : "Bot")} · ${esc(stateLabel)}</span></span></button><button type="button" class="btn btn-compact" data-action="edit-bot" data-bot-id="${esc(bot.botId)}">${esc(c.botEdit || "Edit Bot")}</button></div>`;
           }).join("")}</div></div>
           <div class="modal-foot"><button type="button" class="btn btn-gold" data-action="create-bot">${esc(state.externalBotCaps ? `${c.botCreate} (${c.externalBotLocal})` : c.botCreate || "Create Bot")}</button>${state.externalBotCaps ? `<button type="button" class="btn" data-action="create-external-bot">${esc(c.externalBotCreate)}</button>` : ""}</div>`}

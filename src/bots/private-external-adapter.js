@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
 import { postExternalWebhook, validateWebhookUrl } from "./external-transport.js";
+import { DIRECT_MEMBER_ID, isDirectRoomId } from "./direct-inbox.js";
 import { deliverOutboundWebhook } from "../rooms/triggers.js";
 import { BOT_ALLOWED_SCOPES, BOT_LIFECYCLE_TOOLS } from "./scopes.js";
 import { normalizeBotAvatar } from "./avatar.js";
+import { normalizeContactSource, publicWakeTransports } from "./contact-profile.js";
 
 // Reference-only inbox wake is used by production. Legacy message callbacks
 // remain isolated and are not exposed by the production HTTP router.
@@ -54,6 +56,7 @@ export function createPrivateExternalBotAdapter({ authority, config, getOwnerId,
       JSON.stringify({ botId: bot.botId, enrollToken: enrollment.token }),
       `2. Read callbackToken (your exclusive bot Bearer token) and mcpUrl (${mcpUrl()}) from the response. Do not auto-recreate this bot if the response is lost; ask the owner to reset pairing.`,
       "3. Connect to mcpUrl with Authorization: Bearer <callbackToken>. On a wake, call bot_inbox_claim with deliveryId or without it for the next task; use a unique claimId and reuse it to retry. Call bot_heartbeat with deliveryId when starting, then call bot_reply. Send periodic heartbeats while online.",
+      "Webhook wakes keep Authorization: Bearer <bearer>. When the enrollment response includes signingSecret, also verify X-LocalMCP-Signature-256 as t=<unix>,v1=<hex HMAC-SHA256 of `${t}.${rawBody}`>.",
       ...(signal ? [`4. Poll ${base}/api/external-bots/signal/${signal} for the pending count.`] : []),
     ].join("\n");
     return { ok: true, bot, guide, expiresAt: enrollment.expiresAt };
@@ -85,8 +88,8 @@ export function createPrivateExternalBotAdapter({ authority, config, getOwnerId,
   async function createReferenceEnrollment(input = {}) {
     if (config?.state?.allowAgents === false) throw new Error("Agent capability is disabled");
     mcpUrl();
-    if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).some((key) => !["requestId", "name", "avatar", "description", "permissions", "transports", "defaultCwd", "soul", "memory"].includes(key)) ||
-        ["name", "description", "defaultCwd", "soul", "memory"].some((key) => input[key] !== undefined && typeof input[key] !== "string") ||
+    if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).some((key) => !["requestId", "name", "avatar", "description", "permissions", "transports", "defaultCwd", "soul", "memory", "source"].includes(key)) ||
+        ["name", "description", "defaultCwd", "soul", "memory", "source"].some((key) => input[key] !== undefined && typeof input[key] !== "string") ||
         (input.avatar !== undefined && typeof input.avatar !== "string" && (typeof input.avatar !== "object" || input.avatar === null || Array.isArray(input.avatar))) ||
         (input.permissions !== undefined && (!input.permissions || typeof input.permissions !== "object" || Array.isArray(input.permissions) || Object.keys(input.permissions).some((key) => key !== "tools")))) throw new Error("Invalid bot configuration");
     const name = String(input.name || "External Bot").trim();
@@ -94,6 +97,7 @@ export function createPrivateExternalBotAdapter({ authority, config, getOwnerId,
     const defaultCwd = String(input.defaultCwd || "").trim();
     const soul = String(input.soul || "");
     const memory = String(input.memory || "");
+    const source = normalizeContactSource(input.source);
     if (!name || name.length > 100 || description.length > 1000 || defaultCwd.length > 1024 || soul.length > 64000 || memory.length > 8000) throw new Error("Invalid bot profile");
     let avatar = "";
     try { avatar = normalizeBotAvatar(input.avatar); } catch { throw new Error("Invalid bot avatar"); }
@@ -104,7 +108,7 @@ export function createPrivateExternalBotAdapter({ authority, config, getOwnerId,
     if (typeof getBotStore !== "function") throw new Error("Bot store is unavailable");
     const context = identityContext();
     const reservation = authority.reserveRequest({ actor: "owner", requestId: input.requestId, name });
-    const configHash = createHash("sha256").update(JSON.stringify({ name, avatar, description, ...(defaultCwd ? { defaultCwd } : {}), ...(soul ? { soul } : {}), ...(memory ? { memory } : {}), tools: [...tools].sort(), transports })).digest("hex");
+    const configHash = createHash("sha256").update(JSON.stringify({ name, avatar, description, ...(defaultCwd ? { defaultCwd } : {}), ...(soul ? { soul } : {}), ...(memory ? { memory } : {}), ...(source ? { source } : {}), tools: [...tools].sort(), transports })).digest("hex");
     authority.reserveCreationFingerprint(reservation.botId, configHash);
     const store = await getBotStore();
     const identity = authority.publicStatus(reservation.botId);
@@ -112,7 +116,7 @@ export function createPrivateExternalBotAdapter({ authority, config, getOwnerId,
     else if (identity.ownerId !== context.ownerId || identity.homeDeviceId !== context.homeDeviceId || identity.name !== name) throw new Error("External bot request conflict");
     let bot = store.get(reservation.botId);
     if (!bot) {
-      bot = store.create({ botId: reservation.botId, ownerId: context.ownerId, homeDeviceId: context.homeDeviceId, name, avatar, description, defaultCwd, runtimeKind: "external" });
+      bot = store.create({ botId: reservation.botId, ownerId: context.ownerId, homeDeviceId: context.homeDeviceId, name, avatar, description, defaultCwd, runtimeKind: "external", source });
       if (soul) store.writeDocument(bot.botId, "SOUL.md", soul);
       if (memory) store.writeDocument(bot.botId, "MEMORY.md", memory);
     } else if (bot.runtimeKind !== "external" || bot.ownerId !== context.ownerId || bot.homeDeviceId !== context.homeDeviceId || bot.name !== name) {
@@ -169,7 +173,8 @@ export function createPrivateExternalBotAdapter({ authority, config, getOwnerId,
     if (!body?.webhookUrl && !body?.signingSecret) {
       const address = mcpUrl();
       const bound = authority.bindSimpleEnrollment(botId, body?.enrollToken);
-      return { ok: true, bot: authority.publicStatus(botId), callbackToken: bound.callbackToken, mcpUrl: address };
+      const signingSecret = authority.ensureSigningSecret(botId);
+      return { ok: true, bot: authority.publicStatus(botId), callbackToken: bound.callbackToken, mcpUrl: address, signingSecret, signatureHeader: "X-LocalMCP-Signature-256" };
     }
     if (!enableLegacy) throw new Error("Legacy external enrollment is disabled");
     const bound = authority.bindEnrollment({ botId, token: body?.enrollToken, agentId: body?.agentId, webhookUrl: body?.webhookUrl, signatureHeader: body?.signatureHeader, signingSecret: body?.signingSecret });
@@ -192,6 +197,10 @@ export function createPrivateExternalBotAdapter({ authority, config, getOwnerId,
     return { ok: true, bot: { ...bot, online }, external: { status: bot.status, online, tools: authority.getBotScopes(botId), transports: authority.wakeSettings(botId).map(({ type }) => type) } };
   }
   async function listBots() { return authority.listIdentities(); }
+  function contactTransports(botId) {
+    try { return publicWakeTransports(authority.wakeSettings(botId)); }
+    catch { return []; }
+  }
   function latestInboxStates() { return typeof authority.latestInboxStates === "function" ? authority.latestInboxStates() : new Map(); }
   function setMember(input) { return authority.setMember(input); }
   function capabilities() {
@@ -202,7 +211,7 @@ export function createPrivateExternalBotAdapter({ authority, config, getOwnerId,
   }
   function signalCount(token) {
     if (config?.state?.allowAgents === false) throw new Error("Agent capability is disabled");
-    return authority.countSignal(token, isCurrentMember);
+    return authority.countSignal(token, currentMember);
   }
   async function performInboxWake({ botId, roomId, memberId, deliveryId, content }) {
     const reservation = authority.queueInbox({ botId, roomId, memberId, deliveryId, content });
@@ -214,14 +223,17 @@ export function createPrivateExternalBotAdapter({ authority, config, getOwnerId,
     try {
       for (const transport of authority.wakeSettings(botId)) {
         if (controller.signal.aborted || closed || config?.state?.allowAgents === false) throw new Error("External wake cancelled");
-        if (isCurrentMember && !isCurrentMember({ botId, roomId, memberId })) throw new Error("External wake membership is unavailable");
+        if (!currentMember({ botId, roomId, memberId })) throw new Error("External wake membership is unavailable");
         const attempt = authority.beginInboxWake(botId, deliveryId, transport.type);
         if (!attempt) return { ok: true, deliveryId, status: authority.inboxStatus(botId, deliveryId)?.status || "unknown" };
         let ok = false;
         try {
           if (transport.type === "webhook") {
             const trigger = { enabled: true, triggerType: "webhook", config: { direction: "outbound", url: transport.url } };
-            const result = await deliverOutboundWebhook(trigger, { deliveryId }, { fetchFn: async (url, request) => post({ url, bearer: transport.bearer, payload: JSON.parse(request.body), signal: AbortSignal.any([request.signal, controller.signal]) }) });
+            const signing = typeof authority.wakeSigningSecret === "function" ? authority.wakeSigningSecret(botId) : null;
+            if (!signing && typeof authority.ensureSigningSecret === "function") authority.ensureSigningSecret(botId);
+            const wakeSecret = signing || (typeof authority.wakeSigningSecret === "function" ? authority.wakeSigningSecret(botId) : null);
+            const result = await deliverOutboundWebhook(trigger, { deliveryId }, { fetchFn: async (url, request) => post({ url, bearer: transport.bearer, secret: wakeSecret?.secret || "", signatureHeader: wakeSecret?.signatureHeader || "x-localmcp-signature-256", payload: JSON.parse(request.body), signal: AbortSignal.any([request.signal, controller.signal]) }) });
             ok = result.ok;
           } else if (transport.type === "email" && typeof sendMail === "function") {
             const isJson = transport.format === "json";
@@ -243,6 +255,22 @@ export function createPrivateExternalBotAdapter({ authority, config, getOwnerId,
       if (!active.size) inFlight.delete(botId);
     }
   }
+  function ensureDirectMember(botId) {
+    return authority.ensureDirectMember(botId);
+  }
+  function findInboxDelivery(deliveryId) {
+    return typeof authority.findInboxDelivery === "function" ? authority.findInboxDelivery(deliveryId) : null;
+  }
+  function listDirectInbox(botId, options) {
+    return typeof authority.listDirectInbox === "function" ? authority.listDirectInbox(botId, options) : [];
+  }
+  function currentMember(input) {
+    if (input && isDirectRoomId(input.roomId, input.botId)) {
+      return Boolean(authority.member(input.roomId, input.botId)?.member_id === (input.memberId || DIRECT_MEMBER_ID));
+    }
+    if (typeof isCurrentMember === "function") return Boolean(isCurrentMember(input));
+    return true;
+  }
   function wakeInbox(input) {
     const key = JSON.stringify([input?.botId, input?.deliveryId]);
     const active = waking.get(key);
@@ -256,7 +284,7 @@ export function createPrivateExternalBotAdapter({ authority, config, getOwnerId,
   }
   async function recoverInboxWakes() {
     if (closed || config?.state?.allowAgents === false) return;
-    for (const input of authority.dueInboxWakes(isCurrentMember)) {
+    for (const input of authority.dueInboxWakes(currentMember)) {
       if (closed || config?.state?.allowAgents === false) break;
       try { await wakeInbox(input); } catch { /* A later recovery may retry authorized deliveries. */ }
     }
@@ -355,5 +383,5 @@ export function createPrivateExternalBotAdapter({ authority, config, getOwnerId,
   function close() { closed = true; clearInterval(retryTimer); clearInterval(inboxRetryTimer); for (const id of inFlight.keys()) cancel(id); }
   const guard = (fn) => (...args) => { if (closed) throw new Error("Private bot adapter is closed"); return fn(...args); };
   const legacyGuard = (fn) => guard((...args) => { if (!enableLegacy) throw new Error("Legacy external delivery is disabled"); return fn(...args); });
-  return { isAuthorityReady: () => !closed, capabilities: guard(capabilities), signalCount: guard(signalCount), createEnrollment: legacyGuard(createEnrollment), createReferenceEnrollment: guard(createReferenceEnrollment), reset: legacyGuard(reset), resetReference: guard(resetReference), challenge: legacyGuard(challenge), enroll: guard(enroll), revoke: guard(revoke), getBot: guard(getBot), status: guard(status), listBots: guard(listBots), latestInboxStates: guard(latestInboxStates), setMember: guard(setMember), wakeInbox: guard(wakeInbox), recoverInboxWakes: guard(recoverInboxWakes), inboxStatus: guard((botId, deliveryId) => authority.inboxStatus(botId, deliveryId)), authenticatesEnrollment: guard(authenticatesEnrollment), authenticatesEvent: legacyGuard(authenticatesEvent), getRatePolicy: legacyGuard(getRatePolicy), setRatePolicy: legacyGuard(setRatePolicy), deliver: legacyGuard(deliver), acceptEvent: legacyGuard(acceptEvent), reconcileEvents: legacyGuard(reconcileEvents), close };
+  return { isAuthorityReady: () => !closed, capabilities: guard(capabilities), signalCount: guard(signalCount), createEnrollment: legacyGuard(createEnrollment), createReferenceEnrollment: guard(createReferenceEnrollment), reset: legacyGuard(reset), resetReference: guard(resetReference), challenge: legacyGuard(challenge), enroll: guard(enroll), revoke: guard(revoke), getBot: guard(getBot), status: guard(status), listBots: guard(listBots), contactTransports: guard(contactTransports), latestInboxStates: guard(latestInboxStates), setMember: guard(setMember), ensureDirectMember: guard(ensureDirectMember), wakeInbox: guard(wakeInbox), recoverInboxWakes: guard(recoverInboxWakes), inboxStatus: guard((botId, deliveryId) => authority.inboxStatus(botId, deliveryId)), findInboxDelivery: guard(findInboxDelivery), listDirectInbox: guard(listDirectInbox), authenticatesEnrollment: guard(authenticatesEnrollment), authenticatesEvent: legacyGuard(authenticatesEvent), getRatePolicy: legacyGuard(getRatePolicy), setRatePolicy: legacyGuard(setRatePolicy), deliver: legacyGuard(deliver), acceptEvent: legacyGuard(acceptEvent), reconcileEvents: legacyGuard(reconcileEvents), close };
 }

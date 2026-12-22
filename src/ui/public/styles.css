@@ -14827,6 +14827,10 @@ html.dark [data-member-tone="5"] {
   white-space: nowrap;
 }
 
+.mobile-contact-address {
+  font-size: 13px;
+}
+
 .me-identity-card,
 .me-policy-card,
 .me-prefs-card,
