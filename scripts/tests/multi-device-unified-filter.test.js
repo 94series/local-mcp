@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import test from "node:test";
 
@@ -405,4 +406,13 @@ test("renderPairedDevicesSectionMarkup houses low-frequency ops and protects act
   assert.match(html, /Read-only/);
   assert.match(html, /14 ms/);
   assert.match(html, /data-action="open-peers-modal"/);
+});
+
+test("filter-device-option active checkbox applies gold fill and border for dark/light contrast", () => {
+  const css = readFileSync(new URL("../../src/ui/public/styles.css", import.meta.url), "utf8");
+  const ruleRe = /\.filter-device-option\.is-active\s+\.combo-check\s*\{([^}]*)\}/;
+  const match = css.match(ruleRe);
+  assert.ok(match, "missing .filter-device-option.is-active .combo-check rule in styles.css");
+  assert.match(match[1], /background\s*:\s*var\(--gold\)/);
+  assert.match(match[1], /border-color\s*:\s*var\(--gold\)/);
 });

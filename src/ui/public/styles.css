@@ -10084,7 +10084,8 @@ html.dark .toast-item.is-error {
   transition: background-color 100ms linear, border-color 100ms linear;
 }
 
-.combo-item.is-active .combo-check {
+.combo-item.is-active .combo-check,
+.filter-device-option.is-active .combo-check {
   background: var(--gold);
   border-color: var(--gold);
 }
