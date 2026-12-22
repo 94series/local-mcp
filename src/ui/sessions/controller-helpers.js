@@ -779,7 +779,12 @@ export function resolveSessionTaskCalibration(agentHub, scheduleTaskInspectRecon
       } else {
         effStatus = rawUiStatus;
         showPendingPermission = authTask.status === "input_required";
-        if (authTask.engine === "antigravity" || authTask.transport === "dsh_http") {
+        if (
+          authTask.engine === "antigravity" ||
+          authTask.transport === "dsh_http" ||
+          authTask.transport === "opencode_http" ||
+          authTask.transport === "mimo_http"
+        ) {
           scheduleTaskInspectReconcile(authTask);
         }
       }

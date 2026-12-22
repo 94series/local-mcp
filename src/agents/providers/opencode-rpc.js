@@ -8,7 +8,91 @@ import { detectQuotaSignal, formatQuotaSystemMessage, formatUnverifiedResultMess
 import { createTaskDiskLogger } from "../task-log.js";
 
 const SERVER_START_TIMEOUT_MS = 12_000;
+const WATCHDOG_INTERVAL_MS = 3_000;
+const SSE_IDLE_GRACE_MS = 1_500;
+const ORPHAN_IDLE_MIN_AGE_MS = 15_000;
 const URL_LINE_RE = /(https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d+)/i;
+const NON_TERMINAL_FINISH_REASONS = new Set(["tool-calls", "tool_calls", "unknown", "other"]);
+
+function normalizeDirKey(cwd) {
+  const clean = String(cwd || "").trim();
+  if (!clean) return "";
+  return os.platform() === "win32" ? clean.toLowerCase() : clean;
+}
+
+function isTerminalFinishReason(reason) {
+  const clean = String(reason || "").trim().toLowerCase();
+  if (!clean) return false;
+  return !NON_TERMINAL_FINISH_REASONS.has(clean);
+}
+
+function extractTextFromParts(parts) {
+  if (!Array.isArray(parts)) return "";
+  const chunks = [];
+  for (const part of parts) {
+    if (part && typeof part === "object" && part.type === "text" && typeof part.text === "string" && part.text) {
+      chunks.push(part.text);
+    }
+  }
+  return chunks.join("");
+}
+
+function summarizeSessionMessage(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const info = raw.info && typeof raw.info === "object" ? raw.info : raw;
+  const parts = Array.isArray(raw.parts) ? raw.parts : Array.isArray(info.parts) ? info.parts : [];
+  const role = String(info.role || "").trim().toLowerCase();
+  const finish = String(info.finish || "").trim();
+  const createdMs = Number(info.time?.created || info.createdAt || 0) || 0;
+  const completedMs = Number(info.time?.completed || info.completedAt || 0) || 0;
+  const errorMessage = sanitizeSensitiveText(
+    String(info.error?.data?.message || info.error?.message || info.error?.name || "")
+  ).trim();
+  const text = sanitizeSensitiveText(extractTextFromParts(parts)).trim();
+
+  let hasPendingTool = false;
+  let hasTerminalStepFinish = false;
+  for (const part of parts) {
+    if (!part || typeof part !== "object") continue;
+    if (part.type === "tool") {
+      const st = String(part.state?.status || "").trim().toLowerCase();
+      if (st === "pending" || st === "running") hasPendingTool = true;
+    } else if (part.type === "step-finish" && isTerminalFinishReason(part.reason)) {
+      hasTerminalStepFinish = true;
+    }
+  }
+
+  const isTerminal = Boolean(
+    !hasPendingTool &&
+      ((completedMs > 0 && isTerminalFinishReason(finish)) ||
+        (completedMs > 0 && !finish && Boolean(text || errorMessage)) ||
+        (hasTerminalStepFinish && (!finish || isTerminalFinishReason(finish))))
+  );
+
+  return {
+    id: String(info.id || "").trim(),
+    role,
+    finish,
+    createdMs,
+    completedMs,
+    errorMessage,
+    text,
+    isTerminal,
+  };
+}
+
+function findCompletedTurnMessage(messages, startedAtMs = 0) {
+  if (!Array.isArray(messages) || messages.length === 0) return null;
+  const cutoff = startedAtMs > 0 ? startedAtMs - 2_000 : 0;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const parsed = summarizeSessionMessage(messages[i]);
+    if (!parsed || parsed.role !== "assistant") continue;
+    const msgTime = Math.max(parsed.completedMs, parsed.createdMs);
+    if (cutoff > 0 && msgTime > 0 && msgTime < cutoff) continue;
+    if (parsed.isTerminal || parsed.errorMessage) return parsed;
+  }
+  return null;
+}
 
 function extractOpenCodeModel(model) {
   const clean = String(model || "").trim();
@@ -73,9 +157,10 @@ export function createOpenCodeRpcRuntime({
   const runFetch = typeof fetchImpl === "function" ? fetchImpl : fetch;
   const managedServers = new Map();
   const serverStartPromises = new Map();
-  let sseController = null;
-  let sseBaseUrl = "";
-  let sseTask = null;
+  const sseStreams = new Map();
+  const globalEventUnsupportedUrls = new Set();
+  let lastSseBaseUrl = "";
+  let watchdogTimer = null;
   let closing = false;
   let approvalHandler = typeof onApprovalRequired === "function" ? onApprovalRequired : null;
 
@@ -114,13 +199,30 @@ export function createOpenCodeRpcRuntime({
     approvalHandler = typeof fn === "function" ? fn : null;
   }
 
+  function clearRunGraceTimer(run) {
+    if (run?.completionGraceTimer) {
+      clearTimeout(run.completionGraceTimer);
+      run.completionGraceTimer = null;
+    }
+  }
+
+  function stopWatchdogIfIdle() {
+    if (activeRunsByTaskId.size === 0 && watchdogTimer) {
+      clearInterval(watchdogTimer);
+      watchdogTimer = null;
+    }
+  }
+
   function finishRun(run, patch = {}) {
     if (!run || run.settled) return;
     run.settled = true;
+    clearRunGraceTimer(run);
+    pendingPermissions.delete(run.taskId);
     activeRunsByTaskId.delete(run.taskId);
     if (run.sessionId && activeRunsBySessionId.get(run.sessionId) === run) {
       activeRunsBySessionId.delete(run.sessionId);
     }
+    stopWatchdogIfIdle();
     const summary = sanitizeSensitiveText(run.outputText || "").trim();
     const quota = patch.quota || (patch.error ? detectQuotaSignal(patch.error, { engine, model: run.store?.getTask?.(run.taskId)?.model, errorContext: true }) : null);
     const empty = (patch.status || "completed") === "completed" && !summary;
@@ -143,6 +245,220 @@ export function createOpenCodeRpcRuntime({
     run.settleResolve?.(status);
   }
 
+  async function queryServerSessionBusy(baseUrl, sessionId, cwd = "") {
+    const cleanUrl = String(baseUrl || "").replace(/\/+$/, "");
+    const cleanSid = String(sessionId || "").trim();
+    if (!cleanUrl || !cleanSid) return { ok: false, busy: null, statusType: "" };
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1_500);
+    timer.unref?.();
+    try {
+      const dirQuery = cwd ? `?directory=${encodeURIComponent(cwd)}` : "";
+      const res = await runFetch(`${cleanUrl}/session/status${dirQuery}`, {
+        method: "GET",
+        headers: {
+          accept: "application/json",
+          ...buildAuthHeaders(env),
+          ...(cwd ? { [directoryHeader]: cwd } : {}),
+        },
+        signal: controller.signal,
+      });
+      if (!res?.ok) return { ok: false, busy: null, statusType: "" };
+      const data = await res.json().catch(() => null);
+      if (!data || typeof data !== "object") return { ok: false, busy: null, statusType: "" };
+      const entry = data[cleanSid];
+      const stType = String(typeof entry === "string" ? entry : entry?.type || entry?.status || "").trim().toLowerCase();
+      if (stType === "busy" || stType === "running" || stType === "retry") {
+        return { ok: true, busy: true, statusType: stType };
+      }
+      return { ok: true, busy: false, statusType: stType || "idle" };
+    } catch {
+      return { ok: false, busy: null, statusType: "" };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function fetchLatestSessionMessages(baseUrl, sessionId, cwd = "", limit = 6) {
+    const cleanUrl = String(baseUrl || "").replace(/\/+$/, "");
+    const cleanSid = String(sessionId || "").trim();
+    if (!cleanUrl || !cleanSid) return { ok: false, messages: [] };
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2_500);
+    timer.unref?.();
+    try {
+      const params = new URLSearchParams();
+      if (cwd) params.set("directory", cwd);
+      if (limit > 0) params.set("limit", String(limit));
+      const qs = params.toString() ? `?${params.toString()}` : "";
+      const res = await runFetch(`${cleanUrl}/session/${encodeURIComponent(cleanSid)}/message${qs}`, {
+        method: "GET",
+        headers: {
+          accept: "application/json",
+          ...buildAuthHeaders(env),
+          ...(cwd ? { [directoryHeader]: cwd } : {}),
+        },
+        signal: controller.signal,
+      });
+      if (!res?.ok) return { ok: false, messages: [] };
+      const data = await res.json().catch(() => null);
+      const messages = Array.isArray(data)
+        ? data
+        : Array.isArray(data?.messages)
+        ? data.messages
+        : Array.isArray(data?.items)
+        ? data.items
+        : [];
+      return { ok: true, messages };
+    } catch {
+      return { ok: false, messages: [] };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  function appendRunText(run, text) {
+    const clean = sanitizeSensitiveText(text || "");
+    if (!clean || !run || run.settled) return;
+    run.outputText += clean;
+    run.store?.appendTaskOutput?.(run.taskId, clean);
+    run.diskLogger?.writeChunk?.("stdout", clean);
+  }
+
+  async function hydrateRunOutputFromServer(run) {
+    if (!run || run.settled) return null;
+    const msgRes = await fetchLatestSessionMessages(run.baseUrl, run.sessionId, run.cwd, 6);
+    if (!msgRes.ok) return null;
+    const completed = findCompletedTurnMessage(msgRes.messages, run.startedAtMs);
+    if (!completed) return null;
+    if (completed.text && !sanitizeSensitiveText(run.outputText || "").trim()) {
+      appendRunText(run, completed.text);
+    }
+    if (completed.errorMessage && !run.terminalErrorMessage) {
+      run.terminalErrorMessage = completed.errorMessage;
+    }
+    return completed;
+  }
+
+  async function settleRunFromIdle(run, statusMessage) {
+    if (!run || run.settled) return;
+    clearRunGraceTimer(run);
+    if (!sanitizeSensitiveText(run.outputText || "").trim()) {
+      await hydrateRunOutputFromServer(run);
+    }
+    if (run.settled) return;
+    if (run.terminalErrorMessage && !sanitizeSensitiveText(run.outputText || "").trim()) {
+      finishRun(run, {
+        status: "failed",
+        statusMessage: run.terminalErrorMessage,
+        error: { code: -32000, message: run.terminalErrorMessage },
+      });
+      return;
+    }
+    finishRun(run, { status: "completed", statusMessage: statusMessage || `${label} session completed` });
+  }
+
+  function scheduleCompletionGrace(run, reasonLabel) {
+    if (!run || run.settled) return;
+    run.sawTerminalMessage = true;
+    clearRunGraceTimer(run);
+    run.completionGraceTimer = setTimeout(() => {
+      run.completionGraceTimer = null;
+      if (!run.settled && !closing) {
+        void reconcileRun(run, { allowGraceFinish: true, reason: reasonLabel });
+      }
+    }, SSE_IDLE_GRACE_MS);
+    run.completionGraceTimer.unref?.();
+  }
+
+  async function reconcileRun(run, { allowGraceFinish = false, reason = "" } = {}) {
+    if (!run || run.settled || closing) return false;
+    if (pendingPermissions.has(run.taskId)) return false;
+    if (run.reconcileInFlight) {
+      return await run.reconcileInFlight;
+    }
+    const work = (async () => {
+      const statusRes = await queryServerSessionBusy(run.baseUrl, run.sessionId, run.cwd);
+      if (run.settled) return true;
+      if (statusRes.ok && statusRes.busy === true) {
+        return false;
+      }
+
+      const msgRes = await fetchLatestSessionMessages(run.baseUrl, run.sessionId, run.cwd, 6);
+      if (run.settled) return true;
+      if (msgRes.ok) {
+        const completed = findCompletedTurnMessage(msgRes.messages, run.startedAtMs);
+        if (completed) {
+          if (completed.text && !sanitizeSensitiveText(run.outputText || "").trim()) {
+            appendRunText(run, completed.text);
+          }
+          if (completed.errorMessage && !sanitizeSensitiveText(run.outputText || "").trim()) {
+            finishRun(run, {
+              status: "failed",
+              statusMessage: completed.errorMessage,
+              error: { code: -32000, message: completed.errorMessage },
+            });
+            return true;
+          }
+          if (completed.isTerminal) {
+            finishRun(run, {
+              status: "completed",
+              statusMessage: reason || `${label} session completed`,
+            });
+            return true;
+          }
+        }
+      }
+
+      if (
+        allowGraceFinish &&
+        (!statusRes.ok || statusRes.busy === false) &&
+        (run.sawTerminalMessage || Boolean(sanitizeSensitiveText(run.outputText || "").trim()))
+      ) {
+        await settleRunFromIdle(run, reason || `${label} session completed`);
+        return Boolean(run.settled);
+      }
+
+      return false;
+    })().finally(() => {
+      if (run.reconcileInFlight === work) {
+        run.reconcileInFlight = null;
+      }
+    });
+    run.reconcileInFlight = work;
+    return await work;
+  }
+
+  function hasLiveEventStream(baseUrl, cwd = "") {
+    const cleanUrl = String(baseUrl || "").replace(/\/+$/, "");
+    if (!cleanUrl) return false;
+    const globalEntry = sseStreams.get(`${cleanUrl}::global`);
+    if (globalEntry && !globalEntry.controller.signal.aborted) return true;
+    const dirEntry = sseStreams.get(`${cleanUrl}::dir::${normalizeDirKey(cwd)}`);
+    return Boolean(dirEntry && !dirEntry.controller.signal.aborted);
+  }
+
+  function ensureWatchdog() {
+    if (watchdogTimer || closing || activeRunsByTaskId.size === 0) return;
+    watchdogTimer = setInterval(() => {
+      if (closing || activeRunsByTaskId.size === 0) {
+        stopWatchdogIfIdle();
+        return;
+      }
+      const now = Date.now();
+      for (const run of Array.from(activeRunsByTaskId.values())) {
+        if (!run || run.settled) continue;
+        if (!hasLiveEventStream(run.baseUrl, run.cwd)) {
+          void ensureEventStream(run.baseUrl, run.cwd);
+        }
+        if (now - run.lastActivityAtMs >= WATCHDOG_INTERVAL_MS) {
+          void reconcileRun(run);
+        }
+      }
+    }, WATCHDOG_INTERVAL_MS);
+    watchdogTimer.unref?.();
+  }
+
   function handleSseEvent(rawEvent) {
     if (!rawEvent || typeof rawEvent !== "object") return;
     const evt = rawEvent.payload && typeof rawEvent.payload === "object" ? rawEvent.payload : rawEvent;
@@ -160,14 +476,14 @@ export function createOpenCodeRpcRuntime({
     ).trim();
     const run = sid ? activeRunsBySessionId.get(sid) : null;
     if (!run || run.settled) return;
+    run.lastActivityAtMs = Date.now();
 
     if (type === "message.part.delta" && typeof props.delta === "string") {
       if (props.field && props.field !== "text") return;
+      clearRunGraceTimer(run);
       const clean = sanitizeSensitiveText(props.delta);
       if (clean) {
-        run.outputText += clean;
-        run.store?.appendTaskOutput?.(run.taskId, clean);
-        run.diskLogger?.writeChunk?.("stdout", clean);
+        appendRunText(run, clean);
       }
       return;
     }
@@ -175,19 +491,54 @@ export function createOpenCodeRpcRuntime({
     if (type === "message.part.updated" && props.part && typeof props.part === "object") {
       const part = props.part;
       if (part.type === "text" && typeof part.text === "string") {
+        clearRunGraceTimer(run);
         const partId = String(part.id || "default");
         const prevLen = run.partLengths.get(partId) || 0;
         if (part.text.length > prevLen) {
           const delta = sanitizeSensitiveText(part.text.slice(prevLen));
           run.partLengths.set(partId, part.text.length);
           if (delta) {
-            run.outputText += delta;
-            run.store?.appendTaskOutput?.(run.taskId, delta);
-            run.diskLogger?.writeChunk?.("stdout", delta);
+            appendRunText(run, delta);
           }
         }
       } else if (part.type === "tool" && part.tool) {
+        const toolStatus = String(part.state?.status || "running").toLowerCase();
+        if (toolStatus === "pending" || toolStatus === "running") {
+          clearRunGraceTimer(run);
+        }
         run.diskLogger?.writeChunk?.("stdout", `[tool:${part.tool}] ${part.state?.status || "running"}\n`);
+      } else if (part.type === "step-finish") {
+        if (isTerminalFinishReason(part.reason)) {
+          scheduleCompletionGrace(run, `${label} step finished`);
+        } else if (part.reason) {
+          clearRunGraceTimer(run);
+        }
+      }
+      return;
+    }
+
+    if (type === "message.updated") {
+      const info = props.info && typeof props.info === "object" ? props.info : props;
+      if (String(info?.role || "").toLowerCase() === "assistant") {
+        const errMsg = sanitizeSensitiveText(
+          String(info.error?.data?.message || info.error?.message || info.error?.name || "")
+        ).trim();
+        if (errMsg) {
+          run.terminalErrorMessage = errMsg;
+          if (info.time?.completed) {
+            finishRun(run, {
+              status: "failed",
+              statusMessage: errMsg,
+              error: { code: -32000, message: errMsg },
+            });
+          }
+          return;
+        }
+        if (info.finish && !isTerminalFinishReason(info.finish)) {
+          clearRunGraceTimer(run);
+        } else if (info.time?.completed && isTerminalFinishReason(info.finish)) {
+          scheduleCompletionGrace(run, `${label} session completed`);
+        }
       }
       return;
     }
@@ -261,13 +612,22 @@ export function createOpenCodeRpcRuntime({
       return;
     }
 
-    if (type === "session.status" && props.status?.type === "idle") {
-      finishRun(run, { status: "completed", statusMessage: `${label} session completed` });
+    if (type === "session.status") {
+      const stType = String(
+        typeof props.status === "string" ? props.status : props.status?.type || props.status?.status || ""
+      )
+        .trim()
+        .toLowerCase();
+      if (stType === "idle") {
+        void settleRunFromIdle(run, `${label} session completed`);
+      } else if (stType === "busy" || stType === "running" || stType === "retry") {
+        clearRunGraceTimer(run);
+      }
       return;
     }
 
     if (type === "session.idle" || type === "session.execution.succeeded") {
-      finishRun(run, { status: "completed", statusMessage: `${label} session completed` });
+      void settleRunFromIdle(run, `${label} session completed`);
       return;
     }
 
@@ -292,45 +652,27 @@ export function createOpenCodeRpcRuntime({
     }
   }
 
-  async function ensureEventStream(baseUrl) {
-    const cleanUrl = String(baseUrl || "").replace(/\/+$/, "");
-    if (!cleanUrl || closing) return false;
-    if (sseBaseUrl === cleanUrl && sseController && !sseController.signal.aborted) {
-      return true;
+  function processSseBuffer(rawBuf) {
+    let buf = rawBuf.replace(/\r\n/g, "\n");
+    let idx;
+    while ((idx = buf.indexOf("\n\n")) !== -1) {
+      const block = buf.slice(0, idx);
+      buf = buf.slice(idx + 2);
+      const dataLines = block
+        .split("\n")
+        .filter((line) => line.startsWith("data:"))
+        .map((line) => line.slice(5).trim())
+        .join("\n");
+      if (!dataLines) continue;
+      try {
+        handleSseEvent(JSON.parse(dataLines));
+      } catch {}
     }
-    if (sseController) {
-      sseController.abort();
-      sseController = null;
-    }
+    return buf;
+  }
 
-    const controller = new AbortController();
-    sseController = controller;
-    sseBaseUrl = cleanUrl;
-
-    let res;
-    try {
-      res = await runFetch(`${cleanUrl}/event`, {
-        method: "GET",
-        headers: { accept: "text/event-stream", ...buildAuthHeaders(env) },
-        signal: controller.signal,
-      });
-    } catch {
-      if (sseController === controller) {
-        sseController = null;
-        sseBaseUrl = "";
-      }
-      return false;
-    }
-
-    if (!res?.ok || !res.body) {
-      if (sseController === controller) {
-        sseController = null;
-        sseBaseUrl = "";
-      }
-      return false;
-    }
-
-    sseTask = (async () => {
+  function startSseReader({ streamKey, cleanUrl, controller, res }) {
+    return (async () => {
       const reader = typeof res.body.getReader === "function" ? res.body.getReader() : null;
       const decoder = new TextDecoder();
       let buf = "";
@@ -339,41 +681,16 @@ export function createOpenCodeRpcRuntime({
           while (!controller.signal.aborted && !closing) {
             const { value, done } = await reader.read();
             if (done) break;
-            buf += decoder.decode(value, { stream: true });
-            let idx;
-            while ((idx = buf.indexOf("\n\n")) !== -1) {
-              const block = buf.slice(0, idx);
-              buf = buf.slice(idx + 2);
-              const dataLines = block
-                .split(/\r?\n/)
-                .filter((line) => line.startsWith("data:"))
-                .map((line) => line.slice(5).trim())
-                .join("\n");
-              if (!dataLines) continue;
-              try {
-                handleSseEvent(JSON.parse(dataLines));
-              } catch {}
-            }
+            buf = processSseBuffer(buf + decoder.decode(value, { stream: true }));
           }
         } else {
           for await (const chunk of res.body) {
             if (controller.signal.aborted || closing) break;
-            buf += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
-            let idx;
-            while ((idx = buf.indexOf("\n\n")) !== -1) {
-              const block = buf.slice(0, idx);
-              buf = buf.slice(idx + 2);
-              const dataLines = block
-                .split(/\r?\n/)
-                .filter((line) => line.startsWith("data:"))
-                .map((line) => line.slice(5).trim())
-                .join("\n");
-              if (!dataLines) continue;
-              try {
-                handleSseEvent(JSON.parse(dataLines));
-              } catch {}
-            }
+            buf = processSseBuffer(buf + (typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8")));
           }
+        }
+        if (buf.trim()) {
+          processSseBuffer(`${buf}\n\n`);
         }
       } catch {
         // Closed / aborted cleanly.
@@ -381,13 +698,86 @@ export function createOpenCodeRpcRuntime({
         try {
           reader?.releaseLock?.();
         } catch {}
-        if (sseController === controller) {
-          sseController = null;
-          sseBaseUrl = "";
+        const current = sseStreams.get(streamKey);
+        if (current?.controller === controller) {
+          sseStreams.delete(streamKey);
+        }
+        if (!closing && !controller.signal.aborted) {
+          for (const run of Array.from(activeRunsByTaskId.values())) {
+            if (!run.settled && run.baseUrl === cleanUrl) {
+              void reconcileRun(run);
+            }
+          }
+          ensureWatchdog();
         }
       }
     })();
-    return true;
+  }
+
+  async function openSseStream(streamKey, cleanUrl, url, extraHeaders = {}, isGlobal = false, cwd = "") {
+    const controller = new AbortController();
+    let res;
+    try {
+      res = await runFetch(url, {
+        method: "GET",
+        headers: { accept: "text/event-stream", ...buildAuthHeaders(env), ...extraHeaders },
+        signal: controller.signal,
+      });
+    } catch {
+      return { ok: false, status: 0, wrongContentType: false };
+    }
+    const contentType = String(res?.headers?.get?.("content-type") || "").toLowerCase();
+    const isEventStream = !contentType || contentType.includes("text/event-stream");
+    if (!res?.ok || !res.body || !isEventStream) {
+      try {
+        await res?.body?.cancel?.();
+      } catch {}
+      controller.abort();
+      return { ok: false, status: Number(res?.status || 0), wrongContentType: Boolean(res?.ok && !isEventStream) };
+    }
+    lastSseBaseUrl = cleanUrl;
+    const entry = { key: streamKey, baseUrl: cleanUrl, cwd, isGlobal, controller, task: null };
+    sseStreams.set(streamKey, entry);
+    entry.task = startSseReader({ streamKey, cleanUrl, controller, res });
+    return { ok: true, status: Number(res.status || 200), wrongContentType: false };
+  }
+
+  async function ensureEventStream(baseUrl, cwd = "") {
+    const cleanUrl = String(baseUrl || "").replace(/\/+$/, "");
+    const cleanCwd = String(cwd || "").trim();
+    if (!cleanUrl || closing) return false;
+
+    const globalKey = `${cleanUrl}::global`;
+    const existingGlobal = sseStreams.get(globalKey);
+    if (existingGlobal && !existingGlobal.controller.signal.aborted) {
+      return true;
+    }
+
+    if (!globalEventUnsupportedUrls.has(cleanUrl)) {
+      const globalRes = await openSseStream(globalKey, cleanUrl, `${cleanUrl}/global/event`, {}, true, "");
+      if (globalRes.ok) {
+        return true;
+      }
+      if (
+        globalRes.wrongContentType ||
+        globalRes.status === 404 ||
+        globalRes.status === 405 ||
+        globalRes.status === 501
+      ) {
+        globalEventUnsupportedUrls.add(cleanUrl);
+      }
+    }
+
+    const dirKey = `${cleanUrl}::dir::${normalizeDirKey(cleanCwd)}`;
+    const existingDir = sseStreams.get(dirKey);
+    if (existingDir && !existingDir.controller.signal.aborted) {
+      return true;
+    }
+
+    const dirQuery = cleanCwd ? `?directory=${encodeURIComponent(cleanCwd)}` : "";
+    const extraHeaders = cleanCwd ? { [directoryHeader]: cleanCwd } : {};
+    const dirRes = await openSseStream(dirKey, cleanUrl, `${cleanUrl}/event${dirQuery}`, extraHeaders, false, cleanCwd);
+    return dirRes.ok;
   }
 
   async function ensureServer({ bin, cwd, env: envOverride = null }) {
@@ -453,8 +843,22 @@ export function createOpenCodeRpcRuntime({
           state.exited = true;
           if (!settled) {
             finish(new Error(`${label} serve exited (${code ?? "null"}): ${sanitizeSensitiveText(combined).slice(0, 300)}`));
-          } else if (managedServers.get(envKey) === state) {
-            managedServers.delete(envKey);
+          } else {
+            if (managedServers.get(envKey) === state) {
+              managedServers.delete(envKey);
+            }
+            if (state.baseUrl) {
+              const exitMsg = `${label} serve exited unexpectedly (${code ?? "null"})`;
+              for (const run of Array.from(activeRunsByTaskId.values())) {
+                if (!run.settled && run.baseUrl === state.baseUrl) {
+                  finishRun(run, {
+                    status: "failed",
+                    statusMessage: exitMsg,
+                    error: { code: -32000, message: exitMsg },
+                  });
+                }
+              }
+            }
           }
         });
       });
@@ -594,8 +998,9 @@ export function createOpenCodeRpcRuntime({
     const settlePromise = new Promise((r) => {
       settleResolve = r;
     });
+    const nowMs = Date.now();
     const run = {
-      taskId: taskId || `${engine}_sse_${Date.now()}`,
+      taskId: taskId || `${engine}_sse_${nowMs}`,
       sessionId: sid,
       baseUrl: cleanUrl,
       cwd,
@@ -604,6 +1009,12 @@ export function createOpenCodeRpcRuntime({
       diskLogger,
       outputText: "",
       partLengths: new Map(),
+      startedAtMs: nowMs,
+      lastActivityAtMs: nowMs,
+      completionGraceTimer: null,
+      reconcileInFlight: null,
+      sawTerminalMessage: false,
+      terminalErrorMessage: "",
       settled: false,
       settleResolve,
       settlePromise,
@@ -611,7 +1022,7 @@ export function createOpenCodeRpcRuntime({
     activeRunsByTaskId.set(run.taskId, run);
     activeRunsBySessionId.set(sid, run);
 
-    await ensureEventStream(cleanUrl);
+    await ensureEventStream(cleanUrl, cwd);
 
     if (store && taskId) {
       store.updateTask(taskId, {
@@ -626,12 +1037,14 @@ export function createOpenCodeRpcRuntime({
       });
     }
 
+    let usedSyncMessageEndpoint = false;
     let msgRes = await runFetch(`${cleanUrl}/session/${encodeURIComponent(sid)}/prompt_async${dirQuery}`, {
       method: "POST",
       headers,
       body,
     });
     if (msgRes.status === 404 || msgRes.status === 405) {
+      usedSyncMessageEndpoint = true;
       msgRes = await runFetch(`${cleanUrl}/session/${encodeURIComponent(sid)}/message${dirQuery}`, {
         method: "POST",
         headers,
@@ -648,10 +1061,40 @@ export function createOpenCodeRpcRuntime({
       throw new Error(errText || `${label} prompt failed (HTTP ${msgRes.status}).`);
     }
 
+    if (usedSyncMessageEndpoint && !run.settled) {
+      const syncData = await msgRes.json().catch(() => null);
+      const parsed = summarizeSessionMessage(syncData);
+      if (parsed?.text && !sanitizeSensitiveText(run.outputText || "").trim()) {
+        appendRunText(run, parsed.text);
+      }
+      if (parsed?.errorMessage && !sanitizeSensitiveText(run.outputText || "").trim()) {
+        finishRun(run, {
+          status: "failed",
+          statusMessage: parsed.errorMessage,
+          error: { code: -32000, message: parsed.errorMessage },
+        });
+      } else if (parsed?.isTerminal || parsed?.text || sanitizeSensitiveText(run.outputText || "").trim()) {
+        finishRun(run, {
+          status: "completed",
+          statusMessage: `${label} session completed`,
+        });
+      }
+    }
+
+    if (!run.settled) {
+      ensureWatchdog();
+    }
+
+    const finalTaskStatus = run.settled ? store?.getTask?.(run.taskId)?.status || "completed" : "working";
     return {
       sessionId: sid,
-      status: run.settled ? "completed" : "working",
-      statusMessage: `${label} session active (${sid.slice(0, 8)})`,
+      status: finalTaskStatus,
+      statusMessage:
+        finalTaskStatus === "completed"
+          ? `${label} session completed`
+          : finalTaskStatus === "failed"
+          ? store?.getTask?.(run.taskId)?.statusMessage || `${label} session failed`
+          : `${label} session active (${sid.slice(0, 8)})`,
       remoteStopSupported: true,
       transport,
       foregroundVisible: !matchedServer,
@@ -682,44 +1125,94 @@ export function createOpenCodeRpcRuntime({
     }
     const run = activeRunsBySessionId.get(cleanSid);
     if (run && !run.settled) {
-      return {
-        status: "busy",
-        busy: true,
-        waiting: false,
-        taskId: run.taskId,
-        reason: `${label} SSE turn active`,
-      };
+      if (Date.now() - run.lastActivityAtMs >= WATCHDOG_INTERVAL_MS || !hasLiveEventStream(run.baseUrl, run.cwd)) {
+        await reconcileRun(run);
+      }
+      if (!run.settled) {
+        return {
+          status: "busy",
+          busy: true,
+          waiting: false,
+          taskId: run.taskId,
+          reason: `${label} SSE turn active`,
+        };
+      }
     }
-    const cleanUrl = String(baseUrl || sseBaseUrl || pickAnyActiveServerUrl() || "").replace(/\/+$/, "");
+    const cleanUrl = String(baseUrl || lastSseBaseUrl || pickAnyActiveServerUrl() || "").replace(/\/+$/, "");
     if (cleanUrl) {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 1500);
-      try {
-        const dirQuery = cwd ? `?directory=${encodeURIComponent(cwd)}` : "";
-        const res = await runFetch(`${cleanUrl}/session/status${dirQuery}`, {
-          method: "GET",
-          headers: {
-            accept: "application/json",
-            ...buildAuthHeaders(env),
-            ...(cwd ? { [directoryHeader]: cwd } : {}),
-          },
-          signal: controller.signal,
-        });
-        if (res?.ok) {
-          const data = await res.json().catch(() => null);
-          const entry = data && typeof data === "object" ? data[cleanSid] : null;
-          const stType = String(entry?.type || entry?.status || "").toLowerCase();
-          if (stType === "busy" || stType === "running" || stType === "retry") {
-            return { status: "busy", busy: true, waiting: false, reason: `${label} server status=${stType}` };
-          }
-        }
-      } catch {
-        // Ignore status endpoint mismatch on older OpenCode servers.
-      } finally {
-        clearTimeout(timer);
+      const statusRes = await queryServerSessionBusy(cleanUrl, cleanSid, cwd);
+      if (statusRes.ok && statusRes.busy === true) {
+        return { status: "busy", busy: true, waiting: false, reason: `${label} server status=${statusRes.statusType}` };
       }
     }
     return { status: "idle", busy: false, waiting: false };
+  }
+
+  async function reconcileTask(task, { baseUrl = "" } = {}) {
+    if (!task || typeof task !== "object") return null;
+    if (task.status === "completed" || task.status === "failed" || task.status === "cancelled") {
+      return null;
+    }
+    if (task.taskId && pendingPermissions.has(task.taskId)) {
+      return null;
+    }
+    const sid = String(task.sessionId || "").trim();
+    const run =
+      (task.taskId ? activeRunsByTaskId.get(task.taskId) : null) ||
+      (sid ? activeRunsBySessionId.get(sid) : null);
+    if (run && !run.settled) {
+      await reconcileRun(run);
+      return null;
+    }
+    if (!sid) return null;
+
+    const cleanUrl = String(baseUrl || lastSseBaseUrl || pickAnyActiveServerUrl() || "").replace(/\/+$/, "");
+    if (!cleanUrl) return null;
+    const effectiveCwd = String(task.cwd || "").trim();
+    const statusRes = await queryServerSessionBusy(cleanUrl, sid, effectiveCwd);
+    if (statusRes.ok && statusRes.busy === true) {
+      return null;
+    }
+
+    const startedAtMs = Date.parse(task.createdAt || task.lastUpdatedAt || "") || 0;
+    const msgRes = await fetchLatestSessionMessages(cleanUrl, sid, effectiveCwd, 6);
+    if (msgRes.ok) {
+      const completed = findCompletedTurnMessage(msgRes.messages, startedAtMs);
+      if (completed) {
+        if (completed.errorMessage && !completed.text) {
+          return {
+            status: "failed",
+            statusMessage: completed.errorMessage,
+            inputRequests: {},
+            sessionId: sid,
+            error: { code: -32000, message: completed.errorMessage },
+          };
+        }
+        if (completed.isTerminal) {
+          const summary = sanitizeSensitiveText(completed.text || "").trim() || `${label} turn completed.`;
+          return {
+            status: "completed",
+            statusMessage: `${label} session completed`,
+            inputRequests: {},
+            sessionId: sid,
+            result: { summary, sessionId: sid },
+          };
+        }
+      }
+    }
+
+    const updatedAtMs = Date.parse(task.lastUpdatedAt || task.createdAt || "") || 0;
+    if (statusRes.ok && statusRes.busy === false && updatedAtMs > 0 && Date.now() - updatedAtMs >= ORPHAN_IDLE_MIN_AGE_MS) {
+      return {
+        status: "completed",
+        statusMessage: `${label} session idle (reconciled)`,
+        inputRequests: {},
+        sessionId: sid,
+        result: { summary: `${label} session is idle.`, sessionId: sid },
+      };
+    }
+
+    return null;
   }
 
   async function respondToPermission({ taskId = "", sessionId = "", requestId = "", allow = false } = {}) {
@@ -755,6 +1248,7 @@ export function createOpenCodeRpcRuntime({
 
     const run = activeRunsByTaskId.get(pending.taskId);
     if (run && !run.settled && run.store) {
+      run.lastActivityAtMs = Date.now();
       run.store.updateTask(run.taskId, {
         status: "working",
         statusMessage: allow ? `Permission granted; continuing ${label} turn` : "Permission denied",
@@ -779,7 +1273,7 @@ export function createOpenCodeRpcRuntime({
     if (pending) {
       pendingPermissions.delete(pending.taskId);
     }
-    const cleanUrl = String(run?.baseUrl || baseUrl || sseBaseUrl || pickAnyActiveServerUrl() || "").replace(/\/+$/, "");
+    const cleanUrl = String(run?.baseUrl || baseUrl || lastSseBaseUrl || pickAnyActiveServerUrl() || "").replace(/\/+$/, "");
     const effectiveCwd = run?.cwd || cwd || "";
     const dirQuery = effectiveCwd ? `?directory=${encodeURIComponent(effectiveCwd)}` : "";
     let aborted = false;
@@ -805,17 +1299,25 @@ export function createOpenCodeRpcRuntime({
 
   async function close() {
     closing = true;
+    if (watchdogTimer) {
+      clearInterval(watchdogTimer);
+      watchdogTimer = null;
+    }
     for (const run of Array.from(activeRunsByTaskId.values())) {
       finishRun(run, { status: "cancelled", statusMessage: "Provider closed" });
     }
     pendingPermissions.clear();
-    if (sseController) {
-      sseController.abort();
-      sseController = null;
+    const streams = Array.from(sseStreams.values());
+    sseStreams.clear();
+    for (const entry of streams) {
+      try {
+        entry.controller.abort();
+      } catch {}
     }
-    if (sseTask) {
-      await sseTask.catch(() => {});
-      sseTask = null;
+    for (const entry of streams) {
+      if (entry.task) {
+        await entry.task.catch(() => {});
+      }
     }
     for (const srv of Array.from(managedServers.values())) {
       if (srv?.child?.pid && !srv.exited) {
@@ -837,6 +1339,7 @@ export function createOpenCodeRpcRuntime({
     dispatchPrompt,
     hasActiveSession,
     getSessionStatus,
+    reconcileTask,
     respondToPermission,
     abortTurn,
     close,

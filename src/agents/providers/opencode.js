@@ -790,7 +790,8 @@ export function createOpenCodeAdapter({
     },
     async inspect(task) {
       if (task?.transport === "opencode_http" && task?.remoteStopSupported) {
-        return null;
+        const baseUrl = rpcRuntime.getManagedUrl() || (await probeServerUrl());
+        return await rpcRuntime.reconcileTask(task, { baseUrl });
       }
       return await baseInspector(task);
     },

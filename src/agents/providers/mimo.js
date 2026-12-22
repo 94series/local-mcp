@@ -682,7 +682,8 @@ export function createMiMoAdapter({
     },
     async inspect(task) {
       if (task?.transport === "mimo_http" && task?.remoteStopSupported) {
-        return null;
+        const baseUrl = rpcRuntime.getManagedUrl() || (await probeServerUrl());
+        return await rpcRuntime.reconcileTask(task, { baseUrl });
       }
       return await baseInspector(task);
     },

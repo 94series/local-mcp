@@ -20,6 +20,7 @@ import { createCodexAdapter } from "../../src/agents/providers/codex.js";
 import { createDesktopIdeAdapter } from "../../src/agents/providers/desktop-ide.js";
 import { createDshAdapter } from "../../src/agents/providers/dsh.js";
 import { createOpenCodeAdapter } from "../../src/agents/providers/opencode.js";
+import { createOpenCodeRpcRuntime } from "../../src/agents/providers/opencode-rpc.js";
 import { createPiAdapter } from "../../src/agents/providers/pi.js";
 import {
   cancelZCodeAppServerTurn,
@@ -1184,4 +1185,505 @@ test("ZCode app-server exposes live turn status, supports mid-turn session/send 
   const trace = JSON.parse(await readFile(tracePath, "utf8"));
   assert.deepEqual(trace.sends, ["initial zcode task", "add unit tests too"]);
   assert.equal(trace.aborts, 1);
+});
+
+test("OpenCode /global/event multi-directory SSE with CRLF framing settles cleanly to idle", async (t) => {
+  const dir = await temporary(t);
+  const homeDir = path.join(dir, "home");
+  const projectDir = path.join(dir, "other-project");
+  await mkdir(projectDir, { recursive: true });
+  let globalSseRes = null;
+  let dirEventHits = 0;
+
+  const server = http.createServer(async (req, res) => {
+    const urlPath = (req.url || "").split("?")[0];
+    if (req.method === "GET" && (urlPath === "/session" || urlPath === "/global/health")) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify(urlPath === "/session" ? [] : { ok: true }));
+      return;
+    }
+    if (req.method === "GET" && urlPath === "/session/status") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({}));
+      return;
+    }
+    if (req.method === "GET" && urlPath === "/global/event") {
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
+      res.write(": connected\r\n\r\n");
+      globalSseRes = res;
+      return;
+    }
+    if (req.method === "GET" && urlPath === "/event") {
+      dirEventHits += 1;
+      res.writeHead(500);
+      res.end();
+      return;
+    }
+    let body = "";
+    for await (const ch of req) body += ch;
+    if (req.method === "POST" && urlPath === "/session") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ id: "ses_global_01" }));
+      return;
+    }
+    if (req.method === "POST" && urlPath.endsWith("/prompt_async")) {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  t.after(() => {
+    try { globalSseRes?.end(); } catch {}
+    return new Promise((r) => server.close(r));
+  });
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+  const opencode = createOpenCodeAdapter({ findBin: () => "", homeDir, serverUrls: [baseUrl], sse: true });
+  await opencode.refreshProbe();
+  const hub = createAgentHub({
+    baseDir: path.join(dir, "hub"),
+    defaultCwd: dir,
+    homeDir,
+    providers: new Map([["opencode", opencode]]),
+  });
+  t.after(() => hub.close());
+
+  const t1 = await hub.dispatchTask({ engine: "opencode", prompt: "hello from other project", cwd: projectDir });
+  assert.equal(t1.task.sessionId, "ses_global_01");
+  assert.equal(dirEventHits, 0);
+
+  globalSseRes.write(
+    `data: ${JSON.stringify({
+      directory: projectDir,
+      payload: { type: "message.part.delta", properties: { sessionID: "ses_global_01", delta: "global ok" } },
+    })}\r\n\r\n`
+  );
+  globalSseRes.write(
+    `data: ${JSON.stringify({
+      directory: projectDir,
+      payload: { type: "session.idle", properties: { sessionID: "ses_global_01" } },
+    })}\r\n\r\n`
+  );
+
+  for (let i = 0; i < 30; i += 1) {
+    if (hub.store.getTask(t1.task.taskId)?.status === "completed") break;
+    await delay(25);
+  }
+  const done = hub.store.getTask(t1.task.taskId);
+  assert.equal(done.status, "completed");
+  assert.equal(done.result?.summary, "global ok");
+
+  const st = await opencode.getSessionStatus("ses_global_01", { cwd: projectDir });
+  assert.equal(st.busy, false);
+  assert.equal(st.status, "idle");
+});
+
+test("OpenCode /event fallback sends directory query/header and keeps multiple directories subscribed", async (t) => {
+  const dir = await temporary(t);
+  const homeDir = path.join(dir, "home");
+  const dirA = path.join(dir, "proj-a");
+  const dirB = path.join(dir, "proj-b");
+  await mkdir(dirA, { recursive: true });
+  await mkdir(dirB, { recursive: true });
+
+  const sseByDir = new Map();
+  const seenHeaders = [];
+  let seq = 0;
+
+  const server = http.createServer(async (req, res) => {
+    const parsedUrl = new URL(req.url || "/", "http://127.0.0.1");
+    const urlPath = parsedUrl.pathname;
+    if (req.method === "GET" && (urlPath === "/session" || urlPath === "/global/health")) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify(urlPath === "/session" ? [] : { ok: true }));
+      return;
+    }
+    if (req.method === "GET" && urlPath === "/session/status") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({}));
+      return;
+    }
+    if (req.method === "GET" && urlPath === "/event") {
+      const qDir = parsedUrl.searchParams.get("directory") || "";
+      seenHeaders.push({ qDir, headerDir: req.headers["x-opencode-directory"] || "" });
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
+      res.write(": ok\n\n");
+      sseByDir.set(qDir, res);
+      return;
+    }
+    let body = "";
+    for await (const ch of req) body += ch;
+    if (req.method === "POST" && urlPath === "/session") {
+      seq += 1;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ id: `ses_dir_${seq}` }));
+      return;
+    }
+    if (req.method === "POST" && urlPath.endsWith("/prompt_async")) {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  t.after(() => {
+    for (const s of sseByDir.values()) {
+      try { s.end(); } catch {}
+    }
+    return new Promise((r) => server.close(r));
+  });
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+  const opencode = createOpenCodeAdapter({ findBin: () => "", homeDir, serverUrls: [baseUrl], sse: true });
+  await opencode.refreshProbe();
+  const hub = createAgentHub({
+    baseDir: path.join(dir, "hub"),
+    defaultCwd: dir,
+    homeDir,
+    providers: new Map([["opencode", opencode]]),
+  });
+  t.after(() => hub.close());
+
+  const tA = await hub.dispatchTask({ engine: "opencode", prompt: "turn A", cwd: dirA });
+  const tB = await hub.dispatchTask({ engine: "opencode", prompt: "turn B", cwd: dirB });
+  assert.equal(seenHeaders.length, 2);
+  assert.equal(path.basename(seenHeaders[0].qDir), "proj-a");
+  assert.equal(seenHeaders[0].headerDir, seenHeaders[0].qDir);
+  assert.equal(path.basename(seenHeaders[1].qDir), "proj-b");
+  assert.equal(seenHeaders[1].headerDir, seenHeaders[1].qDir);
+
+  const realDirA = seenHeaders[0].qDir;
+  const realDirB = seenHeaders[1].qDir;
+  sseByDir.get(realDirA).write(`data: ${JSON.stringify({ type: "message.part.delta", properties: { sessionID: tA.task.sessionId, delta: "reply A" } })}\n\n`);
+  sseByDir.get(realDirA).write(`data: ${JSON.stringify({ type: "session.status", properties: { sessionID: tA.task.sessionId, status: "idle" } })}\n\n`);
+  sseByDir.get(realDirB).write(`data: ${JSON.stringify({ type: "message.part.delta", properties: { sessionID: tB.task.sessionId, delta: "reply B" } })}\n\n`);
+  sseByDir.get(realDirB).write(`data: ${JSON.stringify({ type: "session.status", properties: { sessionID: tB.task.sessionId, status: { type: "idle" } } })}\n\n`);
+
+  for (let i = 0; i < 30; i += 1) {
+    if (
+      hub.store.getTask(tA.task.taskId)?.status === "completed" &&
+      hub.store.getTask(tB.task.taskId)?.status === "completed"
+    ) {
+      break;
+    }
+    await delay(25);
+  }
+  assert.equal(hub.store.getTask(tA.task.taskId).status, "completed");
+  assert.equal(hub.store.getTask(tA.task.taskId).result?.summary, "reply A");
+  assert.equal(hub.store.getTask(tB.task.taskId).status, "completed");
+  assert.equal(hub.store.getTask(tB.task.taskId).result?.summary, "reply B");
+});
+
+test("OpenCode missed SSE idle and orphaned working tasks reconcile via /session/status and /session/:id/message", async (t) => {
+  const dir = await temporary(t);
+  const homeDir = path.join(dir, "home");
+  let sseRes = null;
+  let turnDoneOnServer = false;
+
+  const server = http.createServer(async (req, res) => {
+    const parsedUrl = new URL(req.url || "/", "http://127.0.0.1");
+    const urlPath = parsedUrl.pathname;
+    if (req.method === "GET" && (urlPath === "/session" || urlPath === "/global/health")) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify(urlPath === "/session" ? [] : { ok: true }));
+      return;
+    }
+    if (req.method === "GET" && urlPath === "/session/status") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify(turnDoneOnServer ? {} : { ses_missed_sse: { type: "busy" } }));
+      return;
+    }
+    if (req.method === "GET" && urlPath === "/session/ses_missed_sse/message") {
+      const now = Date.now();
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify(
+          turnDoneOnServer
+            ? [
+                {
+                  info: {
+                    id: "msg_missed_final",
+                    sessionID: "ses_missed_sse",
+                    role: "assistant",
+                    finish: "stop",
+                    time: { created: now - 50, completed: now },
+                  },
+                  parts: [{ type: "text", text: "Recovered answer from OpenCode storage." }],
+                },
+              ]
+            : []
+        )
+      );
+      return;
+    }
+    if (req.method === "GET" && urlPath === "/session/ses_orphan_01/message") {
+      const now = Date.now();
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify([
+          {
+            info: {
+              id: "msg_orphan_final",
+              sessionID: "ses_orphan_01",
+              role: "assistant",
+              finish: "stop",
+              time: { created: now - 100, completed: now },
+            },
+            parts: [{ type: "text", text: "Orphaned task recovered cleanly." }],
+          },
+        ])
+      );
+      return;
+    }
+    if (req.method === "GET" && urlPath === "/global/event") {
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
+      res.write(": silent stream\n\n");
+      sseRes = res;
+      return;
+    }
+    let body = "";
+    for await (const ch of req) body += ch;
+    if (req.method === "POST" && urlPath === "/session") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ id: "ses_missed_sse" }));
+      return;
+    }
+    if (req.method === "POST" && urlPath.endsWith("/prompt_async")) {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  t.after(() => {
+    try { sseRes?.end(); } catch {}
+    return new Promise((r) => server.close(r));
+  });
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+  const opencode = createOpenCodeAdapter({ findBin: () => "", homeDir, serverUrls: [baseUrl], sse: true });
+  await opencode.refreshProbe();
+  const hub = createAgentHub({
+    baseDir: path.join(dir, "hub"),
+    defaultCwd: dir,
+    homeDir,
+    providers: new Map([["opencode", opencode]]),
+  });
+  t.after(() => hub.close());
+
+  const t1 = await hub.dispatchTask({ engine: "opencode", prompt: "silent sse turn", cwd: dir });
+  assert.equal(hub.store.getTask(t1.task.taskId).status, "working");
+
+  // While server reports busy, _refreshTask keeps task working.
+  await hub._refreshTask(t1.task.taskId);
+  assert.equal(hub.store.getTask(t1.task.taskId).status, "working");
+
+  // Server finishes turn without emitting any SSE event -> _refreshTask reconciles to completed & idle!
+  turnDoneOnServer = true;
+  const refreshed = await hub._refreshTask(t1.task.taskId);
+  assert.equal(refreshed.status, "completed");
+  assert.equal(refreshed.result?.summary, "Recovered answer from OpenCode storage.");
+  const st = await opencode.getSessionStatus("ses_missed_sse", { cwd: dir });
+  assert.equal(st.busy, false);
+  assert.equal(st.status, "idle");
+
+  // Orphaned working task (not in activeRunsByTaskId, e.g. persisted from before restart).
+  const orphan = hub.store.createTask({
+    engine: "opencode",
+    sessionId: "ses_orphan_01",
+    cwd: dir,
+    prompt: "old task before restart",
+    status: "working",
+    statusMessage: "OpenCode SSE session active (ses_orph)",
+    transport: "opencode_http",
+    remoteStopSupported: true,
+  });
+  const reconciledOrphan = await hub._refreshTask(orphan.taskId);
+  assert.equal(reconciledOrphan.status, "completed");
+  assert.equal(reconciledOrphan.result?.summary, "Orphaned task recovered cleanly.");
+});
+
+test("OpenCode message.updated ignores tool-calls finish and settles on terminal finish without session.idle", async (t) => {
+  const dir = await temporary(t);
+  const homeDir = path.join(dir, "home");
+  let sseRes = null;
+
+  const server = http.createServer(async (req, res) => {
+    const urlPath = (req.url || "").split("?")[0];
+    if (req.method === "GET" && (urlPath === "/session" || urlPath === "/global/health")) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify(urlPath === "/session" ? [] : { ok: true }));
+      return;
+    }
+    if (req.method === "GET" && urlPath === "/session/status") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({}));
+      return;
+    }
+    if (req.method === "GET" && urlPath === "/global/event") {
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
+      res.write(": ok\n\n");
+      sseRes = res;
+      return;
+    }
+    let body = "";
+    for await (const ch of req) body += ch;
+    if (req.method === "POST" && urlPath === "/session") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ id: "ses_grace_01" }));
+      return;
+    }
+    if (req.method === "POST" && urlPath.endsWith("/prompt_async")) {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  t.after(() => {
+    try { sseRes?.end(); } catch {}
+    return new Promise((r) => server.close(r));
+  });
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+  const opencode = createOpenCodeAdapter({ findBin: () => "", homeDir, serverUrls: [baseUrl], sse: true });
+  await opencode.refreshProbe();
+  const hub = createAgentHub({
+    baseDir: path.join(dir, "hub"),
+    defaultCwd: dir,
+    homeDir,
+    providers: new Map([["opencode", opencode]]),
+  });
+  t.after(() => hub.close());
+
+  const t1 = await hub.dispatchTask({ engine: "opencode", prompt: "multi-step tool turn", cwd: dir });
+  sseRes.write(`data: ${JSON.stringify({ type: "message.part.delta", properties: { sessionID: "ses_grace_01", delta: "step 1 " } })}\n\n`);
+  sseRes.write(
+    `data: ${JSON.stringify({
+      type: "message.updated",
+      properties: { info: { sessionID: "ses_grace_01", role: "assistant", finish: "tool-calls", time: { created: Date.now(), completed: Date.now() } } },
+    })}\n\n`
+  );
+  await delay(120);
+  assert.equal(hub.store.getTask(t1.task.taskId).status, "working");
+
+  sseRes.write(`data: ${JSON.stringify({ type: "message.part.delta", properties: { sessionID: "ses_grace_01", delta: "final answer" } })}\n\n`);
+  sseRes.write(
+    `data: ${JSON.stringify({
+      type: "message.updated",
+      properties: { info: { sessionID: "ses_grace_01", role: "assistant", finish: "stop", time: { created: Date.now(), completed: Date.now() } } },
+    })}\n\n`
+  );
+
+  for (let i = 0; i < 60; i += 1) {
+    if (hub.store.getTask(t1.task.taskId)?.status === "completed") break;
+    await delay(50);
+  }
+  const done = hub.store.getTask(t1.task.taskId);
+  assert.equal(done.status, "completed");
+  assert.equal(done.result?.summary, "step 1 final answer");
+});
+
+test("OpenCode synchronous /message fallback and managed serve exit settle active runs cleanly", async (t) => {
+  const dir = await temporary(t);
+  const homeDir = path.join(dir, "home");
+
+  const server = http.createServer(async (req, res) => {
+    const urlPath = (req.url || "").split("?")[0];
+    if (req.method === "GET" && (urlPath === "/session" || urlPath === "/global/health")) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify(urlPath === "/session" ? [] : { ok: true }));
+      return;
+    }
+    if (req.method === "GET" && urlPath === "/session/status") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({}));
+      return;
+    }
+    let body = "";
+    for await (const ch of req) body += ch;
+    if (req.method === "POST" && urlPath === "/session") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ id: "ses_sync_01" }));
+      return;
+    }
+    if (req.method === "POST" && urlPath.endsWith("/message")) {
+      const now = Date.now();
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          info: { id: "msg_sync_1", role: "assistant", finish: "stop", time: { created: now, completed: now } },
+          parts: [{ type: "text", text: "sync reply ok" }],
+        })
+      );
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  t.after(() => new Promise((r) => server.close(r)));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+  const opencode = createOpenCodeAdapter({ findBin: () => "", homeDir, serverUrls: [baseUrl], sse: true });
+  await opencode.refreshProbe();
+  const hub = createAgentHub({
+    baseDir: path.join(dir, "hub"),
+    defaultCwd: dir,
+    homeDir,
+    providers: new Map([["opencode", opencode]]),
+  });
+  t.after(() => hub.close());
+
+  const tSync = await hub.dispatchTask({ engine: "opencode", prompt: "sync fallback", cwd: dir });
+  assert.equal(hub.store.getTask(tSync.task.taskId).status, "completed");
+  assert.equal(hub.store.getTask(tSync.task.taskId).result?.summary, "sync reply ok");
+  assert.equal((await opencode.getSessionStatus("ses_sync_01", { cwd: dir })).busy, false);
+
+  // Managed serve exit settles active runs to failed instead of leaving them working forever.
+  const { EventEmitter } = await import("node:events");
+  let fakeChild = null;
+  const rpc = createOpenCodeRpcRuntime({
+    homeDir,
+    fetchImpl: async (url, init = {}) => {
+      const pathname = new URL(String(url)).pathname;
+      if (pathname === "/session" && init.method === "POST") {
+        return { ok: true, status: 200, json: async () => ({ id: "ses_crash_01" }) };
+      }
+      if (pathname.endsWith("/prompt_async")) {
+        return { ok: true, status: 204, text: async () => "" };
+      }
+      return { ok: false, status: 404, json: async () => ({}), text: async () => "" };
+    },
+    spawnServer: () => {
+      const child = new EventEmitter();
+      child.pid = 424242;
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      fakeChild = child;
+      setTimeout(() => child.stdout.emit("data", "OpenCode listening on http://127.0.0.1:49999\n"), 10);
+      return child;
+    },
+  });
+  t.after(() => rpc.close());
+
+  const managedUrl = await rpc.ensureServer({ bin: "opencode", cwd: dir });
+  assert.equal(managedUrl, "http://127.0.0.1:49999");
+
+  const crashTask = hub.store.createTask({ engine: "opencode", prompt: "will crash", cwd: dir });
+  await rpc.dispatchPrompt({ baseUrl: managedUrl, prompt: "will crash", cwd: dir, taskId: crashTask.taskId, store: hub.store });
+  assert.equal(rpc.hasActiveSession("ses_crash_01"), true);
+
+  fakeChild.emit("exit", 1);
+  assert.equal(rpc.hasActiveSession("ses_crash_01"), false);
+  assert.equal(hub.store.getTask(crashTask.taskId).status, "failed");
 });
