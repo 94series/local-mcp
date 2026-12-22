@@ -12550,7 +12550,9 @@ function patchDetailPaneOnly({ skipHistorySync = false } = {}) {
       } else if (!state.stickyBottom && savedAnchor) {
         restoreTimelineToSnapshot(timeline, savedAnchor, { forceAnchor: false });
       } else {
-        scheduleStickyBottomSettle({ persist: false, smooth: false, settleDelayMs: 180 });
+        timeline.__isUserTouching = false;
+        timeline.__lastUserInteractMs = 0;
+        scheduleStickyBottomSettle({ persist: false, smooth: false, settleDelayMs: 180, force: true });
       }
       updateScrollBottomPill();
     }
@@ -24390,6 +24392,13 @@ function didUserScrollAwayFromSticky(tl, refTop, refClientH = null, refScrollH =
   return curTop < refTop - 24 && distNow > STICKY_BOTTOM_LEAVE_THRESHOLD;
 }
 
+function isTimelineUserRecentlyInteracted(tl, windowMs = 1000, nowMs = nowPerfMs()) {
+  if (!tl) return false;
+  if (tl.__isUserTouching) return true;
+  const lastInteract = Number(tl.__lastUserInteractMs || 0);
+  return lastInteract > 0 && nowMs - lastInteract < windowMs;
+}
+
 function scheduleStickyBottomSettle({ persist = false, smooth = false, settleDelayMs = 150, force = false } = {}) {
   cancelStickyBottomSettle();
   const sid = state.selectedId;
@@ -24401,7 +24410,7 @@ function scheduleStickyBottomSettle({ persist = false, smooth = false, settleDel
     if (isOverlayDrawerActive() || isHorizontalSwipeActive || state.drawerTimelineLock) return;
     const tl = document.getElementById("timeline-region");
     if (!tl || !isElementLaidOut(tl)) return;
-    const userRecentlyInteracted = Boolean(tl.__isUserTouching) || nowPerfMs() - Number(tl.__lastUserInteractMs || 0) < 1000;
+    const userRecentlyInteracted = isTimelineUserRecentlyInteracted(tl, 1000);
     if (!force && userRecentlyInteracted) {
       cancelStickyBottomSettle();
       return;
@@ -24472,7 +24481,7 @@ function observeTimelineResize(tl) {
       lastObservedClientHeight = curCh;
       lastObservedScrollHeight = curSh;
       if (state.stickyBottom && !isOverlayDrawerActive() && !isHorizontalSwipeActive && !state.drawerTimelineLock) {
-        if (Boolean(liveTl.__isUserTouching) || nowPerfMs() - Number(liveTl.__lastUserInteractMs || 0) < 1000) {
+        if (isTimelineUserRecentlyInteracted(liveTl, 1000)) {
           updateScrollBottomPill();
           return;
         }
@@ -24616,7 +24625,7 @@ function bindTimelineScrollTracker() {
         state.drawerTimelineLock = null;
       }
       cancelPendingDrawerRestoreVerify();
-      const recentUserInteract = Boolean(tl.__isUserTouching) || now - Number(tl.__lastUserInteractMs || 0) < 1500;
+      const recentUserInteract = isTimelineUserRecentlyInteracted(tl, 1500, now);
       if (dist <= STICKY_BOTTOM_REENGAGE_THRESHOLD && !scrolledUp && !tl.__isUserTouching) {
         state.stickyBottom = true;
         state.hasUnreadBelow = false;
@@ -34279,6 +34288,11 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "scroll-bottom") {
+    const tl = document.getElementById("timeline-region");
+    if (tl) {
+      tl.__isUserTouching = false;
+      tl.__lastUserInteractMs = 0;
+    }
     scrollTimelineToBottom({ persist: true, smooth: true });
     return;
   }

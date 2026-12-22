@@ -153,3 +153,31 @@ test("session-stream computeSessionDeltaSignature tracks step variant/name and g
   stageChanged.timeline[0].isStageReply = true;
   assert.notEqual(computeSessionDeltaSignature(base), computeSessionDeltaSignature(stageChanged));
 });
+
+test("cold-boot timeline (<1s) with untouched __lastUserInteractMs does not block auto-scroll-to-bottom", () => {
+  const fnMatch = APP_JS.match(/function isTimelineUserRecentlyInteracted\([\s\S]*?\n\}/);
+  assert.ok(fnMatch, "expected isTimelineUserRecentlyInteracted helper in app.js");
+  const isRecentlyInteracted = new Function(
+    "nowPerfMs",
+    `${fnMatch[0]}; return isTimelineUserRecentlyInteracted;`
+  )(() => 320);
+
+  // Untouched timeline at performance.now() === 320ms (< 1000ms) must NOT be treated as recently interacted
+  assert.equal(isRecentlyInteracted({}, 1000, 320), false);
+  assert.equal(isRecentlyInteracted({ __lastUserInteractMs: 0, __isUserTouching: false }, 1000, 320), false);
+  // Real interaction (>0) within window or active touch must still block auto-scroll
+  assert.equal(isRecentlyInteracted({ __lastUserInteractMs: 250, __isUserTouching: false }, 1000, 320), true);
+  assert.equal(isRecentlyInteracted({ __lastUserInteractMs: 100, __isUserTouching: false }, 1000, 1200), false);
+  assert.equal(isRecentlyInteracted({ __lastUserInteractMs: 0, __isUserTouching: true }, 1000, 320), true);
+
+  assert.ok(
+    !APP_JS.includes("nowPerfMs() - Number(tl.__lastUserInteractMs || 0) < 1000") &&
+      !APP_JS.includes("nowPerfMs() - Number(liveTl.__lastUserInteractMs || 0) < 1000") &&
+      !APP_JS.includes("now - Number(tl.__lastUserInteractMs || 0) < 1500"),
+    "all three timeline interaction windows must guard lastInteract > 0 via isTimelineUserRecentlyInteracted"
+  );
+  assert.ok(APP_JS.includes("isTimelineUserRecentlyInteracted(tl, 1000)"));
+  assert.ok(APP_JS.includes("isTimelineUserRecentlyInteracted(liveTl, 1000)"));
+  assert.ok(APP_JS.includes("isTimelineUserRecentlyInteracted(tl, 1500, now)"));
+  assert.ok(APP_JS.includes("scheduleStickyBottomSettle({ persist: false, smooth: false, settleDelayMs: 180, force: true })"));
+});

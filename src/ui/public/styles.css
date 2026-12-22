@@ -1480,6 +1480,8 @@ button {
   opacity: 0.72;
   white-space: nowrap;
   flex-shrink: 0;
+  min-width: 30px;
+  text-align: right;
   font-variant-numeric: tabular-nums;
 }
 
@@ -19651,6 +19653,15 @@ html[data-embed-shell="desktop"] .filter-bar {
   }
 }
 
+.room-list-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 10px 0 16px;
+}
+
 .pinned-bots-head-actions {
   display: inline-flex;
   align-items: center;
@@ -20103,6 +20114,52 @@ html[data-embed-shell="desktop"] .filter-bar {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 13px;
+}
+
+/* Align session row meta columns: fixed engine column, compact preview snippet, right-aligned path & device badge */
+.session-item:not(.room-list-item) .session-meta-row > .session-engine-wrap {
+  display: contents;
+}
+
+.session-item:not(.room-list-item) .session-meta-row > .session-engine-wrap > .session-engine {
+  order: 1;
+  flex: 0 0 92px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.session-item:not(.room-list-item) .session-meta-row:not(:has(> .session-preview)) > .session-engine-wrap > .session-engine {
+  margin-right: auto;
+}
+
+.session-item:not(.room-list-item) .session-meta-row > .session-preview-sep {
+  order: 2;
+  flex-shrink: 0;
+}
+
+.session-item:not(.room-list-item) .session-meta-row > .session-preview {
+  order: 3;
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 7.5em;
+  margin-right: auto;
+}
+
+.session-item:not(.room-list-item) .session-meta-row > .session-meta-left {
+  order: 4;
+  flex: 0 2 auto;
+  max-width: 20%;
+  margin-left: 0;
+}
+
+.session-item:not(.room-list-item) .session-meta-row > .session-engine-wrap > .worktree-pill {
+  order: 5;
+  flex-shrink: 0;
+}
+
+.session-item:not(.room-list-item) .session-meta-row > .session-engine-wrap > .device-source-badge {
+  order: 6;
+  flex-shrink: 0;
 }
 
 .draft-device-picker {

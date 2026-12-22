@@ -1003,10 +1003,24 @@ async function createEverythingSession({
   artifactDir,
   allowedRoots,
 }) {
+  const isExplicitEnvHttp = Boolean(String(process.env.EVERYTHING_HTTP_URL || "").trim());
+  const pushdown = analyzeEverythingPushdown(rootDir, pattern, {
+    rootDirs,
+    keywords,
+    patternSpec,
+    fileType,
+    extensions,
+    skipDirs,
+  });
+  const query = pushdown.query;
+  const ipcDir = resolvePersistentEverythingDir(artifactDir);
+  const ipcExpectedSort = (sortBy === "mtime" || sortBy === "ctime" || sortBy === "size" || sortBy === "name")
+    ? sortBy
+    : null;
+
   let baseUrl = discoverLocalEverythingHttpUrl();
   let useLocalHttp = false;
   if (baseUrl) {
-    const isExplicitEnvHttp = Boolean(String(process.env.EVERYTHING_HTTP_URL || "").trim());
     const failedAt = !isExplicitEnvHttp ? (localHttpProbeFailureCache.get(baseUrl) || 0) : 0;
     if (failedAt && Date.now() - failedAt < LOCAL_HTTP_PROBE_FAIL_TTL_MS) {
       baseUrl = "";
@@ -1024,17 +1038,6 @@ async function createEverythingSession({
     }
   }
 
-  const pushdown = analyzeEverythingPushdown(rootDir, pattern, {
-    rootDirs,
-    keywords,
-    patternSpec,
-    fileType,
-    extensions,
-    skipDirs,
-  });
-  const query = pushdown.query;
-  const ipcDir = resolvePersistentEverythingDir(artifactDir);
-
   if (!useLocalHttp) {
     const probeIpc = await probeSystemEverythingIpc(ipcDir);
     if (probeIpc) {
@@ -1042,19 +1045,26 @@ async function createEverythingSession({
         engine: "everything",
         isIpc: true,
         pushdown,
-        engineSortedBy: null,
+        engineSortedBy: ipcExpectedSort,
         async fetchPage(pageOffset, pageCount) {
           return querySystemEverythingIpc({
             query,
             maxResults: pageCount,
             offset: pageOffset,
             fileType,
+            sortBy,
+            sortOrder,
             baseDir: ipcDir,
           });
         },
       };
     }
+  }
 
+  if (!useLocalHttp) {
+    if (process.env.LOCAL_MCP_ALLOW_EMBEDDED_EVERYTHING !== "1") {
+      return null;
+    }
     const embedded = await ensureEmbeddedEverythingServer({ artifactDir, allowedRoots });
     if (!embedded) return null;
     if (!isRootCoveredByEmbedded(rootDir, embedded.meta)) {
@@ -1703,13 +1713,12 @@ export async function fastSearchCandidateFiles({
     });
     if (!session) return null;
 
-    // Everything HTTP sort=name sorts by basename rather than relPath, so it
+    // Everything sort=name sorts by basename rather than relPath, so it
     // cannot substitute for global relPath sorting when needsFullSort is true.
-    const everythingOrderMatches = session.engineSortedBy === sortBy
+    let everythingOrderMatches = session.engineSortedBy === sortBy
       && sortBy !== "name"
-      && sortBy !== "relevance"
-      && (sortBy !== "ctime" || !session.isIpc);
-    const collectAll = forContentScan || (needsFullSort && !everythingOrderMatches);
+      && sortBy !== "relevance";
+    let collectAll = forContentScan || (needsFullSort && !everythingOrderMatches);
     const targetCount = forContentScan ? MAX_CONTENT_CANDIDATES + 1 : safeOffset + maxResults + 1;
 
     let candidates = [];
@@ -1733,6 +1742,11 @@ export async function fastSearchCandidateFiles({
         break;
       }
       pages += 1;
+      if (session.isIpc && everythingOrderMatches && page.engineSortedBy !== sortBy) {
+        // IPC fell back to v1 without native sorting; collect all matches for accurate client-side sort.
+        everythingOrderMatches = false;
+        collectAll = true;
+      }
 
       const rawItems = Array.isArray(page.items)
         ? page.items
@@ -2373,6 +2387,10 @@ export function warmFastSearchIndex({ artifactDir = "", allowedRoots = [] } = {}
       return;
     }
     if (await probeSystemEverythingIpc(serverDir)) {
+      await retireRedundantEmbeddedEverything(serverDir).catch(() => {});
+      return;
+    }
+    if (process.env.LOCAL_MCP_ALLOW_EMBEDDED_EVERYTHING !== "1") {
       await retireRedundantEmbeddedEverything(serverDir).catch(() => {});
       return;
     }
