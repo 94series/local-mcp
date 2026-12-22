@@ -1410,6 +1410,18 @@ const state = {
     qrSvgById: {},
   },
   connectAddOpen: false,
+  connectDetailDeviceId: "",
+  connectDeviceNameDraft: null,
+  connectDeviceNoteDraft: null,
+  connectDeviceMetaSaving: false,
+  connectDeviceMetaOverrides: (() => {
+    try {
+      const parsed = JSON.parse(localStorage.getItem("lmcp_connect_device_meta_v1") || "{}");
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+      return {};
+    }
+  })(),
   inflightSendSessions: new DeviceScopedSet(),
   inflightRoomSends: new DeviceScopedSet(),
   pendingCreateClientMsg: null,
@@ -8210,6 +8222,18 @@ if (typeof window !== "undefined") {
       return true;
     }
     if (
+      state.mobileTab === "connect" &&
+      state.connectDetailDeviceId &&
+      ((isPhoneViewport() && !state.mobileDetailOpen) || state.tabletDrawerOpen)
+    ) {
+      state.connectDetailDeviceId = "";
+      state.connectDeviceNameDraft = "";
+      state.connectDeviceNoteDraft = "";
+      patchSessionListOnly({ force: true });
+      triggerMobileHapticTick();
+      return true;
+    }
+    if (
       state.mobileTab === "me" &&
       state.meSubView &&
       ((isPhoneViewport() && !state.mobileDetailOpen) || state.tabletDrawerOpen)
@@ -8231,6 +8255,14 @@ if (typeof window !== "undefined") {
       triggerMobileHapticTick();
       return true;
     }
+    if (state.mobileTab === "connect" && state.connectDetailDeviceId) {
+      state.connectDetailDeviceId = "";
+      state.connectDeviceNameDraft = "";
+      state.connectDeviceNoteDraft = "";
+      patchSessionListOnly({ force: true });
+      triggerMobileHapticTick();
+      return true;
+    }
     if (state.mobileTab === "me" && state.meSubView) {
       const parent = state.meParentView || "";
       state.meSubView = parent;
@@ -8242,6 +8274,7 @@ if (typeof window !== "undefined") {
     if (isPhoneViewport() && state.mobileTab !== "messages") {
       state.mobileTab = "messages";
       state.meSubView = "";
+      state.connectDetailDeviceId = "";
       syncConnectLanDiscoveryLifecycle();
       render({ skipHistorySync: true });
       triggerMobileHapticTick();
@@ -18075,6 +18108,12 @@ function renderSessionListMarkup() {
         savedDevices: isAndroid ? listSavedMobileDevices() : [],
         peerDevices: state.peersDevices || [],
         activeDeviceId: connectActiveDeviceId,
+        nativeDeviceId: isAndroid ? String(activeMobile?.deviceId || "") : "",
+        detailDeviceId: state.connectDetailDeviceId || "",
+        deviceNameDraft: state.connectDeviceNameDraft,
+        deviceNoteDraft: state.connectDeviceNoteDraft,
+        deviceMetaSaving: Boolean(state.connectDeviceMetaSaving),
+        deviceMetaOverrides: state.connectDeviceMetaOverrides || {},
         lanPeers: state.connectLanPeers || [],
         addOpen: Boolean(state.connectAddOpen),
         manualOpen: Boolean(state.connectManualOpen),
@@ -25417,6 +25456,7 @@ function normalizePeerDevicesPayload(data) {
       deviceId: selfId || "self",
       alias: rawSelf?.alias || rawSelf?.name || rawSelf?.displayName || rawSelf?.hostname || state.serverName || "LocalMCP",
       name: rawSelf?.name || rawSelf?.displayName || "",
+      note: String(rawSelf?.note || ""),
       hostname: rawSelf?.hostname || "",
       platform: rawSelf?.platform || "",
       online: true,
@@ -25445,6 +25485,7 @@ function normalizePeerDevicesPayload(data) {
       ...item,
       deviceId: id,
       alias: item.alias || item.name || item.displayName || item.hostname || id,
+      note: String(item.contactProfile?.note || item.note || ""),
       platform: item.platform || "",
       online: isOnline,
       status: isOnline ? "online" : "reconnecting",
@@ -25546,7 +25587,12 @@ async function refreshWebPeers({ silent = true, renderAfter = true } = {}) {
         render({ skipHistorySync: true });
       } else {
         patchDeviceSwitcherOnly();
-        if (hasDevicePayloads || state.mobileTab === "contacts" || state.mobileTab === "me") {
+        const editingConnectMeta =
+          state.mobileTab === "connect" &&
+          document.activeElement instanceof HTMLInputElement &&
+          (document.activeElement.id === "connect-device-name-input" ||
+            document.activeElement.id === "connect-device-note-input");
+        if (!editingConnectMeta && (hasDevicePayloads || state.mobileTab === "contacts" || state.mobileTab === "me" || state.mobileTab === "connect")) {
           patchSessionListOnly({ force: true });
         }
       }
@@ -25904,6 +25950,11 @@ async function removeWebPeer(deviceId) {
       return;
     }
     pushToast((pCopy.removedToast || "Removed {name}").replace("{name}", deviceId));
+    if (state.connectDetailDeviceId === deviceId) {
+      state.connectDetailDeviceId = "";
+      state.connectDeviceNameDraft = "";
+      state.connectDeviceNoteDraft = "";
+    }
     await Promise.all([
       refreshWebPeers({ silent: true, renderAfter: false }),
       loadWebPeersMgmtState({ renderAfter: false }),
@@ -29150,6 +29201,11 @@ document.addEventListener("click", async (e) => {
     state.mobileTab = nextTab;
     state.meParentView = rawTab === "automation" ? "policy" : "";
     state.meSubView = rawTab === "automation" ? "automation" : "";
+    if (nextTab !== "connect") {
+      state.connectDetailDeviceId = "";
+      state.connectDeviceNameDraft = "";
+      state.connectDeviceNoteDraft = "";
+    }
     state.mobileQuickAddOpen = false;
     if (isPhoneViewport() && changed) {
       triggerMobileHapticTick();
@@ -29277,6 +29333,34 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
+  if (action === "connect-open-device-detail") {
+    const devId = String(actionEl.dataset.deviceId || "").trim();
+    if (!devId) return;
+    const devices = getDeviceSwitcherDevices();
+    const dev = devices.find((d) => {
+      const rid = String(d?.savedMobile ? d.savedDeviceId || d.deviceId || "" : d?.deviceId || "").trim();
+      return rid === devId || String(d?.deviceId || "") === devId;
+    }) || null;
+    const ov = state.connectDeviceMetaOverrides?.[devId] || (dev?.deviceId && state.connectDeviceMetaOverrides?.[dev.deviceId]) || null;
+    const rawName = dev?.savedMobile && !dev?.peerMerged && ov?.alias ? ov.alias : dev?.alias || dev?.name || dev?.hostname || devId;
+    const rawNote = dev?.savedMobile && !dev?.peerMerged && ov && typeof ov.note === "string"
+      ? ov.note
+      : String(dev?.contactProfile?.note || dev?.note || "");
+    state.connectDetailDeviceId = devId;
+    state.connectDeviceNameDraft = formatCleanDeviceName(rawName, devId);
+    state.connectDeviceNoteDraft = rawNote.trim();
+    patchSessionListOnly({ force: true });
+    return;
+  }
+
+  if (action === "connect-device-detail-back") {
+    state.connectDetailDeviceId = "";
+    state.connectDeviceNameDraft = "";
+    state.connectDeviceNoteDraft = "";
+    patchSessionListOnly({ force: true });
+    return;
+  }
+
   if (action === "contacts-start-engine") {
     const eng = String(actionEl.dataset.engine || "").trim();
     const meta = (state.engines || []).find((e) => e && e.engine === eng) || null;
@@ -29329,6 +29413,9 @@ document.addEventListener("click", async (e) => {
   if (action === "connect-switch-saved-device") {
     const devId = String(actionEl.dataset.deviceId || "").trim();
     if (devId) {
+      state.connectDetailDeviceId = "";
+      state.connectDeviceNameDraft = "";
+      state.connectDeviceNoteDraft = "";
       void switchSavedMobileDeviceInApp(devId);
     }
     return;
@@ -29377,6 +29464,11 @@ document.addEventListener("click", async (e) => {
   if (action === "connect-remove-saved-device") {
     const devId = String(actionEl.dataset.deviceId || "").trim();
     if (devId && devId !== String(readActiveMobileDevice()?.deviceId || "") && removeSavedMobileDevice(devId)) {
+      if (state.connectDetailDeviceId === devId) {
+        state.connectDetailDeviceId = "";
+        state.connectDeviceNameDraft = "";
+        state.connectDeviceNoteDraft = "";
+      }
       const rCopy = roomCopy();
       pushToast((rCopy.connectDeviceRemoved || "Removed {name}").replace("{name}", devId));
       patchSessionListOnly({ force: true });
@@ -30380,6 +30472,9 @@ document.addEventListener("click", async (e) => {
   if (action === "select-peer-device") {
     const devId = actionEl.dataset.deviceId || "";
     if (devId) {
+      state.connectDetailDeviceId = "";
+      state.connectDeviceNameDraft = "";
+      state.connectDeviceNoteDraft = "";
       await switchActiveDevice(devId);
     }
     return;
@@ -36383,6 +36478,60 @@ document.addEventListener("submit", async (e) => {
     }
     return;
   }
+  if (e.target.id === "connect-device-meta-form") {
+    e.preventDefault();
+    const formEl = e.target;
+    const devId = String(formEl.dataset.deviceId || state.connectDetailDeviceId || "").trim();
+    const nameEl = document.getElementById("connect-device-name-input");
+    const noteEl = document.getElementById("connect-device-note-input");
+    const nextName = String(nameEl instanceof HTMLInputElement ? nameEl.value : state.connectDeviceNameDraft || "").trim();
+    const nextNote = String(noteEl instanceof HTMLInputElement ? noteEl.value : state.connectDeviceNoteDraft || "").trim();
+    state.connectDeviceNameDraft = nextName;
+    state.connectDeviceNoteDraft = nextNote;
+    if (!devId || !nextName) return;
+    const copy = roomCopy();
+    const devices = getDeviceSwitcherDevices();
+    const dev = devices.find((d) => {
+      const rid = String(d?.savedMobile ? d.savedDeviceId || d.deviceId || "" : d?.deviceId || "").trim();
+      return rid === devId || String(d?.deviceId || "") === devId;
+    }) || null;
+    const isSavedOnly = Boolean(dev?.savedMobile && !dev?.peerMerged);
+    state.connectDeviceMetaSaving = true;
+    patchSessionListOnly({ force: true });
+    try {
+      if (isSavedOnly) {
+        const nextOverrides = { ...(state.connectDeviceMetaOverrides || {}) };
+        nextOverrides[devId] = { alias: nextName, note: nextNote };
+        state.connectDeviceMetaOverrides = nextOverrides;
+        try { localStorage.setItem("lmcp_connect_device_meta_v1", JSON.stringify(nextOverrides)); } catch {}
+        pushToast(copy.connectSaveLocalOnlyHint || copy.connectSavedToast || "Saved locally");
+      } else {
+        const isSelfTarget = Boolean(dev?.isSelf || (state.hostDeviceId && devId === state.hostDeviceId));
+        const targetUrl = isSelfTarget ? "/api/peers/self" : `/api/peers/${encodeURIComponent(dev?.deviceId || devId)}`;
+        const payload = isSelfTarget ? { displayName: nextName, note: nextNote } : { alias: nextName, note: nextNote };
+        const res = await unifiedFetch(targetUrl, {
+          method: "PATCH",
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data?.ok) {
+          pushToast(data?.error || wbCopy().peers?.pairError || "Failed", true);
+          return;
+        }
+        await refreshWebPeers({ silent: true, renderAfter: false });
+        if (isSelfTarget && data.self?.displayName) state.serverName = String(data.self.displayName);
+        pushToast(copy.connectSavedToast || "Saved");
+      }
+      patchDeviceSwitcherOnly();
+    } catch (err) {
+      pushToast(err?.message || wbCopy().peers?.pairError || "Failed", true);
+    } finally {
+      state.connectDeviceMetaSaving = false;
+      patchSessionListOnly({ force: true });
+    }
+    return;
+  }
+
   if (e.target.id === "connect-manual-form") {
     e.preventDefault();
     const epEl = document.getElementById("connect-endpoint-input");
@@ -38175,6 +38324,10 @@ document.addEventListener("input", (e) => {
     state.connectEndpointDraft = el.value;
   } else if (el instanceof HTMLInputElement && el.id === "connect-key-input") {
     state.connectKeyDraft = el.value;
+  } else if (el instanceof HTMLInputElement && el.id === "connect-device-name-input") {
+    state.connectDeviceNameDraft = el.value;
+  } else if (el instanceof HTMLInputElement && el.id === "connect-device-note-input") {
+    state.connectDeviceNoteDraft = el.value;
   }
 });
 

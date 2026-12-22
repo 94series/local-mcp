@@ -572,19 +572,27 @@ test("HTTP invite -> join pairing issues per-device peerToken, enforces readonly
   });
   assert.equal(pingCAfterRevokeB.status, 200);
 
-  // PATCH /api/peers/self renames local displayName and GET /api/peers reflects updated state
+  // PATCH /api/peers/self renames local displayName and saves note; PATCH /api/peers/:id updates peer note
   const renameSelfRes = await fetch(`${hubA.origin}/api/peers/self`, {
     method: "PATCH",
     headers: { "content-type": "application/json", "x-secret-key": hubA.secretKey },
-    body: JSON.stringify({ displayName: "Hub-Renamed-Alpha" }),
+    body: JSON.stringify({ displayName: "Hub-Renamed-Alpha", note: "Office desktop" }),
   });
   assert.equal(renameSelfRes.status, 200);
+  const peerNoteRes = await fetch(`${hubA.origin}/api/peers/${encodeURIComponent(peerC.config.state.deviceId)}`, {
+    method: "PATCH",
+    headers: { "content-type": "application/json", "x-secret-key": hubA.secretKey },
+    body: JSON.stringify({ note: "Home MacBook" }),
+  });
+  assert.equal(peerNoteRes.status, 200);
   const peersOverview = await (
     await fetch(`${hubA.origin}/api/peers`, { headers: { "x-secret-key": hubA.secretKey } })
   ).json();
   assert.equal(peersOverview.self.displayName, "Hub-Renamed-Alpha");
+  assert.equal(peersOverview.self.note, "Office desktop");
   assert.equal(peersOverview.peers.length, 1);
   assert.equal(peersOverview.peers[0].deviceId, peerC.config.state.deviceId);
+  assert.equal(peersOverview.peers[0].contactProfile.note, "Home MacBook");
   assert.equal(peersOverview.peers[0].peerTokenHash, undefined);
   assert.equal(peersOverview.peers[0].outboundToken, undefined);
 

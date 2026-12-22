@@ -672,7 +672,14 @@ export function createPeersRouter({
         return true;
       }
       try {
-        const self = peerStore.setLocalDeviceName(body.displayName ?? body.alias ?? body.name);
+        const nextName = body.displayName ?? body.alias ?? body.name;
+        const hasName = nextName !== undefined;
+        const hasNote = body.note !== undefined;
+        if (!hasName && !hasNote) {
+          throw new Error("Missing displayName or note.");
+        }
+        const self = peerStore.setLocalDeviceName(hasName ? nextName : undefined, hasNote ? { note: body.note } : null);
+        emitUi({ type: "peer_self_updated", self, time: new Date().toISOString() });
         sendPeerJson(res, 200, { ok: true, self });
       } catch (err) {
         sendPeerJson(res, 400, { ok: false, error: err?.message || "Invalid displayName" });
@@ -738,7 +745,14 @@ export function createPeersRouter({
         const self = peerStore.getSelfInfo();
         if (deviceId === "self" || deviceId === self.hubId) {
           try {
-            const nextSelf = peerStore.setLocalDeviceName(body.displayName ?? body.alias ?? body.name);
+            const nextName = body.displayName ?? body.alias ?? body.name;
+            const hasName = nextName !== undefined;
+            const hasNote = body.note !== undefined;
+            if (!hasName && !hasNote) {
+              throw new Error("Missing displayName or note.");
+            }
+            const nextSelf = peerStore.setLocalDeviceName(hasName ? nextName : undefined, hasNote ? { note: body.note } : null);
+            emitUi({ type: "peer_self_updated", self: nextSelf, time: new Date().toISOString() });
             sendPeerJson(res, 200, { ok: true, self: nextSelf });
           } catch (err) {
             sendPeerJson(res, 400, { ok: false, error: err?.message || "Invalid displayName" });
@@ -749,6 +763,7 @@ export function createPeersRouter({
           const updated = peerStore.updatePeer(deviceId, {
             ...(body.alias !== undefined ? { alias: body.alias } : {}),
             ...(body.name !== undefined ? { name: body.name } : {}),
+            ...(body.note !== undefined ? { note: body.note } : {}),
             ...(body.permission !== undefined ? { permission: body.permission } : {}),
             ...(body.ownerAccess !== undefined ? { ownerAccess: body.ownerAccess } : {}),
             ...(body.contactType !== undefined ? { contactType: body.contactType } : {}),

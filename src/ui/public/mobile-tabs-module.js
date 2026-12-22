@@ -445,6 +445,12 @@ export function renderMobileConnectTabMarkup({
   savedDevices = [],
   peerDevices = [],
   activeDeviceId = "",
+  nativeDeviceId = "",
+  detailDeviceId = "",
+  deviceNameDraft = null,
+  deviceNoteDraft = null,
+  deviceMetaSaving = false,
+  deviceMetaOverrides = null,
   lanPeers = [],
   addOpen = false,
   manualOpen = false,
@@ -457,8 +463,218 @@ export function renderMobileConnectTabMarkup({
   icons = {},
 } = {}) {
   const c = copy || {};
+  const pCopy = wbCopy?.peers || {};
   const activeDevId = String(activeDeviceId || deviceId || "").trim();
+  const nativeId = String(nativeDeviceId || "").trim();
+  const overrides = deviceMetaOverrides && typeof deviceMetaOverrides === "object" ? deviceMetaOverrides : {};
   const displayDevices = buildOwnDeviceList({ isAndroid, savedDevices, peerDevices, activeDeviceId, deviceId, activeOrigin, serverName });
+  const resolveRowDeviceId = (dev) => String(dev?.savedMobile ? dev.savedDeviceId || dev.deviceId || "" : dev?.deviceId || "").trim();
+  const resolveDevOverride = (dev) => {
+    const rid = resolveRowDeviceId(dev);
+    return (rid && overrides[rid]) || (dev?.deviceId && overrides[dev.deviceId]) || null;
+  };
+  const resolveDevLabel = (dev) => {
+    const ov = resolveDevOverride(dev);
+    const useOverride = Boolean(dev?.savedMobile && !dev?.peerMerged && ov?.alias);
+    const raw = useOverride ? ov.alias : dev?.alias || dev?.name || dev?.hostname || dev?.deviceId || "LocalMCP";
+    return formatCleanDeviceName(raw, "LocalMCP");
+  };
+  const resolveDevNote = (dev) => {
+    const ov = resolveDevOverride(dev);
+    if (dev?.savedMobile && !dev?.peerMerged && ov && typeof ov.note === "string") {
+      return ov.note.trim();
+    }
+    return String(dev?.contactProfile?.note || dev?.note || "").trim();
+  };
+  const resolveDevHost = (dev) => {
+    const raw = dev?.origin || dev?.publicUrl || dev?.tunnelUrl || dev?.endpoints?.publicHttpUrl || dev?.remoteAddress || "";
+    const cleaned = String(raw || "").trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+    if (!cleaned || /^appassets\.androidplatform\.net\b/i.test(cleaned)) return "";
+    return cleaned;
+  };
+  const isDevActive = (dev) => {
+    const rid = resolveRowDeviceId(dev);
+    return Boolean((activeDevId && (dev?.deviceId === activeDevId || rid === activeDevId)) || (!activeDevId && dev?.isSelf));
+  };
+  const isDevOnline = (dev) => Boolean(dev?.isSelf || dev?.online || dev?.status === "online");
+  const isDevRemovableSaved = (dev) => {
+    const rid = resolveRowDeviceId(dev);
+    return Boolean(
+      dev?.savedMobile &&
+        !isDevActive(dev) &&
+        rid &&
+        rid !== nativeId &&
+        String(dev?.deviceId || "") !== nativeId
+    );
+  };
+  const isDevManagedPeer = (dev) => Boolean(dev && !dev.isSelf && (!dev.savedMobile || dev.peerMerged));
+  const detailKey = String(detailDeviceId || "").trim();
+  const detailDev = detailKey
+    ? displayDevices.find((d) => {
+        const rid = resolveRowDeviceId(d);
+        return rid === detailKey || String(d?.deviceId || "") === detailKey;
+      }) || null
+    : null;
+  if (detailDev) {
+    const dRowId = resolveRowDeviceId(detailDev);
+    const dPeerId = String(detailDev.deviceId || dRowId).trim();
+    const dName = resolveDevLabel(detailDev);
+    const dNote = resolveDevNote(detailDev);
+    const dHost = resolveDevHost(detailDev);
+    const dActive = isDevActive(detailDev);
+    const dOnline = isDevOnline(detailDev);
+    const dToneCls = dActive ? "tone-gold" : dOnline ? "tone-ok" : "tone-muted";
+    const dStatusParts = [];
+    if (dActive) dStatusParts.push(c.connectActiveBadge || "Active");
+    dStatusParts.push(dOnline ? c.contactsOnlineTag || pCopy.statusOnline || "Online" : c.contactsOfflineTag || pCopy.statusReconnecting || "Offline");
+    if (!detailDev.isSelf && dOnline && typeof detailDev.rttMs === "number" && Number.isFinite(detailDev.rttMs)) {
+      dStatusParts.push(`${detailDev.rttMs} ms`);
+    }
+    const metaParts = [];
+    if (dHost) metaParts.push(dHost);
+    if (detailDev.osLabel) metaParts.push(String(detailDev.osLabel));
+    const canSwitch = !dActive && Boolean(dRowId || dPeerId);
+    const switchAction = detailDev.savedMobile ? "connect-switch-saved-device" : "select-peer-device";
+    const switchTargetId = detailDev.savedMobile ? dRowId : dPeerId;
+    const canManageTrust = isDevManagedPeer(detailDev) && detailDev.contactType !== "contact" && detailDev.permission !== "readonly";
+    const canRemovePeer = isDevManagedPeer(detailDev);
+    const canRemoveSaved = isDevRemovableSaved(detailDev);
+    const nameInputVal = deviceNameDraft !== null && deviceNameDraft !== undefined ? deviceNameDraft : dName;
+    const noteInputVal = deviceNoteDraft !== null && deviceNoteDraft !== undefined ? deviceNoteDraft : dNote;
+    const backIcon = icons.back || "";
+    const chev = icons.chevronRight || "";
+    const rootLabel = c.tabConnect || "Connect";
+    return `
+      <div class="mobile-tab-panel connect-tab-panel tg-settings-panel" data-tab-panel="connect" data-connect-subview="device" data-device-id="${esc(dRowId || dPeerId)}">
+        <div class="tg-settings-header">
+          <button type="button" class="tg-settings-back" data-action="connect-device-detail-back" aria-label="${esc(c.meBackLabel || "Back")}">
+            ${backIcon}
+            <span class="tg-settings-crumb-parent">${esc(rootLabel)}</span>
+            <span class="tg-settings-crumb-sep" aria-hidden="true">/</span>
+            <span class="tg-settings-crumb-cur">${esc(dName)}</span>
+          </button>
+        </div>
+
+        <section class="connect-hero-card">
+          <div class="connect-hero-body">
+            <div class="connect-hero-top">
+              <div class="connect-detail-ident">
+                ${renderDeviceAvatarMarkup(detailDev, { icons, active: dActive, extraClass: "connect-dev-avatar" })}
+                <div class="connect-detail-ident-body">
+                  <span class="connect-hero-title-row">
+                    <span class="status-dot ${dToneCls}" aria-hidden="true"></span>
+                    <span class="connect-hero-title">${esc(dName)}</span>
+                  </span>
+                  ${metaParts.length > 0 ? `<div class="connect-detail-origin">${esc(metaParts.join(" · "))}</div>` : ""}
+                </div>
+              </div>
+              <span class="connect-hero-status"><span>${esc(dStatusParts.join(" · "))}</span></span>
+            </div>
+            ${
+              canSwitch
+                ? `<div class="connect-detail-primary-action">
+                    <button type="button" class="btn btn-gold connect-hero-btn" data-action="${esc(switchAction)}" data-device-id="${esc(switchTargetId)}">
+                      ${icons.zap || ""}<span>${esc(c.connectSwitchCurrentBtn || c.connectSwitchBtn || "Switch to this device")}</span>
+                    </button>
+                  </div>`
+                : ""
+            }
+          </div>
+        </section>
+
+        <section class="mobile-tab-section">
+          <div class="mobile-tab-sec-head">
+            <span class="connect-sec-kicker">${esc(c.connectDeviceInfoTag || "Device info")}</span>
+          </div>
+          <form id="connect-device-meta-form" class="connect-device-meta-form" autocomplete="off" data-device-id="${esc(dRowId || dPeerId)}">
+            <label class="connect-meta-field">
+              <span class="connect-meta-label">${esc(c.connectDeviceNameLabel || "Device name")}</span>
+              <input
+                id="connect-device-name-input"
+                class="connect-manual-input"
+                type="text"
+                maxlength="64"
+                value="${esc(nameInputVal)}"
+                placeholder="${esc(c.connectDeviceNamePlaceholder || "Enter device name")}"
+                spellcheck="false"
+                ${deviceMetaSaving ? "disabled" : ""}
+              />
+            </label>
+            <label class="connect-meta-field">
+              <span class="connect-meta-label">${esc(c.connectDeviceNoteLabel || "Note")}</span>
+              <input
+                id="connect-device-note-input"
+                class="connect-manual-input"
+                type="text"
+                maxlength="240"
+                value="${esc(noteInputVal)}"
+                placeholder="${esc(c.connectDeviceNotePlaceholder || "Add a note")}"
+                spellcheck="false"
+                ${deviceMetaSaving ? "disabled" : ""}
+              />
+            </label>
+            <div class="connect-meta-actions">
+              <button type="submit" class="btn btn-gold connect-meta-save-btn" ${deviceMetaSaving ? "disabled" : ""}>
+                ${esc(c.connectSaveBtn || "Save")}
+              </button>
+            </div>
+          </form>
+        </section>
+
+        <section class="mobile-tab-section">
+          <div class="mobile-tab-sec-head">
+            <span class="connect-sec-kicker">${esc(c.connectKeysSectionTag || "Connection & Key")}</span>
+          </div>
+          <div class="tg-settings-list">
+            <button type="button" class="tg-settings-row" data-action="connect-copy-device-url" data-device-id="${esc(dRowId || dPeerId)}">
+              <span class="tg-settings-row-icon">${icons.copy || icons.link || ""}</span>
+              <span class="tg-settings-row-label">${esc(c.connectCopyUrlBtn || "Copy URL")}</span>
+              <span class="tg-settings-row-chev">${chev}</span>
+            </button>
+            <button type="button" class="tg-settings-row" data-action="connect-copy-device-key" data-device-id="${esc(dRowId || dPeerId)}">
+              <span class="tg-settings-row-icon">${icons.key || icons.lock || ""}</span>
+              <span class="tg-settings-row-label">${esc(c.connectCopyKeyBtn || "Copy access key")}</span>
+              <span class="tg-settings-row-chev">${chev}</span>
+            </button>
+          </div>
+        </section>
+
+        ${
+          canManageTrust || canRemovePeer || canRemoveSaved
+            ? `<section class="mobile-tab-section">
+                <div class="mobile-tab-sec-head">
+                  <span class="connect-sec-kicker">${esc(c.connectManageSectionTag || "Manage")}</span>
+                </div>
+                <div class="tg-settings-list">
+                  ${
+                    canManageTrust
+                      ? `<button type="button" class="tg-settings-row" data-action="peer-toggle-owner-access" data-device-id="${esc(dPeerId)}" data-enabled="${detailDev.ownerAccess ? "1" : "0"}">
+                          <span class="tg-settings-row-icon">${icons.shield || icons.lock || ""}</span>
+                          <span class="tg-settings-row-label">${esc(detailDev.ownerAccess ? c.connectOwnerRevoke || "Revoke key access" : c.connectOwnerAllow || "Allow key access")}</span>
+                          <span class="tg-settings-row-chev">${chev}</span>
+                        </button>`
+                      : ""
+                  }
+                  ${
+                    canRemovePeer
+                      ? `<button type="button" class="tg-settings-row is-danger" data-action="peer-remove" data-device-id="${esc(dPeerId)}">
+                          <span class="tg-settings-row-icon">${icons.trash || icons.close || ""}</span>
+                          <span class="tg-settings-row-label">${esc(c.connectRemoveDeviceBtn || wbCopy.removeBtn || "Remove device")}</span>
+                        </button>`
+                      : canRemoveSaved
+                        ? `<button type="button" class="tg-settings-row is-danger" data-action="connect-remove-saved-device" data-device-id="${esc(dRowId)}">
+                            <span class="tg-settings-row-icon">${icons.trash || icons.close || ""}</span>
+                            <span class="tg-settings-row-label">${esc(c.connectRemoveDeviceBtn || wbCopy.removeBtn || "Remove device")}</span>
+                          </button>`
+                        : ""
+                  }
+                </div>
+              </section>`
+            : ""
+        }
+      </div>
+    `;
+  }
   const toneCls = netTone === "err" ? "tone-err" : netTone === "gold" ? "tone-gold" : netTone === "ok" ? "tone-ok" : "tone-muted";
   const heroSubtitle = netTelemetryText || "";
   const externalAppGroupHtml =
@@ -533,13 +749,44 @@ export function renderMobileConnectTabMarkup({
       ${externalAppGroupHtml}
 
       <section class="mobile-tab-section">
-        <div class="tg-settings-list">
-          <button type="button" class="tg-settings-row" data-action="connect-copy-device-url" data-device-id="${esc(activeDevId)}">
-            <span class="tg-settings-row-label">${esc(c.connectCopyUrlBtn || "Copy URL")}</span>
-          </button>
-          <button type="button" class="tg-settings-row" data-action="connect-copy-device-key" data-device-id="${esc(activeDevId)}">
-            <span class="tg-settings-row-label">${esc(c.connectCopyKeyBtn || "Copy access key")}</span>
-          </button>
+        <div class="mobile-tab-sec-head">
+          <span class="connect-sec-kicker">${esc(c.connectDevicesTag || "My Computers")} · ${displayDevices.length}</span>
+        </div>
+        <div class="tg-settings-list connect-device-list">
+          ${displayDevices
+            .map((dev) => {
+              const rowId = resolveRowDeviceId(dev);
+              const name = resolveDevLabel(dev);
+              const note = resolveDevNote(dev);
+              const host = resolveDevHost(dev);
+              const active = isDevActive(dev);
+              const online = isDevOnline(dev);
+              const statusText = online
+                ? c.contactsOnlineTag || pCopy.statusOnline || "Online"
+                : c.contactsOfflineTag || pCopy.statusReconnecting || "Offline";
+              const subText = note || (host ? `${statusText} · ${host}` : statusText);
+              return `
+                <button
+                  type="button"
+                  class="tg-settings-row connect-device-row${active ? " is-active" : ""}"
+                  data-action="connect-open-device-detail"
+                  data-device-id="${esc(rowId)}"
+                >
+                  ${renderDeviceAvatarMarkup(dev, { icons, active, extraClass: "connect-dev-avatar" })}
+                  <span class="tg-settings-row-text">
+                    <span class="tg-settings-row-label">${esc(name)}</span>
+                    <span class="tg-settings-row-sub">${esc(subText)}</span>
+                  </span>
+                  ${
+                    active
+                      ? `<span class="connect-device-active-badge">${esc(c.connectActiveBadge || "Active")}</span>`
+                      : `<span class="connect-device-state-dot ${online ? "is-online" : "is-offline"}" aria-hidden="true"></span>`
+                  }
+                  <span class="tg-settings-row-chev">${icons.chevronRight || ""}</span>
+                </button>
+              `;
+            })
+            .join("")}
         </div>
       </section>
 

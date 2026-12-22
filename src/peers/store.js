@@ -66,6 +66,13 @@ function normalizeAllowedEngines(raw) {
   return out;
 }
 
+function sanitizeDeviceNote(raw) {
+  return String(raw || "")
+    .replace(/[\r\n\t\x00-\x1f]/g, " ")
+    .trim()
+    .slice(0, 240);
+}
+
 function normalizeContactProfile(raw, fallback = null) {
   const src = raw && typeof raw === "object" ? raw : {};
   const fb = fallback && typeof fallback === "object" ? fallback : {};
@@ -80,10 +87,7 @@ function normalizeContactProfile(raw, fallback = null) {
   const allowedEngines = normalizeAllowedEngines(
     src.allowedEngines !== undefined ? src.allowedEngines : fb.allowedEngines
   );
-  const note = String(src.note !== undefined ? src.note : fb.note || "")
-    .replace(/[\r\n\t\x00-\x1f]/g, " ")
-    .trim()
-    .slice(0, 240);
+  const note = sanitizeDeviceNote(src.note !== undefined ? src.note : fb.note || "");
   return {
     ownerLabel,
     defaultEngine,
@@ -725,6 +729,7 @@ export function createPeerStore({
       hubId,
       displayName,
       displayNameCustomized,
+      note: sanitizeDeviceNote(existing?.note || ""),
       hostname: sanitizeDisplayName(existing?.hostname || hostname || "", "localhost"),
       platform: String(platform || existing?.platform || process.platform),
       tokenSalt: String(existing?.tokenSalt || "") || randomBytes(16).toString("hex"),
@@ -857,6 +862,7 @@ export function createPeerStore({
       deviceId: data.hubId,
       displayName: data.displayName,
       displayNameCustomized: Boolean(data.displayNameCustomized),
+      note: sanitizeDeviceNote(data.note || ""),
       hostname: data.hostname,
       platform: data.platform,
       port,
@@ -868,17 +874,26 @@ export function createPeerStore({
     };
   }
 
-  function setLocalDeviceName(rawName) {
+  function setLocalDeviceName(rawName, options = null) {
     const data = loadStore();
-    const clean = sanitizeDisplayName(rawName, "");
-    if (!clean) {
-      throw new Error("Device display name must not be empty.");
+    if (rawName !== undefined && rawName !== null) {
+      const clean = sanitizeDisplayName(rawName, "");
+      if (!clean) {
+        throw new Error("Device display name must not be empty.");
+      }
+      data.displayName = clean;
+      data.displayNameCustomized = true;
     }
-    data.displayName = clean;
-    data.displayNameCustomized = true;
+    if (options && typeof options === "object" && options.note !== undefined) {
+      data.note = sanitizeDeviceNote(options.note);
+    }
     saveStore(data);
     emitChange({ action: "self_name", deviceId: data.hubId });
     return getSelfInfo();
+  }
+
+  function setLocalDeviceNote(rawNote) {
+    return setLocalDeviceName(undefined, { note: rawNote });
   }
 
   function sanitizePeerForUi(peer, presenceMap = null) {
@@ -1133,6 +1148,9 @@ export function createPeerStore({
       if (!nextAlias) throw new Error("alias must not be empty.");
       current.alias = nextAlias;
     }
+    if (patch.note !== undefined) {
+      current.contactProfile = normalizeContactProfile({ note: patch.note }, current.contactProfile);
+    }
     if (patch.endpoints && typeof patch.endpoints === "object") {
       current.endpoints = normalizeEndpoints({
         ...current.endpoints,
@@ -1323,6 +1341,7 @@ export function createPeerStore({
     getSelfInfo,
     getSelfEndpoints,
     setLocalDeviceName,
+    setLocalDeviceNote,
     listPeers,
     getPeer,
     getPeerCredentials,

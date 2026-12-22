@@ -15244,6 +15244,104 @@ html.dark [data-member-tone="5"] {
   color: var(--err);
 }
 
+.connect-device-list .connect-device-row {
+  gap: 10px;
+  padding: 10px 12px;
+}
+
+.connect-device-list .connect-device-row.is-active {
+  box-shadow: inset 2px 0 0 var(--gold);
+}
+
+.connect-device-active-badge {
+  flex-shrink: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--gold);
+  white-space: nowrap;
+}
+
+.connect-device-state-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  background: var(--muted);
+}
+
+.connect-device-state-dot.is-online {
+  background: var(--ok);
+}
+
+.connect-device-state-dot.is-offline {
+  background: var(--muted);
+  opacity: 0.55;
+}
+
+.connect-detail-ident {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.connect-detail-ident-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.connect-detail-origin {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.connect-detail-primary-action {
+  display: flex;
+}
+
+.connect-device-meta-form {
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--card);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.connect-meta-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.connect-meta-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.connect-meta-actions {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 2px;
+}
+
+.connect-meta-save-btn {
+  min-width: 96px;
+  height: 34px;
+  padding: 0 14px;
+}
+
 .connect-manual-details {
   margin-top: 6px;
   border: 1px solid var(--border);

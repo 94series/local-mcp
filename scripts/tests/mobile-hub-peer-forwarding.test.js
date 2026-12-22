@@ -974,6 +974,8 @@ with sync_playwright() as p:
 
     # An unconfirmed peer shows the specific English explanation before its owner grants access.
     page.click('#mobile-bottom-nav [data-mobile-tab="connect"]')
+    page.click(f'[data-action="connect-open-device-detail"][data-device-id="{hub_id}"]')
+    page.wait_for_selector(f'[data-action="connect-copy-device-key"][data-device-id="{hub_id}"]', timeout=10000)
     for wrong_origin in (mismatch_origin, missing_origin):
         page.evaluate("""([id, origin]) => {
           const original = window.mcpMobile.listDevicesJson;
@@ -992,6 +994,8 @@ with sync_playwright() as p:
     page.click('.mobile-filter-toggle-btn')
     page.wait_for_selector(f'.session-item[data-session-key="{remote_sid}"]', timeout=10000)
     page.click('#mobile-bottom-nav [data-mobile-tab="connect"]')
+    page.click(f'[data-action="connect-open-device-detail"][data-device-id="{remote_id}"]')
+    page.wait_for_selector(f'[data-action="connect-copy-device-key"][data-device-id="{remote_id}"]', timeout=10000)
     page.click(f'[data-action="connect-copy-device-key"][data-device-id="{remote_id}"]')
     page.wait_for_function("() => document.body.textContent.includes('Confirm your device on the target first')")
     assert page.evaluate("window.__bridgeEvents.copied.length") == 0, 'unconfirmed target copied a key'
@@ -1004,6 +1008,8 @@ with sync_playwright() as p:
     assert page.locator('[data-tab-panel="contacts"] [data-action="select-peer-device"]').count() == 0
 
     page.click('#mobile-bottom-nav [data-mobile-tab="connect"]')
+    page.click(f'[data-action="connect-open-device-detail"][data-device-id="{remote_id}"]')
+    page.wait_for_selector(f'[data-action="connect-copy-device-key"][data-device-id="{remote_id}"]', timeout=10000)
     page.request.post(remote_origin + '/test/legacy-on')
     page.click(f'[data-action="connect-copy-device-key"][data-device-id="{remote_id}"]')
     page.wait_for_function("() => document.body.textContent.includes('Update the target device first')")
@@ -1025,6 +1031,10 @@ with sync_playwright() as p:
     page.wait_for_function("() => window.__bridgeEvents.copied.length === 2")
     values = page.evaluate("window.__bridgeEvents.copied")
     assert values[0] == remote_secret and values[1].startswith(remote_origin + '/mcp?'), 'wrong peer connection details'
+    page.click('[data-action="connect-device-detail-back"]')
+    page.wait_for_selector(f'[data-action="connect-open-device-detail"][data-device-id="{hub_id}"]', timeout=10000)
+    page.click(f'[data-action="connect-open-device-detail"][data-device-id="{hub_id}"]')
+    page.wait_for_selector(f'[data-action="connect-copy-device-key"][data-device-id="{hub_id}"]', timeout=10000)
     assert page.locator(f'[data-tab-panel="connect"] [data-action="connect-remove-saved-device"][data-device-id="{hub_id}"]').count() == 0, 'Current native hub must not be removable'
 
     # Settings -> Paired Devices houses low-frequency ops & protects native hub from removal
@@ -1036,6 +1046,7 @@ with sync_playwright() as p:
     page.click(f'[data-me-paired-devices="1"] [data-action="connect-switch-saved-device"][data-device-id="{hub_id}"]')
     page.wait_for_selector('#mobile-bottom-nav [data-mobile-tab="connect"]', timeout=10000)
     page.click('#mobile-bottom-nav [data-mobile-tab="connect"]')
+    page.click(f'[data-action="connect-open-device-detail"][data-device-id="{hub_id}"]')
     page.wait_for_selector(f'[data-action="connect-copy-device-key"][data-device-id="{hub_id}"]', timeout=10000)
     page.click(f'[data-action="connect-copy-device-key"][data-device-id="{hub_id}"]')
     page.wait_for_function("() => window.__bridgeEvents.copied.length === 3")

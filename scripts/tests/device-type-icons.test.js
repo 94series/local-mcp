@@ -30,17 +30,53 @@ const {
   resolveDeviceIconKind,
 } = await import("../../src/ui/public/mobile-tabs-module.js");
 
-test("connect exposes only the current device connection details", () => {
-  const html = renderMobileConnectTabMarkup({
-    isAndroid: true, activeDeviceId: "one",
+test("connect lists all own devices and collapses metadata and keys into secondary detail", () => {
+  const listHtml = renderMobileConnectTabMarkup({
+    isAndroid: true,
+    activeDeviceId: "one",
+    savedDevices: [
+      { deviceId: "one", alias: "First", origin: "https://one.example", token: "secret-session-token", note: "Office PC" },
+      { deviceId: "two", alias: "Second", origin: "https://two.example" },
+    ],
+  });
+  assert.match(listHtml, /data-action="connect-open-device-detail"\s+data-device-id="one"/);
+  assert.match(listHtml, /data-action="connect-open-device-detail"\s+data-device-id="two"/);
+  assert.match(listHtml, /First/);
+  assert.match(listHtml, /Second/);
+  assert.match(listHtml, /Office PC/);
+  assert.doesNotMatch(listHtml, /connect-copy-device-url|connect-copy-device-key|secret-session-token|connect-device-meta-form/);
+
+  const detailHtml = renderMobileConnectTabMarkup({
+    isAndroid: true,
+    activeDeviceId: "one",
+    nativeDeviceId: "one",
+    detailDeviceId: "two",
+    savedDevices: [
+      { deviceId: "one", alias: "First", origin: "https://one.example", token: "secret-session-token" },
+      { deviceId: "two", alias: "Second", origin: "https://two.example", note: "Home Mac" },
+    ],
+  });
+  assert.match(detailHtml, /data-connect-subview="device"/);
+  assert.match(detailHtml, /data-action="connect-device-detail-back"/);
+  assert.match(detailHtml, /id="connect-device-name-input"[^>]*value="Second"/);
+  assert.match(detailHtml, /id="connect-device-note-input"[^>]*value="Home Mac"/);
+  assert.match(detailHtml, /data-action="connect-copy-device-url" data-device-id="two"/);
+  assert.match(detailHtml, /data-action="connect-copy-device-key" data-device-id="two"/);
+  assert.match(detailHtml, /data-action="connect-switch-saved-device" data-device-id="two"/);
+  assert.match(detailHtml, /data-action="connect-remove-saved-device" data-device-id="two"/);
+  assert.doesNotMatch(detailHtml, /secret-session-token/);
+
+  const nativeDetailHtml = renderMobileConnectTabMarkup({
+    isAndroid: true,
+    activeDeviceId: "two",
+    nativeDeviceId: "one",
+    detailDeviceId: "one",
     savedDevices: [
       { deviceId: "one", alias: "First", origin: "https://one.example", token: "secret-session-token" },
       { deviceId: "two", alias: "Second", origin: "https://two.example" },
     ],
   });
-  assert.match(html, /data-action="connect-copy-device-url" data-device-id="one"/);
-  assert.match(html, /data-action="connect-copy-device-key" data-device-id="one"/);
-  assert.doesNotMatch(html, /connect-show-device-details|connect-switch-saved-device|select-peer-device|secret-session-token|Second/);
+  assert.doesNotMatch(nativeDetailHtml, /data-action="connect-remove-saved-device"/);
 });
 
 import { createAgentHub } from "../../src/agents/hub.js";
@@ -182,8 +218,13 @@ test("device list markup renders Lucide linear SVG icons instead of two-letter a
     ],
     icons: customIcons,
   });
-  assert.doesNotMatch(connectWebHtml, /data-device-icon-kind|data-action="select-peer-device"|MacBook Air|Ubuntu Lab/);
-  assert.match(connectWebHtml, /data-action="connect-copy-device-key" data-device-id="win_office"/);
+  assert.match(connectWebHtml, /Office-Win/);
+  assert.match(connectWebHtml, /MacBook Air/);
+  assert.match(connectWebHtml, /Ubuntu Lab/);
+  assert.match(connectWebHtml, /data-device-icon-kind="monitor"/);
+  assert.match(connectWebHtml, /data-device-icon-kind="laptop"/);
+  assert.match(connectWebHtml, /data-device-icon-kind="server"/);
+  assert.doesNotMatch(connectWebHtml, /data-action="select-peer-device"|data-action="connect-copy-device-key"/);
 
   const connectAndroidHtml = renderMobileConnectTabMarkup({
     isAndroid: true,
@@ -195,8 +236,11 @@ test("device list markup renders Lucide linear SVG icons instead of two-letter a
     lanPeers: [{ deviceId: "win_lan_1", serverName: "LocalMCP", host: "192.168.1.5", port: 24892 }],
     icons: customIcons,
   });
-  assert.doesNotMatch(connectAndroidHtml, /data-action="connect-switch-saved-device"|Android Tablet/);
-  assert.match(connectAndroidHtml, /data-action="connect-copy-device-key" data-device-id="mac_home"/);
+  assert.match(connectAndroidHtml, /MacBook Pro/);
+  assert.match(connectAndroidHtml, /Android Tablet/);
+  assert.match(connectAndroidHtml, /data-action="connect-open-device-detail"\s+data-device-id="mac_home"/);
+  assert.match(connectAndroidHtml, /data-action="connect-open-device-detail"\s+data-device-id="android_tab"/);
+  assert.doesNotMatch(connectAndroidHtml, /data-action="connect-switch-saved-device"|data-action="connect-copy-device-key"/);
 
   const contactsHtml = renderMobileContactsTabMarkup({
     activeDeviceId: "win_office",
@@ -513,11 +557,15 @@ with sync_playwright() as p:
               };
             }
             """)
-            assert connect_info["count"] == 0 and connect_info["overflowX"] <= 1, f"[{vp_name}/{theme}] Connect must not list devices: {connect_info}"
-            assert page.locator("[data-tab-panel='connect'] [data-action='select-peer-device'], [data-tab-panel='connect'] [data-action='connect-switch-saved-device']").count() == 0
+            assert connect_info["count"] >= 1 and connect_info["allSvg"] and not connect_info["anyText"] and not connect_info["anyGold"] and connect_info["maxRadius"] <= 3 and connect_info["overflowX"] <= 1, f"[{vp_name}/{theme}] Connect device icons invalid: {connect_info}"
+            assert page.locator("[data-tab-panel='connect'] [data-action='connect-copy-device-key'], [data-tab-panel='connect'] [data-action='connect-copy-device-url']").count() == 0, "Copy actions must live in secondary detail view"
 
             if vp_name == "mobile" and theme == "light":
+                page.wait_for_selector("[data-action='connect-open-device-detail'][data-device-id='win_office_1']")
+                page.locator("[data-action='connect-open-device-detail'][data-device-id='win_office_1']").click()
                 page.wait_for_selector("[data-action='connect-copy-device-key'][data-device-id='win_office_1']")
+                assert page.locator("#connect-device-name-input").is_visible()
+                assert page.locator("#connect-device-note-input").is_visible()
                 for width, height in ((375, 812), (768, 1024), (1024, 768), (1180, 820), (1440, 900), (2560, 1080), (812, 375)):
                     page.set_viewport_size({"width": width, "height": height})
                     page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
@@ -539,6 +587,8 @@ with sync_playwright() as p:
                 page.wait_for_function("() => window.__copiedDeviceValues.length === 2")
                 values = page.evaluate("window.__copiedDeviceValues")
                 assert values[0] == secret and '/mcp?secret-key=' in values[1], "incorrect copied device information"
+                page.locator("[data-action='connect-device-detail-back']").click()
+                page.wait_for_selector("[data-action='connect-open-device-detail'][data-device-id='win_office_1']")
 
                 # Verify filter drawer stays inside viewport bounds across all 7 viewports on Messages tab
                 page.click(".mobile-bottom-tab[data-action='mobile-switch-tab'][data-mobile-tab='messages']")
