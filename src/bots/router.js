@@ -10,6 +10,7 @@ import { matchEventAutomations } from "./automations.js";
 import { parseConnectorEvent } from "./connectors.js";
 import { BOT_IMPORT_EXPORT_PROMPT, applyImportPlan, buildImportPlan, findBotImportSources } from "./importer.js";
 import { buildBotPreamble, engineSupportsNativeLocalMcp, resolveLocalMcpHostEndpoint } from "./cli-inject.js";
+import { sendExternalDirectMessage } from "./direct-inbox.js";
 
 function deliveryResult(delivery) {
   const status = delivery.status === "running" && !delivery.task_id ? "uncertain" : delivery.status;
@@ -407,7 +408,34 @@ export function createBotsHttpHandler({ getStore, getOwnerId, getExternalBotAdap
         const id = decodeURIComponent(match[1]);
         const bot = store.get(id);
         if (!bot) { sendJson(res, 404, { ok: false, error: "Bot not found." }); return true; }
-        if (bot.runtimeKind === "external" && (req.method === "PATCH" || ["bind", "session", "messages", "handoff"].includes(match[2]))) throw new Error("This operation is not available for external bots.");
+        if (bot.runtimeKind === "external" && (req.method === "PATCH" || ["bind", "session", "handoff"].includes(match[2]))) throw new Error("This operation is not available for external bots.");
+        if (bot.runtimeKind === "external" && match[2] === "messages" && req.method === "GET") {
+          if (typeof getExternalBotAdapter !== "function") throw new Error("External bot service is unavailable.");
+          const adapter = await getExternalBotAdapter();
+          const messages = typeof adapter.listDirectInbox === "function" ? adapter.listDirectInbox(id) : [];
+          sendJson(res, 200, { ok: true, botId: id, messages });
+          return true;
+        }
+        if (bot.runtimeKind === "external" && match[2] === "messages" && req.method === "POST") {
+          if (typeof getExternalBotAdapter !== "function") throw new Error("External bot service is unavailable.");
+          const body = await readJsonBody(req, 128 * 1024);
+          const content = typeof body?.content === "string" ? body.content.trim() : "";
+          if (!content || content.length > 64000) throw new Error("Message content is required and must be at most 64000 characters.");
+          if (typeof body?.deliveryId !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(body.deliveryId)) throw new Error("Valid deliveryId is required.");
+          const adapter = await getExternalBotAdapter();
+          const dispatched = await sendExternalDirectMessage({
+            adapter,
+            store,
+            botId: id,
+            content,
+            deliveryId: body.deliveryId,
+            waitSeconds: Number(body?.waitSeconds) || 0,
+          });
+          try { broadcastBotUpdate?.(); } catch {}
+          sendJson(res, 200, dispatched);
+          return true;
+        }
+        if (bot.runtimeKind === "external" && match[2] === "messages") throw new Error("This operation is not available for external bots.");
         if (!match[2] && req.method === "GET") {
           const runtime = store.runtime(id);
           const delivery = store.latestDelivery(id);

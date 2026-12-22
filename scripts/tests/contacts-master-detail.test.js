@@ -87,7 +87,9 @@ test("renderDesktopContactDetailMarkup renders clean profile cards for each cont
   const extBotHtml = renderDesktopContactDetailMarkup({ ...SAMPLE_PROPS, selectedContactKey: "bot:bot_ext" });
   assert.match(extBotHtml, /Outside/);
   assert.match(extBotHtml, /Remote bot/);
-  assert.doesNotMatch(extBotHtml, /data-action="(?:chat-bot|edit-bot)"/);
+  assert.match(extBotHtml, /data-action="chat-bot" data-bot-id="bot_ext"/);
+  assert.match(extBotHtml, /data-action="open-external-bot-details" data-bot-id="bot_ext"/);
+  assert.doesNotMatch(extBotHtml, /data-action="edit-bot"/);
 
   const readyEngineHtml = renderDesktopContactDetailMarkup({ ...SAMPLE_PROPS, selectedContactKey: "engine:gemini" });
   assert.match(readyEngineHtml, /Gemini CLI/);
@@ -132,7 +134,8 @@ test("renderMobileContactsTabMarkup keeps disabled bot and external bot rows sel
     ],
   });
   assert.match(html, /data-contact-key="bot:bot_off"><button type="button" class="mobile-contact-main-btn" data-action="select-contact" data-bot-id="bot_off">/);
-  assert.match(html, /role="button" tabindex="0" class="mobile-contact-row is-split" data-contact-key="bot:bot_ext"/);
+  assert.match(html, /data-contact-key="bot:bot_ext"/);
+  assert.match(html, /data-action="chat-bot" data-bot-id="bot_ext"/);
   assert.doesNotMatch(html, /data-contact-key="tpl:tpl_1"/);
   assert.match(html, /data-contacts-bottom-create="1"[\s\S]*data-action="create-bot"/);
 });

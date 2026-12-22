@@ -336,7 +336,7 @@ test("real isolated backend supports external Bot UI pairing, polling, reset, re
     for (const [width, height] of viewports) {
       await page.setViewportSize({ width, height });
       await page.locator('[data-action="open-bot-manager"]').first().click();
-      await page.locator(`[data-action="open-external-bot-details"][data-bot-id="${registration.botId}"]`).click();
+      await page.locator(`#bot-manager-modal [data-action="open-external-bot-details"][data-bot-id="${registration.botId}"]`).click();
       await page.locator('#bot-manager-modal [data-action="external-bot-reset"]').waitFor();
       assert.equal(await page.locator("#external-bot-add-room-form").count(), 0, "room membership form must stay hidden in preview");
       const modal = page.locator("#bot-manager-modal");
@@ -355,8 +355,8 @@ test("real isolated backend supports external Bot UI pairing, polling, reset, re
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.locator('[data-action="open-bot-manager"]').first().click();
     phase("reset-poll-revoke");
-    await page.locator('[data-action="open-external-bot-details"]').waitFor();
-    await page.locator(`[data-action="open-external-bot-details"][data-bot-id="${registration.botId}"]`).click();
+    await page.locator('#bot-manager-modal [data-action="open-external-bot-details"]').waitFor();
+    await page.locator(`#bot-manager-modal [data-action="open-external-bot-details"][data-bot-id="${registration.botId}"]`).click();
     await page.locator('[data-action="external-bot-reset"]').waitFor();
     const resetResponse = page.waitForResponse((response) => new URL(response.url()).pathname === `/api/ui/bots/${registration.botId}/external/reset` && response.request().method() === "POST", { timeout: 110000 });
     await page.locator('[data-action="external-bot-reset"]').click();

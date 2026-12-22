@@ -5,6 +5,7 @@ import { isHandoffAnchorRef, readHandoffSnapshot, resolveDefaultHandoffDir } fro
 import { resolveAndReadSession } from "../agents/session-read.js";
 import { readBotCatalog, resolveBotDataDir } from "../bots/catalog.js";
 import { createBotStore } from "../bots/store.js";
+import { readExternalDirectResult, sendExternalDirectMessage } from "../bots/direct-inbox.js";
 
 function withTaskRemoteLinks(result, { config, authContext, fallbackEngine = "" } = {}) {
   if (!result || typeof result !== "object") return result;
@@ -35,7 +36,7 @@ function requireAgentReadCapability(auth, config, authContext) {
   auth.requireReadAuth(authContext);
 }
 
-export function createAgentTools({ config, auth, agentHub, getAgentHub = null, ensureRoomService = null, getSessionController = null, getExternalAuthority = null, getBotStore = null, onBotsChanged = null }) {
+export function createAgentTools({ config, auth, agentHub, getAgentHub = null, ensureRoomService = null, getSessionController = null, getExternalAuthority = null, getExternalBotAdapter = null, getBotStore = null, onBotsChanged = null }) {
   const resolveHub = async () => (typeof getAgentHub === "function" ? getAgentHub() : agentHub);
   const resolveRoomService = async (hub) => {
     if (hub?.roomService) return hub.roomService;
@@ -251,6 +252,20 @@ export function createAgentTools({ config, auth, agentHub, getAgentHub = null, e
                     deviceId: String(config?.state?.deviceId || "local"),
                   }));
               const bot = store.get(candidateId);
+              if (bot && bot.runtimeKind === "external") {
+                if (typeof getExternalBotAdapter !== "function") throw new Error("External bot service is unavailable.");
+                const adapter = await getExternalBotAdapter();
+                const dispatched = await sendExternalDirectMessage({
+                  adapter,
+                  store,
+                  botId: bot.botId,
+                  content: String(args.prompt || ""),
+                  waitSeconds: args.wait_seconds,
+                });
+                try { onBotsChanged?.(); } catch {}
+                const result = withTaskRemoteLinks(dispatched, { config, authContext, fallbackEngine: "external" });
+                return okResult(JSON.stringify(result), result);
+              }
               if (bot && bot.runtimeKind !== "external") {
                 if (!bot.enabled) throw new Error("Bot is disabled.");
                 const runtime = store.runtime(bot.botId);
@@ -356,9 +371,19 @@ export function createAgentTools({ config, auth, agentHub, getAgentHub = null, e
           auth.requireCapability("ALLOW_AGENTS", config.state.allowAgents, args.control_pin, authContext);
         }
         const hub = await resolveHub();
-        const raw = await hub.getOrUpdateResult(args, { caller: authContext?.caller });
-        const result = withTaskRemoteLinks(raw, { config, authContext });
-        return okResult(JSON.stringify(result), result);
+        try {
+          const raw = await hub.getOrUpdateResult(args, { caller: authContext?.caller });
+          const result = withTaskRemoteLinks(raw, { config, authContext });
+          return okResult(JSON.stringify(result), result);
+        } catch (error) {
+          if (!/Task not found or expired/.test(String(error?.message || "")) || typeof getExternalBotAdapter !== "function") throw error;
+          const adapter = await getExternalBotAdapter();
+          const external = await readExternalDirectResult(adapter, { deliveryId: args.task_id });
+          if (!external) throw error;
+          if (action && action !== "get") throw new Error("External bot deliveries can only be queried.");
+          const result = withTaskRemoteLinks(external, { config, authContext, fallbackEngine: "external" });
+          return okResult(JSON.stringify(result), result);
+        }
       },
     },
     {
@@ -451,6 +476,38 @@ export function createAgentTools({ config, auth, agentHub, getAgentHub = null, e
           auth.requireCapability("ALLOW_AGENTS", config.state.allowAgents, args.control_pin, authContext);
         }
         const hub = await resolveHub();
+        const notifyAction = String(args?.action || "").trim().toLowerCase() || ((args?.to_agent || args?.task_id) && (args?.message || args?.interrupt) ? "send" : "inbox");
+        if (notifyAction === "send" && args?.to_agent && authContext?.kind !== "peer") {
+          const candidateId = String(args.to_agent || "").trim().replace(/^bot:/i, "");
+          if (/^[a-zA-Z0-9_-]{1,100}$/.test(candidateId)) {
+            let ownStore = null;
+            try {
+              const store = typeof getBotStore === "function"
+                ? await getBotStore()
+                : (ownStore = createBotStore({
+                    dataDir: resolveBotDataDir({ config, homeDir: hub?.homeDir, env: hub?.env || process.env }),
+                    deviceId: String(config?.state?.deviceId || "local"),
+                  }));
+              const bot = store.get(candidateId);
+              if (bot?.runtimeKind === "external") {
+                if (typeof getExternalBotAdapter !== "function") throw new Error("External bot service is unavailable.");
+                const adapter = await getExternalBotAdapter();
+                const dispatched = await sendExternalDirectMessage({
+                  adapter,
+                  store,
+                  botId: bot.botId,
+                  content: String(args.message || ""),
+                  waitSeconds: 0,
+                });
+                try { onBotsChanged?.(); } catch {}
+                const result = { ...dispatched, action: "send" };
+                return okResult(JSON.stringify(result), result);
+              }
+            } finally {
+              ownStore?.close?.();
+            }
+          }
+        }
         const result = await hub.notifyOrInbox(args, { caller: authContext?.caller });
         return okResult(JSON.stringify(result), result);
       },

@@ -1084,7 +1084,8 @@ export function renderDesktopContactDetailMarkup({
       `;
     } else if (isExternal && canManageBots) {
       actionsHtml = `
-        <button type="button" class="btn" data-action="open-bot-manager">${icons.settings || icons.sliders || ""}<span>${esc(c.externalBotDetails || "Details")}</span></button>
+        <button type="button" class="btn btn-gold" data-action="chat-bot" data-bot-id="${esc(bot.botId)}" ${bot.enabled === false ? "disabled" : ""}>${icons.messageSquare || ""}<span>${esc(c.botChat || "Chat")}</span></button>
+        <button type="button" class="btn" data-action="open-external-bot-details" data-bot-id="${esc(bot.botId)}">${icons.settings || icons.sliders || ""}<span>${esc(c.externalBotDetails || "Details")}</span></button>
       `;
     }
   } else if (entry.kind === "engine-ready") {
@@ -1318,7 +1319,7 @@ export function renderMobileContactsTabMarkup({
       copy: c,
     })}</span>`;
     return bot.runtimeKind === "external"
-      ? `<div role="button" tabindex="0" class="mobile-contact-row is-split${isKeySelected(botKey)}" data-contact-key="${esc(botKey)}">${avatarHtml}<span class="mobile-contact-body"><span class="mobile-contact-title">${esc(bot.name || bot.botId)}</span><span class="mobile-contact-meta">${esc(c.externalBotExternal || "External Bot")} · ${esc(stateLabel)}${bot.description ? ` · ${esc(bot.description)}` : ""}</span></span></div>`
+      ? `<div class="mobile-contact-row is-split${isKeySelected(botKey)}" data-contact-key="${esc(botKey)}"><button type="button" class="mobile-contact-main-btn" data-action="chat-bot" data-bot-id="${esc(bot.botId)}" ${bot.enabled === false ? "disabled" : ""}>${avatarHtml}<span class="mobile-contact-body"><span class="mobile-contact-title">${esc(bot.name || bot.botId)}</span><span class="mobile-contact-meta">${esc(c.externalBotExternal || "External Bot")} · ${esc(stateLabel)}${bot.description ? ` · ${esc(bot.description)}` : ""}</span></span></button><span class="mobile-contact-actions"><button type="button" class="btn btn-compact btn-gold mobile-contact-primary-btn" data-action="chat-bot" data-bot-id="${esc(bot.botId)}" ${bot.enabled === false ? "disabled" : ""}>${esc(c.botChat || "Chat")}</button></span></div>`
       : `<div class="mobile-contact-row is-split${isKeySelected(botKey)}" data-contact-key="${esc(botKey)}"><button type="button" class="mobile-contact-main-btn" data-action="select-contact" data-bot-id="${esc(bot.botId)}">${avatarHtml}<span class="mobile-contact-body"><span class="mobile-contact-title">${esc(bot.name || bot.botId)}</span><span class="mobile-contact-meta">${esc(bot.enabled === false ? c.botUnavailable || "Bot is not ready" : bot.defaultEngine ? engineLabel(bot.defaultEngine) : "Bot")} · ${esc(stateLabel)}</span></span></button><span class="mobile-contact-actions"><button type="button" class="btn btn-compact btn-icon mobile-contact-edit-btn" data-action="edit-bot" data-bot-id="${esc(bot.botId)}" title="${esc(c.botEdit || "Edit Bot")}" aria-label="${esc(c.botEdit || "Edit Bot")}">${icons.settings || icons.sliders || "..."}</button><button type="button" class="btn btn-compact btn-gold mobile-contact-primary-btn" data-action="chat-bot" data-bot-id="${esc(bot.botId)}" ${bot.enabled === false ? "disabled" : ""}>${esc(c.botChat || "Chat")}</button></span></div>`;
   }).join("");
 

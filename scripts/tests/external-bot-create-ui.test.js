@@ -57,7 +57,8 @@ test("external Bot contacts do not expose local session or edit actions", () => 
   assert.match(markup, /Outside/);
   assert.match(markup, /https:\/\/example\.test\/avatar\.png/);
   assert.match(markup, /Remote agent/);
-  assert.doesNotMatch(markup, /data-action="(?:chat-bot|edit-bot)"/);
+  assert.match(markup, /data-action="chat-bot" data-bot-id="remote-1"/);
+  assert.doesNotMatch(markup, /data-action="edit-bot"/);
 });
 
 test("external Bot creation does not expose failed or expired one-time guides", () => {
