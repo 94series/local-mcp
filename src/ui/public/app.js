@@ -12891,7 +12891,7 @@ async function selectSessionById(id, { deviceId = "" } = {}) {
     if (activeCachedSession._snapshotHydrated) {
       const idbScope = msgCacheScopeForDevice(targetDeviceId);
       const idbSession = idbScope ? await getCachedSessionDetail(idbScope, id) : null;
-      if (state.selectedId !== id || activeDetailDeviceId() !== targetDeviceId) return;
+      if (state.selectedId !== id || String(state.selectedDeviceId || "").trim() !== targetDeviceId) return;
       if (idbSession && Array.isArray(idbSession.timeline) && idbSession.timeline.length > 0) {
         activeCachedSession = idbSession;
         putDetailCache(id, { session: idbSession, skipPersist: true }, targetDeviceId);
@@ -12918,7 +12918,7 @@ async function selectSessionById(id, { deviceId = "" } = {}) {
   // Memory cache miss: check asynchronous IndexedDB local message cache before showing skeleton/network wait.
   const idbScope = msgCacheScopeForDevice(targetDeviceId);
   const idbCached = idbScope ? await getCachedSessionDetail(idbScope, id) : null;
-  if (state.selectedId !== id || activeDetailDeviceId() !== targetDeviceId) return;
+  if (state.selectedId !== id || String(state.selectedDeviceId || "").trim() !== targetDeviceId) return;
   if (idbCached) {
     putDetailCache(id, { session: idbCached, skipPersist: true }, targetDeviceId);
     state.activeDetail = reconcileOptimisticWithServer(id, idbCached);

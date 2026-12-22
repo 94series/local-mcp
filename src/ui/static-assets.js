@@ -88,6 +88,7 @@ export const UI_STATIC_ASSET_DEFS = Object.freeze([
   { routePath: "/assets/mobile-connect-helpers.js", relFile: "mobile-connect-helpers.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
   { routePath: "/assets/boot-snapshot.js", relFile: "boot-snapshot.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
   { routePath: "/assets/message-cache-db.js", relFile: "message-cache-db.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
+  { routePath: "/assets/browser-pane.js", relFile: "browser-pane.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
   { routePath: "/assets/mobile-bridge.js", relFile: "mobile-bridge.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
   { routePath: "/assets/mobile-notifications.js", relFile: "mobile-notifications.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
   { routePath: "/sw.js", relFile: "sw.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
