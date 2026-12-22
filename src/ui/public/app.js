@@ -2095,9 +2095,24 @@ function isAbsoluteFsPath(filePath) {
   return /^(?:[a-zA-Z]:[\\/]|\/|\\\\)/.test(s);
 }
 
+function shouldPreferOriginalImagePreview() {
+  if (isRemoteDeviceSelected()) return false;
+  if (isMobileContainerEnv()) return false;
+  if (typeof liveP2p !== "undefined" && liveP2p?.isActive?.()) return false;
+  if (IS_DESKTOP_EMBED_SHELL) return true;
+  const linkRoute = resolveNetworkLinkRoute({
+    hostname: resolveApiHostname(),
+    connectionMode: state.connectionMode,
+    isLoopback: state.isLoopback,
+    linkRouteOverride: "",
+  });
+  return linkRoute === "local";
+}
+
 function buildMarkdownLocalImageUrl(filePath, baseDir = "") {
   const cleanPath = String(filePath || "").trim();
   if (!cleanPath) return null;
+  const preferOriginal = shouldPreferOriginalImagePreview();
   const params = new URLSearchParams({ path: cleanPath, mode: "preview", w: "1600" });
   const rawParams = new URLSearchParams({ path: cleanPath, mode: "raw" });
   if (!isAbsoluteFsPath(cleanPath) && baseDir) {
@@ -2107,12 +2122,13 @@ function buildMarkdownLocalImageUrl(filePath, baseDir = "") {
   const toPeerUrl = typeof toActiveDeviceUiUrl === "function" ? toActiveDeviceUiUrl : (u) => u;
   const previewPath = toPeerUrl(`/api/ui/workspace/file-raw?${params.toString()}`);
   const rawPath = toPeerUrl(`/api/ui/workspace/file-raw?${rawParams.toString()}`);
+  const primaryPath = preferOriginal ? rawPath : previewPath;
   const deferSrc =
     isMobileContainerEnv() ||
     Boolean(typeof liveP2p !== "undefined" && liveP2p?.isActive?.()) ||
     Boolean(typeof isAppInBackground === "function" && isAppInBackground());
   return {
-    src: deferSrc ? previewPath : resolveApiUrl(previewPath),
+    src: deferSrc ? primaryPath : resolveApiUrl(primaryPath),
     rawSrc: deferSrc ? rawPath : resolveApiUrl(rawPath),
     deferSrc,
   };
@@ -14088,8 +14104,9 @@ function prewarmImageUrlIfKnown(normalizedPath, activeCwd) {
   const encPath = encodeURIComponent(normalizedPath);
   const versionPart = matched?.mtimeMs ? `&v=${Math.trunc(Number(matched.mtimeMs))}` : "";
   const cwdPart = activeCwd ? `&cwd=${encodeURIComponent(activeCwd)}` : "";
+  const modeQuery = shouldPreferOriginalImagePreview() ? "mode=raw" : "mode=preview&w=1600";
   const url = resolveApiUrl(
-    toActiveDeviceUiUrl(`/api/ui/workspace/file-raw?path=${encPath}${cwdPart}&mode=preview&w=1600${versionPart}`)
+    toActiveDeviceUiUrl(`/api/ui/workspace/file-raw?path=${encPath}${cwdPart}&${modeQuery}${versionPart}`)
   );
   try {
     const preImg = new Image();
@@ -14167,6 +14184,7 @@ function applyOpenedWorkspaceFileData(
     });
   }
   wk.initWorkspaceMediaPreview(state.openFile, {
+    preferOriginal: shouldPreferOriginalImagePreview(),
     onUpdate: () => {
       if (state.openFile?.path === data.path) {
         patchRightPane();

@@ -130,21 +130,25 @@ export function disposeWorkspaceMediaState(file, { clearCache = false } = {}) {
 /**
  * Initialize media preview state for an opened file and kick off image fetch if needed.
  */
-export function initWorkspaceMediaPreview(file, { onUpdate } = {}) {
+export function initWorkspaceMediaPreview(file, { onUpdate, preferOriginal = false } = {}) {
   disposeWorkspaceMediaState(null);
   if (!file) return;
   if (file.kind === "image") {
     const p2pFetch = typeof globalThis.__lmcpP2pFetch === "function" ? globalThis.__lmcpP2pFetch : null;
     const mobileFetch = typeof globalThis.__lmcpMobileFetch === "function" ? globalThis.__lmcpMobileFetch : null;
-    const canDirectImg = Boolean(!p2pFetch && !mobileFetch && !file.willTranscodePreview && file.previewUrl);
+    const useOriginal = Boolean(preferOriginal && file.rawUrl);
+    const initialMode = useOriginal ? "raw" : "preview";
+    const directUrl = useOriginal ? file.rawUrl : file.previewUrl;
+    const canDirectImg = Boolean(!p2pFetch && !mobileFetch && (useOriginal || !file.willTranscodePreview) && directUrl);
     file.mediaState = {
-      mode: "preview",
+      mode: initialMode,
+      preferOriginal: useOriginal,
       loading: !canDirectImg,
       error: "",
       previewBlobUrl: "",
       rawBlobUrl: "",
-      previewFormat: canDirectImg ? formatShortType(file.mime, file.name).toLowerCase() : "",
-      previewSize: canDirectImg ? Number(file.size || 0) : 0,
+      previewFormat: !useOriginal && canDirectImg ? formatShortType(file.mime, file.name).toLowerCase() : "",
+      previewSize: !useOriginal && canDirectImg ? Number(file.size || 0) : 0,
       originalSize: Number(file.size || 0),
       originalType: String(file.mime || ""),
       previewWidth: 0,
@@ -156,7 +160,7 @@ export function initWorkspaceMediaPreview(file, { onUpdate } = {}) {
     if (canDirectImg) {
       onUpdate?.();
     } else {
-      void fetchImageChannel(file, "preview", { onUpdate });
+      void fetchImageChannel(file, initialMode, { onUpdate });
     }
   } else if (file.kind === "video" || file.kind === "audio") {
     const prepareFn =
@@ -353,7 +357,8 @@ export function getWorkspaceMediaHeaderMeta(file, { wb, formatBytes }) {
     const previewSizeNum = Number(ms.previewSize || 0);
     const previewSize = previewSizeNum > 0 ? formatBytes(previewSizeNum) : "";
     const isWebpPreview = ms.previewFormat === "webp";
-    const canToggleRaw = Boolean(file.rawUrl && (isWebpPreview || file.willTranscodePreview || mode === "raw"));
+    const preferOriginal = Boolean(ms.preferOriginal);
+    const canToggleRaw = Boolean(!preferOriginal && file.rawUrl && (isWebpPreview || file.willTranscodePreview || mode === "raw"));
 
     let fullSummary = `${origFmt} · ${origSize}`;
     let compactBadge = `${origFmt} · ${origSize}`;
@@ -366,7 +371,7 @@ export function getWorkspaceMediaHeaderMeta(file, { wb, formatBytes }) {
         fullSummary += ` (${ms.previewWidth}x${ms.previewHeight})`;
       }
       compactBadge = `WEBP · ${previewSize}`;
-    } else if (mode === "raw") {
+    } else if (mode === "raw" && !preferOriginal) {
       fullSummary = formatTemplate(wb.filesOriginalLabel || "Original {origFmt} {origSize}", {
         origFmt,
         origSize,
