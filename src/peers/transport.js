@@ -22,6 +22,7 @@ import {
   selectAeadCipher,
   verifyLanDiscoveryQuery,
 } from "./hole-punch.js";
+import { mapRouterUdpPort } from "./port-mapper.js";
 import { DEFAULT_STUN_SERVERS, discoverPublicEndpoints } from "./stun.js";
 
 export const PEER_TIERS = Object.freeze(["lan", "ipv6", "p2p_udp", "relay"]);
@@ -651,6 +652,12 @@ export class PeerTransportManager extends EventEmitter {
     this.enableLanDiscovery = options.enableLanDiscovery !== false;
     this.enableIpv6 = options.enableIpv6 !== false;
     this.enableUdpPunch = options.enableUdpPunch !== false;
+    this.enablePortMapping =
+      options.enablePortMapping !== undefined
+        ? Boolean(options.enablePortMapping)
+        : (this.enableUdpPunch && !options.dnsLookup);
+    this.portMapperFn = typeof options.portMapperFn === "function" ? options.portMapperFn : mapRouterUdpPort;
+    this._routerPortMapping = null;
 
     this.stunServers = options.stunServers ?? DEFAULT_STUN_SERVERS;
     this.dnsLookup = options.dnsLookup;
@@ -2941,12 +2948,47 @@ export class PeerTransportManager extends EventEmitter {
     if (this._cachedStun.result && now - this._cachedStun.at < 60_000) {
       return this._cachedStun.result;
     }
-    const res = await discoverPublicEndpoints({
-      socket: this.udpSocket,
-      stunServers: this.stunServers,
-      dnsLookup: this.dnsLookup,
-      timeoutMs: 1800,
-    });
+    const [res, portMapRes] = await Promise.all([
+      discoverPublicEndpoints({
+        socket: this.udpSocket,
+        stunServers: this.stunServers,
+        dnsLookup: this.dnsLookup,
+        timeoutMs: 1800,
+      }),
+      this.enablePortMapping && this.udpPort >= 1024
+        ? this.portMapperFn({
+            internalPort: this.udpPort,
+            leaseSec: 3600,
+            timeoutMs: 800,
+            description: "LocalMCP Peer UDP",
+          }).catch(() => null)
+        : Promise.resolve(null),
+    ]);
+    if (portMapRes?.ok) {
+      if (this._routerPortMapping && this._routerPortMapping !== portMapRes) {
+        void this._routerPortMapping.unmap?.().catch(() => {});
+      }
+      this._routerPortMapping = portMapRes;
+      if (portMapRes.publicRoutable && portMapRes.externalIp && portMapRes.externalPort) {
+        const mappedEp = {
+          ip: portMapRes.externalIp,
+          port: portMapRes.externalPort,
+          family: 4,
+          server: `router:${portMapRes.protocol}`,
+          rttMs: 1,
+        };
+        const existing = Array.isArray(res?.mappedEndpoints) ? res.mappedEndpoints : [];
+        const deduped = [
+          mappedEp,
+          ...existing.filter((e) => !(e.ip === mappedEp.ip && e.port === mappedEp.port)),
+        ];
+        res.ok = true;
+        res.primary = { ip: mappedEp.ip, port: mappedEp.port };
+        res.mappedEndpoints = deduped;
+        res.natMappingConsistent = true;
+        res.symmetricSuspected = false;
+      }
+    }
     this._cachedStun = { at: Date.now(), result: res };
     return res;
   }
@@ -3479,6 +3521,12 @@ export class PeerTransportManager extends EventEmitter {
 
     this.udpRouter?.dispose();
     this.udpRouter = null;
+
+    if (this._routerPortMapping) {
+      const mapping = this._routerPortMapping;
+      this._routerPortMapping = null;
+      void mapping.unmap?.().catch(() => {});
+    }
 
     const closers = [];
     if (this.directServer) {

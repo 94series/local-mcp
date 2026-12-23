@@ -746,9 +746,9 @@ export function createUiRouter({
     stunServers: webrtc?.stunServers,
     enableIpv6: webrtc?.enableIpv6 ?? true,
     enableStun: webrtc?.enableStun ?? true,
-    stunTimeoutMs: webrtc?.stunTimeoutMs ?? 1500,
-    handshakeTimeoutMs: webrtc?.handshakeTimeoutMs ?? 12_000,
-    idleTimeoutMs: webrtc?.idleTimeoutMs ?? 45_000,
+    stunTimeoutMs: webrtc?.stunTimeoutMs ?? 2000,
+    handshakeTimeoutMs: webrtc?.handshakeTimeoutMs ?? 15_000,
+    idleTimeoutMs: webrtc?.idleTimeoutMs ?? 90_000,
   });
   let lastUiHttpActivityAt = 0;
   const UI_HTTP_ACTIVE_WINDOW_MS = 60_000;

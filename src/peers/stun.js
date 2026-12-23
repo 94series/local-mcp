@@ -18,8 +18,14 @@ export const DEFAULT_STUN_SERVERS = Object.freeze([
   "stun.cdnbye.com:3478",
   "stun.cloudflare.com:3478",
   "stun.l.google.com:19302",
-  "stun1.l.google.com:19302",
+  "stun.miwifi.com:3478",
+  "stun.nextcloud.com:443",
 ]);
+
+function isBenchmarkFakeIp(ip) {
+  const parts = String(ip || "").trim().split(".").map((n) => Number(n));
+  return parts.length === 4 && parts[0] === 198 && (parts[1] === 18 || parts[1] === 19);
+}
 
 function ipv4ToBuffer(ip) {
   const parts = String(ip || "").trim().split(".");
@@ -492,23 +498,33 @@ export async function discoverPublicEndpoints({
 
     const dedup = new Map();
     for (const item of successes) {
+      const viaFakeIp = isBenchmarkFakeIp(item.serverIp);
       const key = `${item.ip}:${item.port}`;
       const existing = dedup.get(key);
-      if (!existing || item.rttMs < existing.rttMs) {
+      if (
+        !existing ||
+        (existing.viaFakeIp && !viaFakeIp) ||
+        (existing.viaFakeIp === viaFakeIp && item.rttMs < existing.rttMs)
+      ) {
         dedup.set(key, {
           ip: item.ip,
           port: item.port,
           family: item.family,
           server: item.server,
           rttMs: item.rttMs,
+          viaFakeIp,
         });
       }
     }
 
-    const mappedEndpoints = Array.from(dedup.values()).sort((a, b) => a.rttMs - b.rttMs);
-    const distinctPortsForSameIp = new Set(mappedEndpoints.map((e) => `${e.ip}:${e.port}`)).size;
-    const distinctIps = new Set(mappedEndpoints.map((e) => e.ip)).size;
-    const symmetricSuspected = successes.length >= 2 && distinctIps === 1 && distinctPortsForSameIp > 1;
+    const mappedEndpoints = Array.from(dedup.values())
+      .sort((a, b) => Number(a.viaFakeIp) - Number(b.viaFakeIp) || a.rttMs - b.rttMs)
+      .map(({ viaFakeIp: _viaFakeIp, ...rest }) => rest);
+    const directSuccesses = successes.filter((s) => !isBenchmarkFakeIp(s.serverIp));
+    const consistencyPool = directSuccesses.length >= 2 ? directSuccesses : successes;
+    const distinctPortsForSameIp = new Set(consistencyPool.map((e) => `${e.ip}:${e.port}`)).size;
+    const distinctIps = new Set(consistencyPool.map((e) => e.ip)).size;
+    const symmetricSuspected = consistencyPool.length >= 2 && distinctIps === 1 && distinctPortsForSameIp > 1;
     const natMappingConsistent = successes.length > 0 && !symmetricSuspected;
 
     return {

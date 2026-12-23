@@ -1,11 +1,11 @@
-const DEFAULT_HANDSHAKE_TIMEOUT_MS = 8000;
+const DEFAULT_HANDSHAKE_TIMEOUT_MS = 12000;
 const DEFAULT_PING_TIMEOUT_MS = 3000;
 const DEFAULT_QUICK_PROBE_TIMEOUT_MS = 1200;
 const DEFAULT_RPC_TIMEOUT_MS = 4500;
 const DEFAULT_P2P_HTTP_TIMEOUT_MS = 4000;
 const CONSECUTIVE_TIMEOUT_DOWNGRADE_THRESHOLD = 2;
 const MAX_P2P_HTTP_CLIENT_BYTES = 10 * 1024 * 1024;
-const RETRY_DELAYS_MS = [4500, 12000, 28000];
+const RETRY_DELAYS_MS = [4500, 12000, 28000, 60000];
 
 function nowMs() {
   return typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now();
@@ -494,7 +494,7 @@ export function createBrowserWebRtcP2pClient({
     });
     if (activeAttemptId !== myAttemptId || dc !== myDc || pc !== myPc) return;
     if (!pong || typeof pong !== "object") {
-      downgrade("verify_ping_timeout", { notifyServer: true, scheduleRetry: false });
+      downgrade("verify_ping_timeout", { notifyServer: true, scheduleRetry: true });
       return;
     }
     const browserPair = await readBrowserSelectedPair(myPc);
@@ -550,7 +550,7 @@ export function createBrowserWebRtcP2pClient({
     handshakeTimer = setTimeout(() => {
       handshakeTimer = null;
       if (activeAttemptId !== myAttemptId || active) return;
-      downgrade("handshake_timeout", { notifyServer: true, scheduleRetry: false });
+      downgrade("handshake_timeout", { notifyServer: true, scheduleRetry: true });
     }, handshakeTimeoutMs);
 
     myPc.onicecandidate = (ev) => {
@@ -829,7 +829,7 @@ export function createBrowserWebRtcP2pClient({
 
     if (msg.type === "webrtc_error") {
       if (msg.attemptId && msg.attemptId !== activeAttemptId) return true;
-      downgrade("server_signal_error", { notifyServer: false, scheduleRetry: false });
+      downgrade("server_signal_error", { notifyServer: false, scheduleRetry: true });
       return true;
     }
 

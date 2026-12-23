@@ -18,18 +18,22 @@ import { createAuthService } from "../../src/core/auth.js";
 import { createRuntimeConfig } from "../../src/core/config.js";
 import { createUiRouter } from "../../src/ui/api.js";
 import { DtlsClientSession, generateSelfSignedDtlsCert } from "../../src/ui/webrtc/dtls.js";
+import { DEFAULT_BROWSER_ICE_SERVERS } from "../../src/ui/webrtc/peer-session.js";
 import { SctpAssociation } from "../../src/ui/webrtc/sctp.js";
 import { buildLocalSdpAnswer, parseIceCandidateString, parseRemoteSdpOffer } from "../../src/ui/webrtc/sdp.js";
 import {
   buildIceBindingRequest,
   buildIceBindingSuccess,
   classifyDirectRoute,
+  DEFAULT_STUN_SERVERS,
   gatherLocalHostCandidates,
+  IceAgent,
   isStunPacket,
   parseStunMessage,
   STUN_BINDING_REQUEST,
   STUN_BINDING_RESPONSE,
 } from "../../src/ui/webrtc/stun-ice.js";
+import { discoverPublicEndpoints, encodeStunBindingResponse } from "../../src/peers/stun.js";
 import { resolveFinalRouteKind } from "../../src/ui/public/webrtc-p2p.js";
 
 function resolvePythonPlaywrightBin() {
@@ -1288,4 +1292,345 @@ test("Browser P2P client respects relay_only gate and custom retry backoff", asy
   assert.equal(client.isActive(), false);
   assert.equal(customDelaysCalled, false);
   client.destroy();
+});
+
+test("WebRTC STUN defaults include domestic + global split ICE groups, IceAgent preserves multi-srflx + predicts symmetric NAT port + fires onActivity", async (t) => {
+  const flatBrowserUrls = DEFAULT_BROWSER_ICE_SERVERS.flatMap((entry) => entry.urls || []);
+  assert.ok(DEFAULT_BROWSER_ICE_SERVERS.length >= 2, "Expected split domestic + global browser ICE groups");
+  assert.ok(flatBrowserUrls.some((u) => u.includes("stun.chat.bilibili.com")), "Expected domestic CN STUN in browser ICE servers");
+  assert.ok(flatBrowserUrls.some((u) => u.includes("stun.cloudflare.com")), "Expected global Cloudflare STUN in browser ICE servers");
+  assert.ok(DEFAULT_STUN_SERVERS.some((s) => s.host === "stun.chat.bilibili.com"), "Expected domestic CN STUN in server STUN list");
+
+  // Spin up two local mock STUN servers simulating a sequential symmetric NAT (+2 port delta)
+  const makeMockStun = async (mappedIp, mappedPort) => {
+    const sock = dgram.createSocket("udp4");
+    await new Promise((r) => sock.bind(0, "127.0.0.1", r));
+    sock.on("message", (msg, rinfo) => {
+      if (!isStunPacket(msg)) return;
+      const parsed = parseStunMessage(msg);
+      if (!parsed || parsed.type !== STUN_BINDING_REQUEST) return;
+      const resp = encodeStunBindingResponse({
+        transactionId: parsed.transactionId,
+        address: mappedIp,
+        port: mappedPort,
+      });
+      sock.send(resp, rinfo.port, rinfo.address);
+    });
+    return sock;
+  };
+
+  const stun1 = await makeMockStun("203.0.113.10", 40001);
+  const stun2 = await makeMockStun("203.0.113.10", 40003);
+  const probeSock = dgram.createSocket("udp4");
+  await new Promise((r) => probeSock.bind(0, "127.0.0.1", r));
+  t.after(() => {
+    try { stun1.close(); } catch {}
+    try { stun2.close(); } catch {}
+    try { probeSock.close(); } catch {}
+  });
+
+  let activityHits = 0;
+  const trickled = [];
+  const ice = new IceAgent({
+    localUfrag: "lufrag12",
+    localPwd: "lpwd12345678901234567890",
+    remoteUfrag: "rufrag12",
+    remotePwd: "rpwd12345678901234567890",
+    enableIpv6: false,
+    enableStun: true,
+    stunTimeoutMs: 1200,
+    earlyStunWaitMs: 300,
+    stunServers: [
+      { host: "127.0.0.1", port: stun1.address().port },
+      { host: "127.0.0.1", port: stun2.address().port },
+    ],
+    onCandidate: (c) => trickled.push(c),
+    onActivity: () => { activityHits += 1; },
+  });
+  t.after(() => ice.close({ immediate: true }));
+
+  const initialCands = await ice.start();
+  await delay(120);
+  const allSrflx = ice.localCandidates.filter((c) => c.type === "srflx");
+  assert.ok(initialCands.some((c) => c.type === "srflx"), "Expected fast srflx embedded directly in initial localCandidates");
+  const ports = new Set(allSrflx.map((c) => c.port));
+  assert.ok(ports.has(40001) && ports.has(40003), `Expected both distinct srflx ports kept, got ${Array.from(ports)}`);
+  assert.ok(ports.has(40005), `Expected symmetric NAT predicted port 40005, got ${Array.from(ports)}`);
+
+  // Send a valid authenticated STUN Binding Request -> must trigger onActivity
+  const req = buildIceBindingRequest({
+    remoteUfrag: "lufrag12",
+    localUfrag: "rufrag12",
+    remotePwd: "lpwd12345678901234567890",
+    controlling: true,
+    useCandidate: true,
+  });
+  probeSock.send(req.packet, ice.udp4Port, "127.0.0.1");
+  await delay(60);
+  assert.ok(activityHits >= 1, "Expected valid ICE STUN binding request to trigger onActivity");
+});
+
+test("SctpAssociation applies burst pacing + congestion window, recovers under loss, and sends graceful SHUTDOWN on clean close", async () => {
+  const serverSent = [];
+  const clientSent = [];
+  let dropOnceTsnSeen = false;
+
+  let clientSctp;
+  let serverSctp;
+
+  serverSctp = new SctpAssociation({
+    localPort: 5000,
+    remotePort: 5000,
+    sendPacket: (pkt) => {
+      serverSent.push(pkt);
+      // Drop one mid-stream DATA packet once to verify fast retransmit / RTO recovery
+      const chunkType = pkt.length >= 16 ? pkt[12] : -1;
+      if (chunkType === 0 && !dropOnceTsnSeen && serverSent.length === 5) {
+        dropOnceTsnSeen = true;
+        return true;
+      }
+      setTimeout(() => clientSctp.handlePacket(pkt), 3);
+      return true;
+    },
+  });
+
+  const receivedMsgs = [];
+  clientSctp = new SctpAssociation({
+    localPort: 5000,
+    remotePort: 5000,
+    sendPacket: (pkt) => {
+      clientSent.push(pkt);
+      setTimeout(() => serverSctp.handlePacket(pkt), 3);
+      return true;
+    },
+    onMessage: ({ data }) => receivedMsgs.push(data),
+  });
+
+  clientSctp.initiate();
+  const estDeadline = Date.now() + 1000;
+  while ((serverSctp.state !== "established" || clientSctp.state !== "established") && Date.now() < estDeadline) {
+    await delay(10);
+  }
+  assert.equal(serverSctp.state, "established");
+  assert.equal(clientSctp.state, "established");
+
+  // Send a 24KB payload: must be paced (not 24 synchronous packets in one tick) and delivered intact despite 1 dropped packet
+  const bigText = "A".repeat(24 * 1024);
+  const beforeCount = serverSent.length;
+  serverSctp.sendString(0, bigText);
+  const immediateBurst = serverSent.length - beforeCount;
+  assert.ok(immediateBurst <= 8, `Expected burst pacing <= 8 packets/tick, got ${immediateBurst}`);
+
+  const deadline = Date.now() + 2500;
+  while (receivedMsgs.length === 0 && Date.now() < deadline) {
+    await delay(25);
+  }
+  assert.equal(receivedMsgs.length, 1, "Expected 24KB message delivered cleanly over lossy link");
+  assert.equal(receivedMsgs[0].length, bigText.length);
+  assert.ok(serverSctp.srttMs > 0, "Expected adaptive SRTT measurement updated after SACK");
+
+  // Clean close (idle_timeout) must emit CHUNK_SHUTDOWN (type 7), NOT CHUNK_ABORT (type 6)
+  const preCloseLen = serverSent.length;
+  serverSctp.close("idle_timeout");
+  const closePkt = serverSent[preCloseLen];
+  assert.ok(closePkt && closePkt.length >= 16, "Expected close packet sent");
+  assert.equal(closePkt[12], 7, `Expected CHUNK_SHUTDOWN(7) on idle_timeout, got chunk type ${closePkt[12]}`);
+
+  clientSctp.close("test_done");
+});
+
+test("Browser P2P client schedules quiet retry on handshake_timeout instead of permanently giving up", async () => {
+  const { createBrowserWebRtcP2pClient } = await import("../../src/ui/public/webrtc-p2p.js");
+  const prevRtc = globalThis.RTCPeerConnection;
+  let offerCount = 0;
+  class HangingRtcPeerConnection {
+    constructor() {
+      this.iceConnectionState = "new";
+      this.connectionState = "new";
+    }
+    createDataChannel() {
+      return { readyState: "connecting", close() {}, send() {} };
+    }
+    async createOffer() {
+      return { type: "offer", sdp: "v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n" };
+    }
+    async setLocalDescription() {}
+    close() {}
+  }
+  globalThis.RTCPeerConnection = HangingRtcPeerConnection;
+  try {
+    const client = createBrowserWebRtcP2pClient({
+      sendSignal: (msg) => {
+        if (msg?.type === "webrtc_offer") offerCount += 1;
+        return true;
+      },
+      canUpgrade: () => true,
+      getRetryDelaysMs: () => [260],
+      handshakeTimeoutMs: 80,
+    });
+    const ok = await client.startUpgrade({ iceServers: [] });
+    assert.equal(ok, true);
+    await delay(460);
+    assert.ok(offerCount >= 2, `Expected automatic retry after handshake_timeout, got ${offerCount} offer(s)`);
+    client.destroy();
+  } finally {
+    globalThis.RTCPeerConnection = prevRtc;
+  }
+});
+
+test("Peer STUN discoverPublicEndpoints deprioritizes Fake-IP TUN (198.18.x.x) responses over real direct WAN endpoints", async () => {
+  const { EventEmitter } = await import("node:events");
+  const mockSock = new EventEmitter();
+  mockSock.send = (pkt, _port, addr, cb) => {
+    cb?.(null);
+    const parsed = parseStunMessage(pkt);
+    if (!parsed) return;
+    const isFake = addr === "198.18.3.117";
+    const resp = encodeStunBindingResponse({
+      transactionId: parsed.transactionId,
+      address: isFake ? "85.189.45.79" : "116.30.14.128",
+      port: isFake ? 30732 : 61196,
+    });
+    // Fake-IP responds faster (5ms) than direct WAN (40ms); direct WAN must still win as primary
+    setTimeout(() => mockSock.emit("message", resp, { address: addr, port: 3478 }), isFake ? 5 : 40);
+  };
+
+  const res = await discoverPublicEndpoints({
+    socket: mockSock,
+    stunServers: ["fake.test:3478", "direct.test:3478"],
+    timeoutMs: 800,
+    retryIntervalMs: 0,
+    dnsLookup: async (host) => ({
+      address: host === "fake.test" ? "198.18.3.117" : "180.76.162.88",
+    }),
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.primary.ip, "116.30.14.128");
+  assert.equal(res.primary.port, 61196);
+  assert.equal(res.mappedEndpoints.length, 2);
+});
+
+test("Router PortMapper encodes/parses PCP & NAT-PMP, guards UPnP XML against SSRF, and IceAgent binds per-NIC sockets + unmaps router port on close", async (t) => {
+  const {
+    encodePcpMapRequest,
+    parsePcpMapResponse,
+    encodeNatPmpMapRequest,
+    parseNatPmpMapResponse,
+    parseNatPmpExternalIpResponse,
+    parseUpnpDeviceDescription,
+    isPublicRoutableIpv4,
+  } = await import("../../src/peers/port-mapper.js");
+
+  // 1. PCP v2 MAP round-trip validation
+  const { packet: pcpReq, nonce } = encodePcpMapRequest({
+    clientIp: "192.168.18.7",
+    internalPort: 45123,
+    suggestedExternalPort: 45123,
+    lifetimeSec: 3600,
+    protocol: "udp",
+  });
+  assert.equal(pcpReq.length, 60);
+  assert.equal(pcpReq[0], 2);
+  assert.equal(pcpReq[1], 1);
+  assert.equal(pcpReq.readUInt16BE(40), 45123);
+
+  const pcpResp = Buffer.alloc(60);
+  pcpResp[0] = 2;
+  pcpResp[1] = 0x81;
+  pcpResp[3] = 0;
+  pcpResp.writeUInt32BE(3600, 4);
+  pcpResp.writeUInt32BE(12345, 8);
+  nonce.copy(pcpResp, 24);
+  pcpResp[36] = 17;
+  pcpResp.writeUInt16BE(45123, 40);
+  pcpResp.writeUInt16BE(55123, 42);
+  pcpResp[54] = 0xff;
+  pcpResp[55] = 0xff;
+  Buffer.from([14, 153, 3, 95]).copy(pcpResp, 56);
+  const parsedPcp = parsePcpMapResponse(pcpResp, nonce);
+  assert.equal(parsedPcp.ok, true);
+  assert.equal(parsedPcp.externalIp, "14.153.3.95");
+  assert.equal(parsedPcp.externalPort, 55123);
+  assert.equal(isPublicRoutableIpv4("14.153.3.95"), true);
+  assert.equal(isPublicRoutableIpv4("100.64.10.2"), false); // RFC 6598 CGNAT
+
+  // 2. NAT-PMP v0 request/response parsing
+  const pmpReq = encodeNatPmpMapRequest({ internalPort: 45123, suggestedExternalPort: 45123, lifetimeSec: 3600 });
+  assert.equal(pmpReq.length, 12);
+  const pmpExt = Buffer.from([0, 128, 0, 0, 0, 0, 0, 10, 116, 30, 14, 128]);
+  assert.equal(parseNatPmpExternalIpResponse(pmpExt).externalIp, "116.30.14.128");
+  const pmpResp = Buffer.alloc(16);
+  pmpResp[0] = 0;
+  pmpResp[1] = 129;
+  pmpResp.writeUInt16BE(45123, 8);
+  pmpResp.writeUInt16BE(61196, 10);
+  pmpResp.writeUInt32BE(3600, 12);
+  const parsedPmp = parseNatPmpMapResponse(pmpResp);
+  assert.equal(parsedPmp.ok, true);
+  assert.equal(parsedPmp.externalPort, 61196);
+
+  // 3. UPnP Description XML preference (WANIPConnection:2 > :1) & SSRF guard
+  const validXml = `<root><device><serviceList>
+    <service><serviceType>urn:schemas-upnp-org:service:WANIPConnection:1</serviceType><controlURL>/ctl/v1</controlURL></service>
+    <service><serviceType>urn:schemas-upnp-org:service:WANIPConnection:2</serviceType><controlURL>/ctl/v2</controlURL></service>
+  </serviceList></device></root>`;
+  const parsedUpnp = parseUpnpDeviceDescription(validXml, "http://192.168.18.1:5000/desc.xml", {
+    allowedGatewayIp: "192.168.18.1",
+  });
+  assert.equal(parsedUpnp.serviceType, "urn:schemas-upnp-org:service:WANIPConnection:2");
+  assert.equal(parsedUpnp.controlUrl, "http://192.168.18.1:5000/ctl/v2");
+
+  // SSRF guard must reject public/external or cross-subnet controlURLs
+  const evilXml = `<root><device><serviceList>
+    <service><serviceType>urn:schemas-upnp-org:service:WANIPConnection:1</serviceType><controlURL>http://169.254.169.254/latest/meta-data</controlURL></service>
+  </serviceList></device></root>`;
+  assert.equal(
+    parseUpnpDeviceDescription(evilXml, "http://192.168.18.1:5000/desc.xml", { allowedGatewayIp: "192.168.18.1" }),
+    null
+  );
+  assert.equal(parseUpnpDeviceDescription(validXml, "http://8.8.8.8/desc.xml"), null);
+
+  // 4. IceAgent integrates router PortMapper candidate + per-NIC sockets + unmap on close
+  let unmappedCalled = false;
+  const trickled = [];
+  const ice = new IceAgent({
+    localUfrag: "lufrag99",
+    localPwd: "lpwd99999999999999999999",
+    enableIpv6: false,
+    enableStun: false,
+    enablePerNicSockets: true,
+    enablePortMapping: true,
+    portMapperFn: async ({ internalPort }) => ({
+      ok: true,
+      protocol: "upnp",
+      externalIp: "14.153.3.95",
+      externalPort: internalPort,
+      internalPort,
+      leaseSec: 1800,
+      publicRoutable: true,
+      unmap: async () => {
+        unmappedCalled = true;
+      },
+    }),
+    onCandidate: (c) => trickled.push(c),
+  });
+  t.after(() => ice.close({ immediate: true }));
+
+  const cands = await ice.start();
+  await delay(50);
+  const mappedCand = ice.localCandidates.find((c) => c.viaPortMapper);
+  assert.ok(mappedCand, "Expected router PortMapper srflx candidate added to IceAgent");
+  assert.equal(mappedCand.ip, "14.153.3.95");
+  assert.equal(mappedCand.portMapperProtocol, "upnp");
+  assert.ok(trickled.some((c) => c.viaPortMapper), "Expected PortMapper candidate trickled via onCandidate");
+
+  // Every bound per-NIC socket must match its host candidate port
+  for (const nic of ice.udp4NicSockets) {
+    const matchHost = cands.find((c) => c.type === "host" && c.ip === nic.ip);
+    assert.ok(matchHost && matchHost.port === nic.port, `Expected per-NIC host candidate port ${nic.port} for ${nic.ip}`);
+  }
+
+  ice.close({ immediate: true });
+  await delay(20);
+  assert.equal(unmappedCalled, true, "Expected IceAgent.close() to release router port mapping");
 });

@@ -507,19 +507,19 @@ export class DtlsServerSession {
   _checkReplayEpoch1(seq) {
     if (seq > this.maxReadSeqEpoch1) return true;
     const diff = this.maxReadSeqEpoch1 - seq;
-    if (diff >= 64) return false;
+    if (diff >= 256) return false;
     return ((this.replayWindowEpoch1 >> BigInt(diff)) & 1n) === 0n;
   }
 
   _markReplayEpoch1(seq) {
     if (seq > this.maxReadSeqEpoch1) {
       const shift = seq - this.maxReadSeqEpoch1;
-      if (shift >= 64) this.replayWindowEpoch1 = 1n;
-      else this.replayWindowEpoch1 = ((this.replayWindowEpoch1 << BigInt(shift)) | 1n) & ((1n << 64n) - 1n);
+      if (shift >= 256) this.replayWindowEpoch1 = 1n;
+      else this.replayWindowEpoch1 = ((this.replayWindowEpoch1 << BigInt(shift)) | 1n) & ((1n << 256n) - 1n);
       this.maxReadSeqEpoch1 = seq;
     } else {
       const diff = this.maxReadSeqEpoch1 - seq;
-      if (diff < 64) this.replayWindowEpoch1 |= 1n << BigInt(diff);
+      if (diff < 256) this.replayWindowEpoch1 |= 1n << BigInt(diff);
     }
   }
 

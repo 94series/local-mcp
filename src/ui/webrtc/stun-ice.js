@@ -3,6 +3,7 @@ import dgram from "node:dgram";
 import dns from "node:dns";
 import net from "node:net";
 import os from "node:os";
+import { detectDefaultGatewaySync, mapRouterUdpPort } from "../../peers/port-mapper.js";
 
 export const STUN_MAGIC_COOKIE = 0x2112a442;
 export const STUN_BINDING_REQUEST = 0x0001;
@@ -25,7 +26,48 @@ export const DEFAULT_STUN_SERVERS = Object.freeze([
   { host: "stun.cdnbye.com", port: 3478 },
   { host: "stun.cloudflare.com", port: 3478 },
   { host: "stun.l.google.com", port: 19302 },
+  { host: "stun.miwifi.com", port: 3478 },
+  { host: "stun.nextcloud.com", port: 443 },
 ]);
+
+const STUN_DNS_CACHE_TTL_MS = 5 * 60 * 1000;
+const STUN_DNS_CACHE_MAX = 64;
+const stunDnsCache = new Map();
+
+async function lookupStunIpv4Cached(host, timeoutMs = 1200) {
+  const cleanHost = String(host || "").trim().toLowerCase();
+  if (!cleanHost) return "";
+  if (net.isIPv4(cleanHost)) return cleanHost;
+  const now = Date.now();
+  const cached = stunDnsCache.get(cleanHost);
+  if (cached && cached.expiresAt > now) {
+    return cached.address;
+  }
+  let timer = null;
+  try {
+    const res = await Promise.race([
+      dns.promises.lookup(cleanHost, { family: 4 }),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("stun_dns_timeout")), Math.max(200, timeoutMs));
+        timer.unref?.();
+      }),
+    ]);
+    const address = normalizeIp(res?.address || "");
+    if (address && net.isIPv4(address)) {
+      if (stunDnsCache.size >= STUN_DNS_CACHE_MAX) {
+        const oldest = stunDnsCache.keys().next().value;
+        if (oldest) stunDnsCache.delete(oldest);
+      }
+      stunDnsCache.set(cleanHost, { address, expiresAt: now + STUN_DNS_CACHE_TTL_MS });
+      return address;
+    }
+    return "";
+  } catch {
+    return "";
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 const CRC32_TABLE = (() => {
   const table = new Uint32Array(256);
@@ -530,10 +572,16 @@ export class IceAgent {
     stunServers = DEFAULT_STUN_SERVERS,
     enableIpv6 = true,
     enableStun = true,
-    stunTimeoutMs = 1500,
+    enablePerNicSockets = true,
+    enablePortMapping = undefined,
+    portMapperFn = mapRouterUdpPort,
+    stunTimeoutMs = 2000,
+    earlyStunWaitMs = 250,
+    keepaliveIntervalMs = 15_000,
     onCandidate = null,
     onSelected = null,
     onDtlsPacket = null,
+    onActivity = null,
   }) {
     this.localUfrag = localUfrag;
     this.localPwd = localPwd;
@@ -542,20 +590,35 @@ export class IceAgent {
     this.stunServers = Array.isArray(stunServers) ? stunServers : [];
     this.enableIpv6 = enableIpv6 !== false;
     this.enableStun = enableStun !== false && this.stunServers.length > 0;
-    this.stunTimeoutMs = Math.max(250, Number(stunTimeoutMs) || 1500);
+    this.enablePerNicSockets = enablePerNicSockets !== false;
+    this.enablePortMapping =
+      enablePortMapping !== undefined ? Boolean(enablePortMapping) : this.enableStun;
+    this.portMapperFn = typeof portMapperFn === "function" ? portMapperFn : mapRouterUdpPort;
+    this.stunTimeoutMs = Math.max(250, Number(stunTimeoutMs) || 2000);
+    this.earlyStunWaitMs = Math.max(0, Math.min(1000, Number(earlyStunWaitMs ?? 250) || 0));
+    this.keepaliveIntervalMs = Math.max(5000, Number(keepaliveIntervalMs) || 15_000);
     this.onCandidate = onCandidate;
     this.onSelected = onSelected;
     this.onDtlsPacket = onDtlsPacket;
+    this.onActivity = onActivity;
 
     this.udp4 = null;
     this.udp6 = null;
     this.udp4Port = 0;
     this.udp6Port = 0;
+    this.udp4NicSockets = [];
+    this.socketMeta = new Map();
+    this._portMapping = null;
     this.localCandidates = [];
     this.localHostIpSet = new Set(["127.0.0.1", "::1"]);
     this.localPrimaryIpv4 = "";
     this.localPrimaryIpv6 = "";
     this.srflxCandidate = null;
+    this.srflxCandidates = new Map();
+    this._srflxSeq = 0;
+    this._earlyStunResolve = null;
+    this._adjacentProbedIps = new Set();
+    this._lastKeepaliveAt = 0;
     this.remoteCandidates = new Map();
     this.pendingStunProbes = new Map();
     this.outgoingChecks = new Map();
@@ -563,7 +626,67 @@ export class IceAgent {
     this.selectedEndpoint = null;
     this.checkTimer = null;
     this.stunTimer = null;
+    this.stunRetryTimers = [];
     this.closed = false;
+  }
+
+  _getAllUdp4SocketEntries() {
+    const out = [];
+    for (const nic of this.udp4NicSockets) {
+      if (nic?.socket) out.push(nic);
+    }
+    if (this.udp4) {
+      out.push({ ip: "0.0.0.0", port: this.udp4Port, socket: this.udp4, isWildcard: true });
+    }
+    return out;
+  }
+
+  async _bindPerNicUdp4Sockets(hostCandidates) {
+    if (!this.enablePerNicSockets || this.closed) return;
+    const nicIps = [];
+    const seen = new Set();
+    for (const c of hostCandidates) {
+      if (c.family !== 4 || !c.ip) continue;
+      if (isLoopbackIp(c.ip) || isBenchmarkTunIp(c.ip) || c.ip.startsWith("169.254.")) continue;
+      if (seen.has(c.ip)) continue;
+      seen.add(c.ip);
+      nicIps.push(c.ip);
+      if (nicIps.length >= 4) break;
+    }
+    await Promise.all(
+      nicIps.map(async (nicIp) => {
+        if (this.closed) return;
+        const sock = dgram.createSocket("udp4");
+        sock.on("error", () => {});
+        sock.on("message", (msg, rinfo) => this._handleUdpPacket(msg, rinfo, 4, sock));
+        try {
+          await new Promise((resolve, reject) => {
+            const onErr = (err) => reject(err);
+            sock.once("error", onErr);
+            sock.bind(0, nicIp, () => {
+              sock.off("error", onErr);
+              resolve();
+            });
+          });
+          if (this.closed) {
+            try { sock.close(); } catch {}
+            return;
+          }
+          const port = sock.address().port;
+          sock.unref?.();
+          const entry = { ip: nicIp, port, socket: sock, isWildcard: false };
+          this.udp4NicSockets.push(entry);
+          this.socketMeta.set(sock, { ip: nicIp, port, family: 4, isWildcard: false });
+          for (const c of hostCandidates) {
+            if (c.family === 4 && c.ip === nicIp) {
+              c.port = port;
+            }
+          }
+        } catch {
+          try { sock.close(); } catch {}
+        }
+      })
+    );
   }
 
   async start() {
@@ -581,6 +704,7 @@ export class IceAgent {
     });
     this.udp4Port = this.udp4.address().port;
     this.udp4.unref?.();
+    this.socketMeta.set(this.udp4, { ip: "", port: this.udp4Port, family: 4, isWildcard: true });
 
     if (this.enableIpv6) {
       try {
@@ -598,6 +722,7 @@ export class IceAgent {
         this.udp6 = sock6;
         this.udp6Port = sock6.address().port;
         this.udp6.unref?.();
+        this.socketMeta.set(this.udp6, { ip: "", port: this.udp6Port, family: 6, isWildcard: true });
       } catch {
         try {
           this.udp6?.close();
@@ -613,6 +738,7 @@ export class IceAgent {
       udp6Port: this.udp6Port,
       includeLoopback: true,
     });
+    await this._bindPerNicUdp4Sockets(this.localCandidates);
     this.localPrimaryIpv4 =
       this.localCandidates.find((c) => c.family === 4 && !isLoopbackIp(c.ip))?.ip ||
       this.localCandidates.find((c) => c.family === 4)?.ip ||
@@ -622,11 +748,92 @@ export class IceAgent {
       this.localCandidates.find((c) => c.family === 6)?.ip ||
       "";
 
+    if (this.enablePortMapping) {
+      void this._startRouterPortMapping();
+    }
     if (this.enableStun) {
-      void this._startStunGathering();
+      const gatherPromise = this._startStunGathering();
+      const waitBudget = Math.min(this.earlyStunWaitMs, this.stunTimeoutMs);
+      if (waitBudget > 0) {
+        await new Promise((resolve) => {
+          let done = false;
+          const finish = () => {
+            if (done) return;
+            done = true;
+            this._earlyStunResolve = null;
+            clearTimeout(timer);
+            resolve();
+          };
+          this._earlyStunResolve = finish;
+          const timer = setTimeout(finish, waitBudget);
+          timer.unref?.();
+          void gatherPromise.then(() => {
+            if (this.srflxCandidates.size > 0 || this.pendingStunProbes.size === 0) {
+              finish();
+            }
+          });
+        });
+      }
     }
     this._startCheckPacer();
     return this.localCandidates;
+  }
+
+  async _startRouterPortMapping() {
+    if (this.closed || !this.enablePortMapping) return;
+    try {
+      const gwInfo = detectDefaultGatewaySync();
+      const matchedNic =
+        (gwInfo?.localIp && this.udp4NicSockets.find((n) => n.ip === gwInfo.localIp)) ||
+        this.udp4NicSockets[0] ||
+        null;
+      const targetPort = matchedNic ? matchedNic.port : this.udp4Port;
+      const targetLocalIp = matchedNic ? matchedNic.ip : (gwInfo?.localIp || "");
+      if (!targetPort || targetPort < 1024) return;
+
+      const mapped = await this.portMapperFn({
+        internalPort: targetPort,
+        localIp: targetLocalIp,
+        gatewayIp: gwInfo?.gatewayIp || "",
+        leaseSec: 1800,
+        timeoutMs: 800,
+        description: "LocalMCP WebRTC",
+      });
+      if (this.closed) {
+        if (mapped?.ok) void mapped.unmap?.().catch(() => {});
+        return;
+      }
+      if (!mapped || !mapped.ok) return;
+      this._portMapping = mapped;
+      if (mapped.publicRoutable && mapped.externalIp && mapped.externalPort) {
+        const srflxKey = `${mapped.externalIp}:${mapped.externalPort}`;
+        if (!this.srflxCandidates.has(srflxKey)) {
+          this._srflxSeq += 1;
+          const cand = {
+            foundation: `${mapped.protocol || "pmp"}${this._srflxSeq}`,
+            component: 1,
+            protocol: "udp",
+            priority: computeIceCandidatePriority("srflx", 65535, 1),
+            ip: mapped.externalIp,
+            port: mapped.externalPort,
+            type: "srflx",
+            raddr: targetLocalIp || "0.0.0.0",
+            rport: targetPort,
+            family: 4,
+            viaFakeIp: false,
+            viaPortMapper: true,
+            portMapperProtocol: mapped.protocol || "pmp",
+          };
+          this.srflxCandidates.set(srflxKey, cand);
+          if (!this.srflxCandidate || this.srflxCandidate.viaFakeIp) {
+            this.srflxCandidate = cand;
+          }
+          this.localCandidates.push(cand);
+          this.onCandidate?.(cand);
+          this._earlyStunResolve?.();
+        }
+      }
+    } catch {}
   }
 
   setRemoteCredentials(remoteUfrag, remotePwd) {
@@ -685,7 +892,7 @@ export class IceAgent {
     return {
       routeKind: ep.routeKind,
       localIp: ep.localIp,
-      localPort: ep.family === 6 ? this.udp6Port : this.udp4Port,
+      localPort: ep.localPort || (ep.family === 6 ? this.udp6Port : this.udp4Port),
       localType: ep.localType,
       remoteIp: ep.address,
       remotePort: ep.port,
@@ -696,38 +903,78 @@ export class IceAgent {
 
   async _startStunGathering() {
     if (this.closed || !this.udp4 || this.stunServers.length === 0) return;
-    const settled = await Promise.allSettled(
-      this.stunServers.slice(0, 4).map(async (srv) => {
+    const dnsTimeoutMs = Math.min(1200, this.stunTimeoutMs);
+    const resolved = await Promise.all(
+      this.stunServers.slice(0, 6).map(async (srv) => {
         const host = String(srv?.host || "").trim();
         const port = Number(srv?.port || 3478);
-        if (!host || !Number.isInteger(port) || port <= 0) return null;
-        if (net.isIPv4(host)) {
-          return { address: host, port };
-        }
-        const res = await dns.promises.lookup(host, { family: 4 });
-        return res?.address ? { address: res.address, port } : null;
+        if (!host || !Number.isInteger(port) || port <= 0 || port > 65535) return null;
+        const address = await lookupStunIpv4Cached(host, dnsTimeoutMs);
+        if (!address) return null;
+        return {
+          host,
+          address,
+          port,
+          isFakeIp: isBenchmarkTunIp(address),
+          answeredSockets: new Set(),
+        };
       })
     );
-    const targets = settled
-      .filter((item) => item.status === "fulfilled" && item.value)
-      .map((item) => item.value);
-    if (this.closed || this.srflxCandidate || targets.length === 0) return;
-    for (const t of targets) {
-      const txn = randomBytes(12);
-      const txnKey = txn.toString("hex");
-      this.pendingStunProbes.set(txnKey, { createdAt: Date.now() });
-      const pkt = buildStunMessage({
-        type: STUN_BINDING_REQUEST,
-        transactionId: txn,
-        includeFingerprint: false,
-      });
-      try {
-        this.udp4.send(pkt, t.port, t.address);
-      } catch {}
+    if (this.closed || !this.udp4) return;
+    const dedup = new Map();
+    for (const item of resolved) {
+      if (!item) continue;
+      const key = `${item.address}:${item.port}`;
+      if (!dedup.has(key)) dedup.set(key, item);
+    }
+    const targets = Array.from(dedup.values()).sort((a, b) => Number(a.isFakeIp) - Number(b.isFakeIp));
+    if (targets.length === 0) return;
+
+    const sockEntries = this._getAllUdp4SocketEntries();
+    const sendProbeBurst = (onlyUnanswered = false) => {
+      if (this.closed) return;
+      for (const sockEntry of sockEntries) {
+        for (const t of targets) {
+          if (onlyUnanswered && t.answeredSockets.has(sockEntry.port)) continue;
+          // Loopback mock STUN servers can only be reached from the wildcard 0.0.0.0 socket
+          if (isLoopbackIp(t.address) && !sockEntry.isWildcard) continue;
+          const txn = randomBytes(12);
+          const txnKey = txn.toString("hex");
+          this.pendingStunProbes.set(txnKey, {
+            createdAt: Date.now(),
+            target: t,
+            isFakeIp: t.isFakeIp,
+            localIp: sockEntry.ip,
+            localPort: sockEntry.port,
+          });
+          const pkt = buildStunMessage({
+            type: STUN_BINDING_REQUEST,
+            transactionId: txn,
+            includeFingerprint: false,
+          });
+          try {
+            sockEntry.socket.send(pkt, t.port, t.address);
+          } catch {}
+        }
+      }
+    };
+
+    sendProbeBurst(false);
+    for (const retryDelay of [320, 800]) {
+      if (retryDelay < this.stunTimeoutMs) {
+        const rt = setTimeout(() => {
+          if (this.closed) return;
+          if (retryDelay >= 800 && this.srflxCandidates.size > 0 && !this.srflxCandidate?.viaFakeIp) return;
+          sendProbeBurst(true);
+        }, retryDelay);
+        rt.unref?.();
+        this.stunRetryTimers.push(rt);
+      }
     }
     this.stunTimer = setTimeout(() => {
       this.pendingStunProbes.clear();
       this.stunTimer = null;
+      this._earlyStunResolve?.();
     }, this.stunTimeoutMs);
     this.stunTimer.unref?.();
   }
@@ -738,22 +985,59 @@ export class IceAgent {
       if (this.closed) return;
       const now = Date.now();
       for (const entry of this.remoteCandidates.values()) {
-        if (entry.succeeded || entry.attempts >= 8) continue;
-        const waitMs = Math.min(800, 120 * Math.pow(1.6, entry.attempts));
+        if (entry.succeeded || entry.attempts >= 16) continue;
+        const waitMs = Math.min(1000, 100 * Math.pow(1.45, entry.attempts));
         if (now - entry.lastSentAt >= waitMs) {
           this._sendCheckToRemote(entry);
+          if (
+            !this.selectedEndpoint &&
+            entry.type === "srflx" &&
+            entry.family === 4 &&
+            !isPrivateLanIp(entry.ip) &&
+            entry.attempts === 4 &&
+            !this._adjacentProbedIps.has(entry.ip)
+          ) {
+            this._adjacentProbedIps.add(entry.ip);
+            this._enqueueAdjacentPortProbes(entry.ip, entry.port);
+          }
         }
+      }
+      if (
+        this.selectedEndpoint &&
+        !isLoopbackIp(this.selectedEndpoint.address) &&
+        now - this._lastKeepaliveAt >= this.keepaliveIntervalMs
+      ) {
+        this._sendKeepaliveCheck(this.selectedEndpoint);
       }
     }, 90);
     this.checkTimer.unref?.();
   }
 
-  _sendCheckToRemote(entry) {
-    if (this.closed || !this.remoteUfrag || !this.remotePwd) return;
-    const sock = entry.family === 6 ? this.udp6 : this.udp4;
-    if (!sock) return;
-    entry.attempts += 1;
-    entry.lastSentAt = Date.now();
+  _enqueueAdjacentPortProbes(ip, basePort) {
+    const offsets = [1, 2, -1, 3, 4, -2, 5, 6];
+    for (const delta of offsets) {
+      const p = basePort + delta;
+      if (p <= 0 || p > 65535) continue;
+      const key = `4:${ip}:${p}`;
+      if (this.remoteCandidates.has(key)) continue;
+      const entry = {
+        key,
+        ip,
+        port: p,
+        family: 4,
+        type: "prflx",
+        attempts: 11,
+        succeeded: false,
+        lastSentAt: 0,
+      };
+      this.remoteCandidates.set(key, entry);
+      this._sendCheckToRemote(entry);
+    }
+  }
+
+  _sendKeepaliveCheck(ep) {
+    if (this.closed || !ep?.socket || !this.remoteUfrag || !this.remotePwd) return;
+    this._lastKeepaliveAt = Date.now();
     const { transactionKey, packet } = buildIceBindingRequest({
       remoteUfrag: this.remoteUfrag,
       localUfrag: this.localUfrag,
@@ -763,23 +1047,60 @@ export class IceAgent {
       useCandidate: false,
     });
     this.outgoingChecks.set(transactionKey, {
-      entryKey: entry.key,
-      sentAt: Date.now(),
+      entryKey: `${ep.family}:${ep.address}:${ep.port}`,
+      sentAt: this._lastKeepaliveAt,
+      keepalive: true,
     });
-    if (this.outgoingChecks.size > 128) {
+    if (this.outgoingChecks.size > 256) {
       const oldest = this.outgoingChecks.keys().next().value;
       if (oldest) this.outgoingChecks.delete(oldest);
     }
     try {
-      sock.send(packet, entry.port, entry.ip);
+      ep.socket.send(packet, ep.port, ep.address);
     } catch {}
+  }
+
+  _sendCheckToRemote(entry) {
+    if (this.closed || !this.remoteUfrag || !this.remotePwd) return;
+    const socketsToUse =
+      entry.family === 6
+        ? (this.udp6 ? [this.udp6] : [])
+        : isLoopbackIp(entry.ip)
+          ? (this.udp4 ? [this.udp4] : [])
+          : this._getAllUdp4SocketEntries().map((x) => x.socket);
+    if (socketsToUse.length === 0) return;
+    entry.attempts += 1;
+    entry.lastSentAt = Date.now();
+    for (const sock of socketsToUse) {
+      const { transactionKey, packet } = buildIceBindingRequest({
+        remoteUfrag: this.remoteUfrag,
+        localUfrag: this.localUfrag,
+        remotePwd: this.remotePwd,
+        tieBreaker: this.tieBreaker,
+        controlling: false,
+        useCandidate: false,
+      });
+      this.outgoingChecks.set(transactionKey, {
+        entryKey: entry.key,
+        sentAt: entry.lastSentAt,
+      });
+      if (this.outgoingChecks.size > 256) {
+        const oldest = this.outgoingChecks.keys().next().value;
+        if (oldest) this.outgoingChecks.delete(oldest);
+      }
+      try {
+        sock.send(packet, entry.port, entry.ip);
+      } catch {}
+    }
   }
 
   _selectEndpoint({ address, port, family, socket, remoteType = "prflx", nominated = false }) {
     const cleanRemote = normalizeIp(address);
+    const sockMeta = this.socketMeta.get(socket) || null;
     const localIp = family === 6
       ? (isLoopbackIp(cleanRemote) ? "::1" : (this.localPrimaryIpv6 || "::1"))
-      : (isLoopbackIp(cleanRemote) ? "127.0.0.1" : this.localPrimaryIpv4);
+      : (isLoopbackIp(cleanRemote) ? "127.0.0.1" : (sockMeta?.ip || this.localPrimaryIpv4));
+    const localPort = sockMeta?.port || (family === 6 ? this.udp6Port : this.udp4Port);
     const localType =
       family === 4 && !isPrivateLanIp(cleanRemote) && this.srflxCandidate ? "srflx" : "host";
     const routeKind = classifyDirectRoute({
@@ -795,6 +1116,7 @@ export class IceAgent {
       prev.address !== cleanRemote ||
       prev.port !== port ||
       prev.family !== family ||
+      prev.socket !== socket ||
       prev.routeKind !== routeKind ||
       (nominated && !prev.nominated);
 
@@ -808,6 +1130,7 @@ export class IceAgent {
         family,
         socket,
         localIp,
+        localPort,
         localType,
         remoteType,
         routeKind,
@@ -829,25 +1152,53 @@ export class IceAgent {
 
       if (parsed.type === STUN_BINDING_RESPONSE) {
         if (this.pendingStunProbes.has(parsed.transactionKey)) {
+          const probeMeta = this.pendingStunProbes.get(parsed.transactionKey);
           this.pendingStunProbes.delete(parsed.transactionKey);
-          if (!this.srflxCandidate && parsed.xorMapped?.address && parsed.xorMapped?.port) {
+          const probeLocalPort = probeMeta?.localPort || this.udp4Port;
+          const probeLocalIp = probeMeta?.localIp || "0.0.0.0";
+          if (probeMeta?.target?.answeredSockets) {
+            probeMeta.target.answeredSockets.add(probeLocalPort);
+          }
+          if (parsed.xorMapped?.address && parsed.xorMapped?.port) {
             const mappedIp = normalizeIp(parsed.xorMapped.address);
-            if (mappedIp && net.isIPv4(mappedIp) && !isPrivateLanIp(mappedIp)) {
-              const cand = {
-                foundation: "srflx1",
-                component: 1,
-                protocol: "udp",
-                priority: computeIceCandidatePriority("srflx", 65535, 1),
-                ip: mappedIp,
-                port: parsed.xorMapped.port,
-                type: "srflx",
-                raddr: "0.0.0.0",
-                rport: this.udp4Port,
-                family: 4,
-              };
-              this.srflxCandidate = cand;
-              this.localCandidates.push(cand);
-              this.onCandidate?.(cand);
+            const mappedPort = Number(parsed.xorMapped.port);
+            if (mappedIp && net.isIPv4(mappedIp) && !isPrivateLanIp(mappedIp) && mappedPort > 0 && mappedPort <= 65535) {
+              const viaFakeIp = Boolean(probeMeta?.isFakeIp);
+              const srflxKey = `${mappedIp}:${mappedPort}`;
+              const existing = this.srflxCandidates.get(srflxKey);
+              if (!existing) {
+                this._srflxSeq += 1;
+                const localPref = viaFakeIp ? Math.max(100, 64000 - this._srflxSeq) : Math.max(100, 65535 - this._srflxSeq);
+                const cand = {
+                  foundation: `srflx${this._srflxSeq}`,
+                  component: 1,
+                  protocol: "udp",
+                  priority: computeIceCandidatePriority("srflx", localPref, 1),
+                  ip: mappedIp,
+                  port: mappedPort,
+                  type: "srflx",
+                  raddr: probeLocalIp,
+                  rport: probeLocalPort,
+                  family: 4,
+                  viaFakeIp,
+                };
+                this.srflxCandidates.set(srflxKey, cand);
+                if (!this.srflxCandidate || (this.srflxCandidate.viaFakeIp && !viaFakeIp)) {
+                  this.srflxCandidate = cand;
+                }
+                this.localCandidates.push(cand);
+                this.onCandidate?.(cand);
+
+                if (!viaFakeIp) {
+                  this._maybeEmitPredictedSymmetricCandidate(mappedIp, probeLocalPort);
+                  this._earlyStunResolve?.();
+                }
+              } else if (existing.viaFakeIp && !viaFakeIp) {
+                existing.viaFakeIp = false;
+                existing.priority = computeIceCandidatePriority("srflx", 65535, 1);
+                this.srflxCandidate = existing;
+                this._earlyStunResolve?.();
+              }
             }
           }
           return;
@@ -856,6 +1207,8 @@ export class IceAgent {
         const outCheck = this.outgoingChecks.get(parsed.transactionKey);
         if (outCheck) {
           this.outgoingChecks.delete(parsed.transactionKey);
+          this.onActivity?.();
+          if (outCheck.keepalive) return;
           const entry = this.remoteCandidates.get(outCheck.entryKey);
           if (entry) {
             entry.succeeded = true;
@@ -877,6 +1230,7 @@ export class IceAgent {
         if (parsed.hasIntegrity && !verifyStunMessageIntegrity(parsed, this.localPwd)) return;
         if (parsed.hasFingerprint && !verifyStunFingerprint(parsed)) return;
 
+        this.onActivity?.();
         const cleanRemote = normalizeIp(rinfo.address);
         const resp = buildIceBindingSuccess({
           transactionId: parsed.transactionId,
@@ -933,7 +1287,9 @@ export class IceAgent {
       } else if (
         this.selectedEndpoint &&
         known &&
-        (this.selectedEndpoint.address !== cleanRemote || this.selectedEndpoint.port !== rinfo.port)
+        (this.selectedEndpoint.address !== cleanRemote ||
+          this.selectedEndpoint.port !== rinfo.port ||
+          this.selectedEndpoint.socket !== socket)
       ) {
         this._selectEndpoint({
           address: cleanRemote,
@@ -948,9 +1304,45 @@ export class IceAgent {
     }
   }
 
+  _maybeEmitPredictedSymmetricCandidate(mappedIp, localPort) {
+    const ports = [];
+    for (const c of this.srflxCandidates.values()) {
+      if (c.ip === mappedIp && c.rport === localPort && !c.viaFakeIp && !c.predicted && !c.viaPortMapper) {
+        ports.push(c.port);
+      }
+    }
+    if (ports.length < 2) return;
+    ports.sort((a, b) => a - b);
+    const delta = ports[ports.length - 1] - ports[ports.length - 2];
+    if (delta < 1 || delta > 16) return;
+    const predictedPort = ports[ports.length - 1] + delta;
+    if (predictedPort <= 0 || predictedPort > 65535) return;
+    const key = `${mappedIp}:${predictedPort}`;
+    if (this.srflxCandidates.has(key)) return;
+    this._srflxSeq += 1;
+    const cand = {
+      foundation: `srflx${this._srflxSeq}`,
+      component: 1,
+      protocol: "udp",
+      priority: computeIceCandidatePriority("srflx", 63000, 1),
+      ip: mappedIp,
+      port: predictedPort,
+      type: "srflx",
+      raddr: "0.0.0.0",
+      rport: localPort,
+      family: 4,
+      viaFakeIp: false,
+      predicted: true,
+    };
+    this.srflxCandidates.set(key, cand);
+    this.localCandidates.push(cand);
+    this.onCandidate?.(cand);
+  }
+
   close({ immediate = false } = {}) {
     if (this.closed) return;
     this.closed = true;
+    this._earlyStunResolve?.();
     if (this.checkTimer) {
       clearInterval(this.checkTimer);
       this.checkTimer = null;
@@ -959,31 +1351,41 @@ export class IceAgent {
       clearTimeout(this.stunTimer);
       this.stunTimer = null;
     }
+    for (const rt of this.stunRetryTimers) {
+      clearTimeout(rt);
+    }
+    this.stunRetryTimers = [];
+    if (this._portMapping) {
+      const mapping = this._portMapping;
+      this._portMapping = null;
+      void mapping.unmap?.().catch(() => {});
+    }
     this.pendingStunProbes.clear();
     this.outgoingChecks.clear();
     this.remoteCandidates.clear();
+    this.srflxCandidates.clear();
+    this.socketMeta.clear();
     const s4 = this.udp4;
     const s6 = this.udp6;
+    const nicSocks = this.udp4NicSockets.map((x) => x.socket).filter(Boolean);
     this.udp4 = null;
     this.udp6 = null;
+    this.udp4NicSockets = [];
     this.selectedEndpoint = null;
+    const allSockets = [s4, s6, ...nicSocks].filter(Boolean);
     const finalize = () => {
-      if (s4) {
+      for (const s of allSockets) {
         try {
-          s4.close();
-        } catch {}
-      }
-      if (s6) {
-        try {
-          s6.close();
+          s.close();
         } catch {}
       }
     };
     if (immediate) {
       finalize();
     } else {
-      if (s4) s4.removeAllListeners("message");
-      if (s6) s6.removeAllListeners("message");
+      for (const s of allSockets) {
+        s.removeAllListeners("message");
+      }
       const t = setTimeout(finalize, 15);
       t.unref?.();
     }

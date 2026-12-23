@@ -4727,7 +4727,7 @@ const liveP2p = createBrowserWebRtcP2pClient({
     );
   },
   getRetryDelaysMs() {
-    return state.routePref === "p2p_prefer" ? [1500, 4000, 10000, 20000] : [4500, 12000, 28000];
+    return state.routePref === "p2p_prefer" ? [1500, 4000, 10000, 20000, 45000] : [4500, 12000, 28000, 60000];
   },
   onStateChange(info) {
     const ns = state.netStats;
@@ -15727,6 +15727,7 @@ function bindVisibilitySyncEngine() {
     } else {
       scheduleInitialBaselinePing(250);
       if (!liveP2p.isActive() && liveMode === "ws") {
+        liveP2p.resetRetries();
         scheduleWebRtcUpgrade(350);
       }
     }
@@ -15747,6 +15748,10 @@ function bindVisibilitySyncEngine() {
     if (!state.authenticated) return;
     startLiveWatchdog();
     scheduleLiveHeartbeat();
+    if (!document.hidden && !liveP2p.isActive() && liveMode === "ws" && liveWs && liveWs.readyState === WebSocket.OPEN) {
+      liveP2p.resetRetries();
+      scheduleWebRtcUpgrade(350);
+    }
   });
   window.addEventListener("focus", () => {
     if (!state.authenticated || document.hidden) return;

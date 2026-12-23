@@ -133,8 +133,13 @@ export class SctpAssociation {
     this.recvSeqByStream = new Map();
     this.orderedPendingByStream = new Map();
     this.rtoTimer = null;
-    this.rtoMs = 250;
+    this.paceTimer = null;
+    this.rtoMs = 300;
+    this.srttMs = 0;
+    this.rttvarMs = 0;
     this.rtoRetries = 0;
+    this.cwnd = MAX_CHUNK_USER_DATA * 10;
+    this.ssthresh = 131072;
     this._drainWaiters = [];
   }
 
@@ -229,12 +234,17 @@ export class SctpAssociation {
 
   _inflightBytes() {
     let sum = 0;
-    for (const item of this.inflight.values()) sum += item.bytes;
+    for (const item of this.inflight.values()) {
+      if (!item.gapAcked) sum += item.bytes;
+    }
     return sum;
   }
 
   getBufferedBytes() {
-    let sum = this._inflightBytes();
+    let sum = 0;
+    for (const item of this.inflight.values()) {
+      sum += item.bytes;
+    }
     for (let i = 0; i < this.pendingQueue.length; i += 1) {
       sum += this.pendingQueue[i].bytes;
     }
@@ -275,12 +285,49 @@ export class SctpAssociation {
 
   _flushSendQueue() {
     if (this.closed || this.state !== "established") return;
-    const windowCap = Math.max(MAX_CHUNK_USER_DATA * 4, Math.min(this.peerArwnd, 131072));
-    while (this.pendingQueue.length > 0 && this._inflightBytes() < windowCap) {
+    const hardCap = Math.max(MAX_CHUNK_USER_DATA * 4, Math.min(this.peerArwnd, 131072));
+    const windowCap = Math.max(MAX_CHUNK_USER_DATA * 4, Math.min(hardCap, this.cwnd));
+    let sentThisTick = 0;
+    const MAX_BURST_PER_TICK = 8;
+    while (
+      this.pendingQueue.length > 0 &&
+      this._inflightBytes() < windowCap &&
+      sentThisTick < MAX_BURST_PER_TICK
+    ) {
       const item = this.pendingQueue.shift();
       item.sentAt = Date.now();
+      item.retransmitted = false;
+      item.gapAcked = false;
       this.inflight.set(item.tsn, item);
       this._sendChunks([item.chunk]);
+      sentThisTick += 1;
+    }
+    if (this.pendingQueue.length > 0 && this._inflightBytes() < windowCap && !this.paceTimer) {
+      this.paceTimer = setTimeout(() => {
+        this.paceTimer = null;
+        this._flushSendQueue();
+      }, 4);
+      this.paceTimer.unref?.();
+    }
+    this._ensureRtoTimer();
+  }
+
+  _updateRtt(sampleMs) {
+    const sample = Math.max(5, Math.min(5000, Number(sampleMs) || 50));
+    if (this.srttMs === 0) {
+      this.srttMs = sample;
+      this.rttvarMs = sample / 2;
+    } else {
+      this.rttvarMs = 0.75 * this.rttvarMs + 0.25 * Math.abs(this.srttMs - sample);
+      this.srttMs = 0.875 * this.srttMs + 0.125 * sample;
+    }
+    this.rtoMs = Math.max(250, Math.min(3000, Math.round(this.srttMs + Math.max(50, 4 * this.rttvarMs))));
+  }
+
+  _restartRtoTimer() {
+    if (this.rtoTimer) {
+      clearTimeout(this.rtoTimer);
+      this.rtoTimer = null;
     }
     this._ensureRtoTimer();
   }
@@ -291,7 +338,9 @@ export class SctpAssociation {
         clearTimeout(this.rtoTimer);
         this.rtoTimer = null;
       }
-      this.rtoMs = 250;
+      this.rtoMs = this.srttMs > 0
+        ? Math.max(250, Math.min(3000, Math.round(this.srttMs + Math.max(50, 4 * this.rttvarMs))))
+        : 300;
       this.rtoRetries = 0;
       return;
     }
@@ -300,17 +349,22 @@ export class SctpAssociation {
       this.rtoTimer = null;
       if (this.closed || this.inflight.size === 0) return;
       this.rtoRetries += 1;
-      if (this.rtoRetries > 6) {
+      if (this.rtoRetries > 8) {
         this.close("sctp_rto_timeout");
         return;
       }
+      this.ssthresh = Math.max(MAX_CHUNK_USER_DATA * 4, Math.floor(this.cwnd / 2));
+      this.cwnd = Math.max(MAX_CHUNK_USER_DATA * 4, Math.floor(this.cwnd / 2));
       let resent = 0;
       for (const item of this.inflight.values()) {
+        if (item.gapAcked && this.rtoRetries < 2) continue;
+        item.gapAcked = false;
+        item.retransmitted = true;
         this._sendChunks([item.chunk]);
         resent += 1;
         if (resent >= 8) break;
       }
-      this.rtoMs = Math.min(2000, Math.round(this.rtoMs * 1.6));
+      this.rtoMs = Math.min(3000, Math.round(this.rtoMs * 1.6));
       this._ensureRtoTimer();
     }, this.rtoMs);
     this.rtoTimer.unref?.();
@@ -697,23 +751,53 @@ export class SctpAssociation {
       }
     }
 
-    let ackedAny = false;
+    const now = Date.now();
+    let cumAckAdvanced = false;
+    let ackedBytes = 0;
+    let fastRetransmitted = false;
     for (const [tsn, item] of Array.from(this.inflight.entries())) {
-      if (tsnGte(cumAck, tsn) || gapAcked.has(tsn)) {
+      if (tsnGte(cumAck, tsn)) {
+        if (!item.retransmitted && item.sentAt > 0) {
+          this._updateRtt(now - item.sentAt);
+        }
+        ackedBytes += item.bytes;
         this.inflight.delete(tsn);
-        ackedAny = true;
+        cumAckAdvanced = true;
+      } else if (gapAcked.has(tsn)) {
+        if (!item.gapAcked) {
+          item.gapAcked = true;
+          ackedBytes += item.bytes;
+        }
       } else if (numGaps > 0 && tsnGt(highestGapTsn, tsn)) {
+        item.gapAcked = false;
         item.gapMisses = (item.gapMisses || 0) + 1;
         if (item.gapMisses === 3) {
           item.gapMisses = 0;
+          item.retransmitted = true;
+          fastRetransmitted = true;
           this._sendChunks([item.chunk]);
         }
       }
     }
 
-    if (ackedAny) {
-      this.rtoMs = 250;
+    if (fastRetransmitted) {
+      this.ssthresh = Math.max(MAX_CHUNK_USER_DATA * 4, Math.floor(this.cwnd / 2));
+      this.cwnd = this.ssthresh;
+    } else if (ackedBytes > 0) {
+      const maxCwnd = Math.max(MAX_CHUNK_USER_DATA * 4, Math.min(this.peerArwnd, 131072));
+      if (this.cwnd < this.ssthresh) {
+        this.cwnd = Math.min(maxCwnd, this.cwnd + ackedBytes);
+      } else {
+        this.cwnd = Math.min(
+          maxCwnd,
+          this.cwnd + Math.max(1, Math.floor((MAX_CHUNK_USER_DATA * ackedBytes) / Math.max(1, this.cwnd)))
+        );
+      }
+    }
+
+    if (cumAckAdvanced) {
       this.rtoRetries = 0;
+      this._restartRtoTimer();
     }
     this._flushSendQueue();
     this._notifyDrainWaiters();
@@ -728,11 +812,22 @@ export class SctpAssociation {
       clearTimeout(this.rtoTimer);
       this.rtoTimer = null;
     }
-    if (wasEstablished && reason !== "peer_abort" && reason !== "peer_shutdown") {
+    if (this.paceTimer) {
+      clearTimeout(this.paceTimer);
+      this.paceTimer = null;
+    }
+    if (wasEstablished && reason !== "peer_abort" && reason !== "peer_shutdown" && reason !== "peer_shutdown_ack") {
       try {
-        const pkt = buildPacket(this.localPort, this.remotePort, this.remoteTag, [
-          buildChunk(CHUNK_ABORT, 0, Buffer.alloc(0)),
-        ]);
+        const isFatal =
+          reason === "sctp_rto_timeout" || reason === "dtls_error" || reason === "auth_revoked";
+        const closeChunk = isFatal
+          ? buildChunk(CHUNK_ABORT, 0, Buffer.alloc(0))
+          : (() => {
+              const cumTsnBuf = Buffer.alloc(4);
+              cumTsnBuf.writeUInt32BE(this.peerCumulativeTsn >>> 0, 0);
+              return buildChunk(CHUNK_SHUTDOWN, 0, cumTsnBuf);
+            })();
+        const pkt = buildPacket(this.localPort, this.remotePort, this.remoteTag, [closeChunk]);
         this.sendPacket?.(pkt);
       } catch {}
     }

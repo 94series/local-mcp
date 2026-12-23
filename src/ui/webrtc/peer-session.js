@@ -5,14 +5,19 @@ import { buildLocalSdpAnswer, formatIceCandidateString, parseIceCandidateString,
 import { DEFAULT_STUN_SERVERS, IceAgent } from "./stun-ice.js";
 
 const CERT_MAX_AGE_MS = 15 * 24 * 3600 * 1000;
-const DEFAULT_HANDSHAKE_TIMEOUT_MS = 12_000;
-const DEFAULT_IDLE_TIMEOUT_MS = 45_000;
+const DEFAULT_HANDSHAKE_TIMEOUT_MS = 15_000;
+const DEFAULT_IDLE_TIMEOUT_MS = 90_000;
 
 export const DEFAULT_BROWSER_ICE_SERVERS = Object.freeze([
   {
     urls: [
       "stun:stun.chat.bilibili.com:3478",
       "stun:stun.cdnbye.com:3478",
+      "stun:stun.miwifi.com:3478",
+    ],
+  },
+  {
+    urls: [
       "stun:stun.cloudflare.com:3478",
       "stun:stun.l.google.com:19302",
     ],
@@ -31,7 +36,8 @@ export class WebRtcDataChannelPeer {
     stunServers = DEFAULT_STUN_SERVERS,
     enableIpv6 = true,
     enableStun = true,
-    stunTimeoutMs = 1500,
+    enablePortMapping = undefined,
+    stunTimeoutMs = 2000,
     handshakeTimeoutMs = DEFAULT_HANDSHAKE_TIMEOUT_MS,
     idleTimeoutMs = DEFAULT_IDLE_TIMEOUT_MS,
     onLocalCandidate = null,
@@ -46,6 +52,7 @@ export class WebRtcDataChannelPeer {
     this.stunServers = stunServers;
     this.enableIpv6 = enableIpv6;
     this.enableStun = enableStun;
+    this.enablePortMapping = enablePortMapping;
     this.stunTimeoutMs = stunTimeoutMs;
     this.handshakeTimeoutMs = Math.max(1000, Number(handshakeTimeoutMs) || DEFAULT_HANDSHAKE_TIMEOUT_MS);
     this.idleTimeoutMs = Math.max(5000, Number(idleTimeoutMs) || DEFAULT_IDLE_TIMEOUT_MS);
@@ -91,6 +98,7 @@ export class WebRtcDataChannelPeer {
       stunServers: this.stunServers,
       enableIpv6: this.enableIpv6,
       enableStun: this.enableStun,
+      enablePortMapping: this.enablePortMapping,
       stunTimeoutMs: this.stunTimeoutMs,
       onCandidate: (cand) => {
         if (this.closed) return;
@@ -112,6 +120,10 @@ export class WebRtcDataChannelPeer {
         if (this.closed) return;
         this.lastActivityAt = Date.now();
         this.dtls?.handlePacket(pkt);
+      },
+      onActivity: () => {
+        if (this.closed) return;
+        this.lastActivityAt = Date.now();
       },
     });
 
@@ -335,7 +347,7 @@ export class WebRtcPeerManager {
     stunServers = DEFAULT_STUN_SERVERS,
     enableIpv6 = true,
     enableStun = true,
-    stunTimeoutMs = 1500,
+    stunTimeoutMs = 2000,
     handshakeTimeoutMs = DEFAULT_HANDSHAKE_TIMEOUT_MS,
     idleTimeoutMs = DEFAULT_IDLE_TIMEOUT_MS,
   } = {}) {
