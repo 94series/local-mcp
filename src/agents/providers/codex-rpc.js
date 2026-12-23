@@ -18,6 +18,8 @@ import {
 
 const DEFAULT_IDLE_TTL_MS = 15 * 60_000;
 const INIT_TIMEOUT_MS = 12_000;
+const MAX_LOADED_PAGES = 20;
+const APP_SERVER_ARGS = ["app-server", "-c", "thread_unload_delay_secs=0"];
 const DESKTOP_ORIGINATOR = "Codex Desktop";
 
 let cachedSqliteModule;
@@ -281,6 +283,9 @@ export function createCodexAppServerPool({
   const activeRunsByTaskId = new Map();
   const activeRunsByThreadId = new Map();
   const pendingApprovals = new Map();
+  const startsByThread = new Map();
+  const handoffs = new Map();
+  const pastTurns = new Set();
   let closing = false;
   let approvalHandler = typeof onApprovalRequired === "function" ? onApprovalRequired : null;
 
@@ -297,8 +302,12 @@ export function createCodexAppServerPool({
 
   function touchIdleTimer(entry) {
     clearIdleTimer(entry);
-    if (!entry || entry.closed || activeRunsByTaskId.size > 0 || !idleTtlMs || idleTtlMs <= 0) return;
+    if (!entry || entry.closed || closing || !idleTtlMs || idleTtlMs <= 0) return;
+    const busy = () => [...activeRunsByTaskId.values()].some((run) => run.entry === entry) ||
+      [...handoffs.values()].some((state) => state.entry === entry);
+    if (busy()) return;
     entry.idleTimer = setTimeout(() => {
+      if (clients.get(entry.key) !== entry || entry.closed || closing || busy()) return;
       clients.delete(entry.key);
       void entry.rpc.close("Idle TTL expired").catch(() => {});
     }, idleTtlMs);
@@ -340,12 +349,140 @@ export function createCodexAppServerPool({
     return sanitizeSensitiveText(run?.outputText || "").trim();
   }
 
+  function staleEvent(run, entry, params) {
+    if (!run || run.settled || run.entry !== entry) return true;
+    const turnId = params.turnId || params.turn?.id;
+    if (!turnId) return false;
+    return run.turnId ? run.turnId !== turnId : pastTurns.has(turnId);
+  }
+
+  function rememberTurn(turnId) {
+    if (!turnId) return;
+    pastTurns.add(turnId);
+    if (pastTurns.size > 512) pastTurns.delete(pastTurns.values().next().value);
+  }
+
+  function clearHandoff(threadId, state) {
+    if (handoffs.get(threadId) !== state) return;
+    clearTimeout(state.timer);
+    state.closed?.();
+    handoffs.delete(threadId);
+    touchIdleTimer(state.entry);
+  }
+
+  // An unrelated turn can share the process. Only consider the target thread
+  // and its family, even when children precede their parents in the inventory.
+  async function readThreadFamily(entry, root, owns) {
+    const ids = new Set();
+    const cursors = new Set();
+    let cursor;
+    for (let pageNumber = 1; ; pageNumber++) {
+      if (!owns()) return [];
+      const page = await entry.rpc.request("thread/loaded/list", cursor ? { cursor } : {}, 3000);
+      if (!Array.isArray(page?.data)) throw new Error("Invalid loaded thread list");
+      for (const id of page.data) ids.add(id);
+      cursor = page.nextCursor;
+      if (!cursor) break;
+      if (typeof cursor !== "string" || cursors.has(cursor) || pageNumber >= MAX_LOADED_PAGES) {
+        throw new Error("Incomplete loaded thread list");
+      }
+      cursors.add(cursor);
+    }
+
+    const threads = [root];
+    ids.delete(root.id);
+    for (const threadId of ids) {
+      if (!owns()) return [];
+      const { thread } = await entry.rpc.request("thread/read", { threadId, includeTurns: false }, 3000);
+      if (!threadId || thread?.id !== threadId) throw new Error("Incomplete thread metadata");
+      threads.push(thread);
+    }
+
+    const family = new Set([root.id]);
+    let size;
+    do {
+      size = family.size;
+      for (const thread of threads) {
+        if (family.has(thread.sessionId) || (root.sessionId && thread.sessionId === root.sessionId) ||
+            family.has(thread.parentThreadId) || family.has(thread.attachedToThreadId)) {
+          family.add(thread.id);
+        }
+      }
+    } while (size !== family.size);
+    return threads.filter((thread) => family.has(thread.id));
+  }
+
+  function releaseWriter(run) {
+    const { entry, threadId } = run;
+    if (!threadId || entry.closed || closing || activeRunsByThreadId.has(threadId)) return;
+    const old = handoffs.get(threadId);
+    if (old) clearHandoff(threadId, old);
+    const state = { entry, failures: 0, closed: null, busy: null, timer: null };
+    handoffs.set(threadId, state);
+    const owns = () => handoffs.get(threadId) === state && !entry.closed && !closing &&
+      !activeRunsByThreadId.has(threadId);
+
+    async function check() {
+      if (!owns()) return;
+      // An interrupt acknowledgement can precede the end of the turn.
+      const { thread } = await entry.rpc.request("thread/read", { threadId, includeTurns: false }, 3000);
+      if (!owns() || thread?.status?.type === "notLoaded") return;
+      if (thread?.id !== threadId) throw new Error("Unexpected thread id");
+      if (thread.status?.type === "active" || pendingApprovals.has(run.taskId)) return 1500;
+      if (!["idle", "systemError"].includes(thread.status?.type)) throw new Error("Unknown thread status");
+
+      const family = await readThreadFamily(entry, thread, owns);
+      for (const member of family) {
+        if (member.status?.type === "notLoaded") continue;
+        if (member.status?.type === "active" || activeRunsByThreadId.has(member.id)) return 1500;
+        if (!["idle", "systemError"].includes(member.status?.type)) throw new Error("Unknown thread status");
+        for (const method of ["thread/backgroundTerminals/list", "thread/queue/list"]) {
+          if (!owns()) return;
+          const items = await entry.rpc.request(method, { threadId: member.id, limit: 1 }, 3000);
+          if (!Array.isArray(items?.data)) throw new Error("Unknown work state");
+          if (items.data.length || items.nextCursor) return 5000;
+        }
+      }
+      if (!owns()) return;
+      // A child may have started locally while its queue was being inspected.
+      if (family.some((member) => activeRunsByThreadId.has(member.id))) return 1500;
+      // Register before sending: thread/closed may arrive alongside the reply.
+      const closed = new Promise((resolve) => { state.closed = resolve; });
+      const reply = await entry.rpc.request("thread/unsubscribe", { threadId }, 3500);
+      if (!owns() || reply?.status === "notLoaded") return;
+      // The writer can outlive the reply. Bound the wait for older servers.
+      const timer = setTimeout(state.closed, 1500);
+      await closed;
+      clearTimeout(timer);
+    }
+
+    function tick() {
+      state.timer = null;
+      state.busy = check().catch(() => {
+        if (!owns()) return;
+        if (++state.failures < 4) return 500 * state.failures;
+        run.diskLogger?.logEvent?.("writer_release", "Could not confirm writer release; retained idle pool fallback.");
+      }).then((delay) => {
+        if (delay && owns()) {
+          state.timer = setTimeout(tick, delay);
+          state.timer.unref?.();
+        } else {
+          clearHandoff(threadId, state);
+        }
+      });
+    }
+    tick();
+  }
+
   function finishRun(run, patch = {}) {
     if (!run || run.settled) return;
     run.settled = true;
-    activeRunsByTaskId.delete(run.taskId);
+    rememberTurn(run.turnId);
+    pendingApprovals.get(run.taskId)?.resolve({ allow: false, cancelled: true });
+    if (activeRunsByTaskId.get(run.taskId) === run) activeRunsByTaskId.delete(run.taskId);
     if (run.threadId && activeRunsByThreadId.get(run.threadId) === run) {
       activeRunsByThreadId.delete(run.threadId);
+      releaseWriter(run);
     }
     const cleanSummary = resolveFinalCodexSummary(run);
     const quota = patch.quota || (patch.error ? detectQuotaSignal(patch.error, { engine: "codex", model: run.store?.getTask?.(run.taskId)?.model, errorContext: true }) : null);
@@ -389,8 +526,20 @@ export function createCodexAppServerPool({
   }
 
   function handleNotification(entry, method, params = {}) {
+    if (method === "thread/closed") {
+      const state = handoffs.get(params.threadId);
+      if (state?.entry === entry) state.closed?.();
+      return;
+    }
     const run = findRunByNotification(params);
-    if (!run || run.settled) return;
+    if (staleEvent(run, entry, params)) return;
+    if (method === "serverRequest/resolved") {
+      const pending = pendingApprovals.get(run.taskId);
+      if (pending && String(pending.rawRpcId) === String(params.requestId)) {
+        pending.resolve({ allow: false, cancelled: true });
+      }
+      return;
+    }
 
     if (method === "turn/started" && typeof params?.turn?.id === "string") {
       run.turnId = params.turn.id;
@@ -485,6 +634,7 @@ export function createCodexAppServerPool({
     }
 
     if (method === "turn/completed") {
+      run.turnId ||= params.turnId || params.turn?.id || "";
       const turnStatus = String(params?.turn?.status || "completed").toLowerCase();
       if (turnStatus === "failed") {
         const msg = sanitizeSensitiveText(String(params?.turn?.error?.message || "Codex app-server turn failed"));
@@ -515,6 +665,7 @@ export function createCodexAppServerPool({
         void run.entry.rpc.request("turn/interrupt", { threadId: run.threadId, turnId: run.turnId }).catch(() => {});
       }
       if (quota || params?.willRetry === false) {
+        run.turnId ||= params.turnId || params.turn?.id || "";
         finishRun(run, {
           status: "failed",
           statusMessage: msg,
@@ -527,7 +678,7 @@ export function createCodexAppServerPool({
 
   function handleServerRequest(entry, method, params = {}, rawRpcId) {
     const run = findRunByNotification(params);
-    if (!run || run.settled) {
+    if (staleEvent(run, entry, params)) {
       return Promise.resolve({ decision: "decline" });
     }
     const isFileChange = method === "item/fileChange/requestApproval";
@@ -628,6 +779,7 @@ export function createCodexAppServerPool({
 
     return new Promise((resolve) => {
       pendingApprovals.set(run.taskId, {
+        rawRpcId,
         taskId: run.taskId,
         requestId,
         sessionId: run.threadId,
@@ -729,7 +881,7 @@ export function createCodexAppServerPool({
 
       entry.rpc = createJsonlRpcProcess({
         bin: key,
-        args: ["app-server"],
+        args: APP_SERVER_ARGS,
         cwd: cwd || homeDir,
         env: rpcEnv,
         spawnImpl: spawnWrapped,
@@ -739,6 +891,10 @@ export function createCodexAppServerPool({
         onRequest: (method, params, rpcId) => handleServerRequest(entry, method, params, rpcId),
         onExit: ({ error }) => {
           entry.closed = true;
+          clearIdleTimer(entry);
+          for (const [id, state] of handoffs) {
+            if (state.entry === entry) clearHandoff(id, state);
+          }
           while (entry.botCleanups?.length > 0) {
             try { entry.botCleanups.pop()?.(); } catch {}
           }
@@ -811,7 +967,53 @@ export function createCodexAppServerPool({
     }
   }
 
-  async function runTurn({
+  // Serialize setup, not the lifetime of a turn. Explicit steers bypass the
+  // queue so they can still reach the turn a queued request is waiting on.
+  async function runTurn(options = {}) {
+    const id = String(options.threadId || "").trim();
+    if (!id) return startOrSteer(options);
+    const previous = startsByThread.get(id);
+    const start = (previous || Promise.resolve()).catch(() => {}).then(() => startOrSteer(options));
+    startsByThread.set(id, start);
+    try {
+      return await start;
+    } finally {
+      if (startsByThread.get(id) === start) startsByThread.delete(id);
+    }
+  }
+
+  async function waitForHandoff(entry, threadId) {
+    const prior = activeRunsByThreadId.get(threadId);
+    if (prior && !prior.settled) await prior.settlePromise;
+    const state = handoffs.get(threadId);
+    if (!state) return;
+    await state.busy;
+    if (handoffs.get(threadId) === state) {
+      // A retry is scheduled. Leave it in place if an interrupted turn is
+      // still executing, otherwise let this request take back the writer.
+      const result = await state.entry.rpc.request("thread/read", { threadId, includeTurns: false }, 3000);
+      if (result?.thread?.status?.type === "active") {
+        throw new Error("Previous turn still active; try again when it ends.");
+      }
+      await state.busy;
+      clearHandoff(threadId, state);
+    }
+    clearIdleTimer(entry);
+  }
+
+  async function resumeThread(entry, params) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await entry.rpc.request("thread/resume", params);
+      } catch (err) {
+        if (attempt >= 5 || !/thread .*is closing/i.test(String(err?.message))) throw err;
+        await new Promise((resolve) => setTimeout(resolve, 25 * (2 ** attempt)));
+      }
+    }
+  }
+
+  async function startOrSteer({
+    steerTarget = null,
     bin,
     prompt,
     cwd,
@@ -954,7 +1156,7 @@ export function createCodexAppServerPool({
         ? createTaskDiskLogger({
             taskId,
             bin,
-            args: ["app-server"],
+            args: APP_SERVER_ARGS,
             cwd: cleanCwd,
             store,
             homeDir,
@@ -964,6 +1166,7 @@ export function createCodexAppServerPool({
     diskLogger?.logStart?.({ pid: entry.rpc.pid || null });
 
     const existingActiveRun = resolvedThreadId ? activeRunsByThreadId.get(resolvedThreadId) : null;
+    if (steerTarget && existingActiveRun !== steerTarget) return { supported: false, reason: "turn_finished" };
     if (strictNativePermission && existingActiveRun && !existingActiveRun.settled) {
       throw new Error("Cannot apply a new permission policy to an active Codex turn.");
     }
@@ -1033,23 +1236,37 @@ export function createCodexAppServerPool({
       }
     }
 
+    if (steerTarget) return { supported: false, reason: "turn_finished" };
     if (cleanThreadId) {
+      await waitForHandoff(entry, cleanThreadId);
       try {
-        await entry.rpc.request("thread/resume", {
+        const resumed = await resumeThread(entry, {
           threadId: cleanThreadId,
           ...(resolvedProjectCwd ? { cwd: resolvedProjectCwd } : {}),
           ...(approvalPolicy ? { approvalPolicy: cleanApprovalPolicy } : {}),
         });
+        if (resumed?.thread?.status?.type === "active") {
+          releaseWriter({ entry, threadId: cleanThreadId, diskLogger });
+          throw new Error("Previous turn still active; try again when it ends.");
+        }
       } catch (resumeErr) {
         const msg = resumeErr instanceof Error ? resumeErr.message : String(resumeErr || "");
-        if (strictNativePermission) throw resumeErr;
+        if (strictNativePermission) {
+          touchIdleTimer(entry);
+          throw resumeErr;
+        }
         if (/already has an active writer/i.test(msg)) {
           const activeWriterErr = new Error(msg || `thread ${cleanThreadId} already has an active writer`);
           activeWriterErr.code = "CODEX_ACTIVE_WRITER";
           activeWriterErr.threadId = cleanThreadId;
+          touchIdleTimer(entry);
           throw activeWriterErr;
         }
-        // Thread may already be active in memory.
+        // Only an already loaded thread can be used after a failed resume.
+        if (!/already (?:loaded|resumed|active)/i.test(msg)) {
+          touchIdleTimer(entry);
+          throw resumeErr;
+        }
       }
     }
 
@@ -1062,7 +1279,7 @@ export function createCodexAppServerPool({
       settleResolve = r;
     });
     const run = {
-      taskId: taskId || `codex_rpc_${Date.now()}`,
+      taskId: taskId || `codex_rpc_${Date.now()}_${randomBytes(6).toString("hex")}`,
       threadId: resolvedThreadId,
       turnId: "",
       turnReadyResolve,
@@ -1107,6 +1324,7 @@ export function createCodexAppServerPool({
       });
       if (!run.turnId && turnRes?.turn?.id) {
         run.turnId = String(turnRes.turn.id);
+        if (run.settled) rememberTurn(run.turnId);
         run.turnReadyResolve?.(run.turnId);
       }
     } catch (err) {
@@ -1137,7 +1355,8 @@ export function createCodexAppServerPool({
     if (!existing || existing.settled) {
       return { supported: false, reason: "no_active_codex_rpc_turn" };
     }
-    return await runTurn({
+    return await startOrSteer({
+      steerTarget: existing,
       bin: bin || existing.entry?.bin || "codex",
       prompt,
       cwd,
@@ -1253,6 +1472,7 @@ export function createCodexAppServerPool({
 
   async function close() {
     closing = true;
+    for (const [id, state] of handoffs) clearHandoff(id, state);
     for (const pending of Array.from(pendingApprovals.values())) {
       pending.resolve({ allow: false, cancelled: true });
     }
