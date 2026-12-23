@@ -1436,6 +1436,40 @@ jobs:
             --archive-dir archive-assets \
             --rolling-dir publish-assets
 
+      - name: Notify official-site CMS webhook (preview archive + rolling pointer)
+        continue-on-error: true
+        env:
+          CMS_WEBHOOK_URL: ${{ vars.CMS_WEBHOOK_URL || 'https://localmcp.net/api/cms/release-upsert' }}
+          CMS_PREVIEW_WEBHOOK_SECRET: ${{ secrets.CMS_PREVIEW_WEBHOOK_SECRET }}
+          ARCHIVE_TAG: ${{ needs.prepare.outputs.archive_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${CMS_PREVIEW_WEBHOOK_SECRET:-}" ]; then
+            echo "CMS_PREVIEW_WEBHOOK_SECRET not configured; skipping official-site preview release sync."
+            exit 0
+          fi
+          FAILED=0
+          node scripts/push-cms-release.mjs \
+            --channel preview \
+            --variant archive \
+            --tag "${ARCHIVE_TAG}" \
+            --assets-dir archive-assets \
+            --version-json archive-assets/preview-version.json \
+            --sums archive-assets/SHA256SUMS.txt \
+            --notes-file archive-release-notes.md \
+            --commit-sha "${GITHUB_SHA}" || FAILED=1
+          node scripts/push-cms-release.mjs \
+            --channel preview \
+            --variant rolling \
+            --tag preview \
+            --assets-dir publish-assets \
+            --version-json publish-assets/preview-version.json \
+            --sums publish-assets/SHA256SUMS-preview.txt \
+            --notes-file preview-release-notes.md \
+            --commit-sha "${GITHUB_SHA}" || FAILED=1
+          exit "$FAILED"
+
       - name: Publish verified CLI preview tarball to npm (manual workflow_dispatch only)
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run != true && needs.prepare.outputs.run_npm == 'true' }}
         env:

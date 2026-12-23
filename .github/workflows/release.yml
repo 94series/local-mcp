@@ -717,6 +717,40 @@ jobs:
             --version-json publish-assets/version.json \
             --scripts-dir scripts
 
+      - name: Notify official-site CMS webhook (stable release)
+        continue-on-error: true
+        env:
+          CMS_WEBHOOK_URL: ${{ vars.CMS_WEBHOOK_URL || 'https://localmcp.net/api/cms/release-upsert' }}
+          CMS_STABLE_WEBHOOK_SECRET: ${{ secrets.CMS_STABLE_WEBHOOK_SECRET }}
+          INPUT_TAG: ${{ inputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${CMS_STABLE_WEBHOOK_SECRET:-}" ]; then
+            echo "CMS_STABLE_WEBHOOK_SECRET not configured; skipping official-site stable release sync."
+            exit 0
+          fi
+          PKG_VER="$(node -p "require('./package.json').version")"
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            TAG_NAME="${GITHUB_REF_NAME}"
+          elif [ -n "${INPUT_TAG:-}" ]; then
+            TAG_NAME="${INPUT_TAG}"
+          else
+            TAG_NAME="v${PKG_VER}"
+          fi
+          VERSION_JSON="publish-assets/version.json"
+          if [ ! -f "$VERSION_JSON" ]; then
+            VERSION_JSON="version.json"
+          fi
+          node scripts/push-cms-release.mjs \
+            --channel stable \
+            --tag "${TAG_NAME}" \
+            --assets-dir publish-assets \
+            --version-json "${VERSION_JSON}" \
+            --sums publish-assets/SHA256SUMS.txt \
+            --notes-file release-notes.md \
+            --commit-sha "${GITHUB_SHA}"
+
       - name: Publish verified CLI tarball to npm
         shell: bash
         run: |
