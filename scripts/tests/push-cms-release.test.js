@@ -23,7 +23,7 @@ const FAKE_SHA_MAC_DMG = "c".repeat(64);
 const FAKE_SHA_ANDROID = "d".repeat(64);
 const FAKE_SHA_LINUX = "e".repeat(64);
 
-test("buildCmsReleasePayload builds stable payload with relative mirror paths and skips legacy delta files", async () => {
+test("buildCmsReleasePayload builds stable payload matching cms.ts schema with GitHub URLs and relative mirror paths", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "lmcp-cms-stable-"));
   try {
     await writeFile(path.join(dir, "LocalMCP-0.3.0-win-x64.msi"), "win-msi");
@@ -74,23 +74,51 @@ test("buildCmsReleasePayload builds stable payload with relative mirror paths an
     });
 
     assert.equal(payload.channel, "stable");
-    assert.equal(payload.variant, "stable");
     assert.equal(payload.tag, "v0.3.0");
     assert.equal(payload.version, "0.3.0");
+    assert.equal(payload.title, "LocalMCP v0.3.0");
+    assert.equal(payload.date, "2026-12-19");
     assert.equal(payload.is_rolling_preview, false);
     assert.equal(payload.is_latest_stable, true);
     assert.equal(payload.is_latest_preview, false);
     assert.equal(payload.archived, true);
     assert.equal(payload.short_sha, "1ba117d");
     assert.equal(payload.release_url, "https://github.com/ssesweb/local-mcp/releases/tag/v0.3.0");
-    assert.equal(payload.summary, "First highlight");
-    assert.deepEqual(payload.highlights, ["First highlight", "Second highlight"]);
-    assert.deepEqual(payload.notes, ["First highlight", "Second highlight"]);
-    assert.equal(payload.notes_markdown, "# LocalMCP v0.3.0\n\nNotes body.");
-    assert.equal(payload.checksums_path, "releases/download/v0.3.0/SHA256SUMS.txt");
 
-    // No mirror or GitHub host leaks into asset mirror_path / latest_alias_path
+    // Locale maps for summary, highlights, notes (matching cms.ts)
+    assert.deepEqual(payload.summary, {
+      en: "First highlight",
+      zh: "中文要点一",
+    });
+    assert.deepEqual(payload.highlights, {
+      en: ["First highlight", "Second highlight"],
+      zh: ["中文要点一", "中文要点二"],
+    });
+    assert.deepEqual(payload.notes, {
+      en: ["First highlight", "Second highlight"],
+      zh: ["中文要点一", "中文要点二"],
+    });
+
+    // Checksums emitted as sha256sum string[] lines
+    assert.deepEqual(payload.checksums, [
+      `${FAKE_SHA_ANDROID}  LocalMCP-0.3.0-android.apk`,
+      `${FAKE_SHA_MAC_DMG}  LocalMCP-0.3.0-mac-arm64.dmg`,
+      `${FAKE_SHA_WIN}  LocalMCP-0.3.0-win-x64.msi`,
+    ]);
+
+    // Build metadata object preserves variant, checksums_path, notes_markdown
+    assert.equal(payload.build_meta.variant, "stable");
+    assert.equal(payload.build_meta.stage, null);
+    assert.equal(payload.build_meta.archive_tag, null);
+    assert.equal(payload.build_meta.checksums_path, "releases/download/v0.3.0/SHA256SUMS.txt");
+    assert.equal(payload.build_meta.notes_markdown, "# LocalMCP v0.3.0\n\nNotes body.");
+
+    // Every asset has https GitHub URL, clean name, non-negative int size_bytes, lowercase hex or "", and relative mirror_path
     for (const asset of payload.assets) {
+      assert.match(asset.url, /^https:\/\/github\.com\/ssesweb\/local-mcp\/releases\//);
+      assert.doesNotMatch(asset.name, /[\\/]/);
+      assert.equal(Number.isInteger(asset.size_bytes) && asset.size_bytes >= 0, true);
+      assert.match(asset.sha256, /^(?:[0-9a-f]{64})?$/);
       assert.doesNotMatch(asset.mirror_path, /^https?:\/\//i);
       if (asset.latest_alias_path) {
         assert.doesNotMatch(asset.latest_alias_path, /^https?:\/\//i);
@@ -100,6 +128,7 @@ test("buildCmsReleasePayload builds stable payload with relative mirror paths an
 
     const winMsi = payload.assets.find((a) => a.name === "LocalMCP-0.3.0-win-x64.msi");
     assert.ok(winMsi);
+    assert.equal(winMsi.url, "https://github.com/ssesweb/local-mcp/releases/download/v0.3.0/LocalMCP-0.3.0-win-x64.msi");
     assert.equal(winMsi.mirror_path, "releases/download/v0.3.0/LocalMCP-0.3.0-win-x64.msi");
     assert.equal(winMsi.latest_alias_path, "releases/latest/download/LocalMCP-win-x64.msi");
     assert.equal(winMsi.sha256, FAKE_SHA_WIN);
@@ -116,13 +145,17 @@ test("buildCmsReleasePayload builds stable payload with relative mirror paths an
 
     const portableFromManifest = payload.assets.find((a) => a.name === "LocalMCP-0.3.0-win-x64-portable.zip");
     assert.ok(portableFromManifest);
+    assert.equal(portableFromManifest.url, "https://github.com/ssesweb/local-mcp/releases/download/v0.3.0/LocalMCP-0.3.0-win-x64-portable.zip");
     assert.equal(portableFromManifest.mirror_path, "releases/download/v0.3.0/LocalMCP-0.3.0-win-x64-portable.zip");
     assert.equal(portableFromManifest.latest_alias_path, "releases/latest/download/LocalMCP-win-x64-portable.zip");
-    assert.equal(portableFromManifest.size_bytes, null);
+    assert.equal(portableFromManifest.size_bytes, 0);
+    assert.equal(portableFromManifest.sha256, "");
 
     const drySummary = buildDryRunSummary(payload, "https://localmcp.net/api/cms/release-upsert?secret=abc");
     assert.equal(drySummary.dryRun, true);
     assert.equal(drySummary.targetUrl, "https://localmcp.net/api/cms/release-upsert");
+    assert.equal(drySummary.checksumCount, 3);
+    assert.deepEqual(drySummary.summaryLocales, ["en", "zh"]);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -186,13 +219,27 @@ test("buildCmsReleasePayload builds archive and rolling preview payloads with me
     });
 
     assert.equal(archivePayload.channel, "preview");
-    assert.equal(archivePayload.variant, "archive");
+    assert.equal(archivePayload.title, "LocalMCP v0.3.1-alpha.2");
+    assert.equal(archivePayload.date, "2026-12-23");
     assert.equal(archivePayload.is_rolling_preview, false);
     assert.equal(archivePayload.is_latest_stable, false);
     assert.equal(archivePayload.is_latest_preview, false);
     assert.equal(archivePayload.archived, true);
-    assert.equal(archivePayload.archive_tag, "v0.3.1-alpha.2");
-    assert.equal(archivePayload.stage, "alpha");
+    assert.equal(archivePayload.build_meta.variant, "archive");
+    assert.equal(archivePayload.build_meta.archive_tag, "v0.3.1-alpha.2");
+    assert.equal(archivePayload.build_meta.stage, "alpha");
+    assert.deepEqual(archivePayload.summary, {
+      en: "Windows alpha hotfix",
+      zh: "Windows 预览版热修",
+    });
+    assert.deepEqual(archivePayload.highlights, {
+      en: ["Fix installer path"],
+      zh: ["Fix installer path"],
+    });
+    assert.deepEqual(archivePayload.notes, {
+      en: ["Fix installer path"],
+      zh: ["Fix installer path"],
+    });
     assert.ok(archivePayload.assets.some((a) => a.mirror_path === "releases/download/v0.3.1-alpha.2/LocalMCP-0.3.1-alpha.2-app.zip"));
 
     await writeFile(path.join(rollingDir, "LocalMCP-preview-win-x64.msi"), "win-rolling");
@@ -243,19 +290,27 @@ test("buildCmsReleasePayload builds archive and rolling preview payloads with me
     });
 
     assert.equal(rollingPayload.channel, "preview");
-    assert.equal(rollingPayload.variant, "rolling");
     assert.equal(rollingPayload.tag, "preview");
+    assert.equal(rollingPayload.title, "LocalMCP preview");
+    assert.equal(rollingPayload.date, "2026-12-23");
     assert.equal(rollingPayload.is_rolling_preview, true);
     assert.equal(rollingPayload.is_latest_stable, false);
     assert.equal(rollingPayload.is_latest_preview, true);
     assert.equal(rollingPayload.archived, false);
-    assert.equal(rollingPayload.archive_tag, "v0.3.1-alpha.2");
-    assert.equal(rollingPayload.checksums_path, "releases/download/preview/SHA256SUMS-preview.txt");
-    assert.deepEqual(rollingPayload.platform_versions, { linux: "0.3.1-alpha.1", win: "0.3.1-alpha.2" });
+    assert.equal(rollingPayload.build_meta.variant, "rolling");
+    assert.equal(rollingPayload.build_meta.archive_tag, "v0.3.1-alpha.2");
+    assert.equal(rollingPayload.build_meta.checksums_path, "releases/download/preview/SHA256SUMS-preview.txt");
+    assert.deepEqual(rollingPayload.build_meta.platform_versions, { linux: "0.3.1-alpha.1", win: "0.3.1-alpha.2" });
+    assert.deepEqual(rollingPayload.summary, {
+      en: "Windows alpha hotfix",
+      zh: "Windows alpha hotfix",
+    });
 
     const untouchedLinux = rollingPayload.assets.find((a) => a.name === "LocalMCP-0.3.1-alpha.1-linux-x64.AppImage");
     assert.ok(untouchedLinux, "rolling payload should retain untouched platform asset from manifest");
+    assert.equal(untouchedLinux.url, "https://github.com/ssesweb/local-mcp/releases/download/v0.3.1-alpha.1/LocalMCP-0.3.1-alpha.1-linux-x64.AppImage");
     assert.equal(untouchedLinux.mirror_path, "releases/download/v0.3.1-alpha.1/LocalMCP-0.3.1-alpha.1-linux-x64.AppImage");
+    assert.equal(untouchedLinux.size_bytes, 0);
     assert.equal(untouchedLinux.sha256, FAKE_SHA_LINUX);
     assert.equal(extractRelativeReleasePath("https://dl-cn.localmcp.quietphoenix.top/releases/download/preview/preview-version.json"), "releases/download/preview/preview-version.json");
   } finally {

@@ -253,35 +253,6 @@ function normalizePublishedAt(explicitValue, manifest, now = new Date()) {
   return parsed.toISOString();
 }
 
-function normalizeNotesI18n(rawObj) {
-  if (!rawObj || typeof rawObj !== "object" || Array.isArray(rawObj)) return {};
-  const out = {};
-  for (const [locale, items] of Object.entries(rawObj)) {
-    if (Array.isArray(items)) {
-      out[locale] = items.map((item) => String(item));
-    }
-  }
-  return out;
-}
-
-function normalizeSummaryI18n(rawSummaryI18n, notesI18n) {
-  const out = {};
-  if (rawSummaryI18n && typeof rawSummaryI18n === "object" && !Array.isArray(rawSummaryI18n)) {
-    for (const [locale, val] of Object.entries(rawSummaryI18n)) {
-      const clean = String(val || "").trim();
-      if (clean) out[locale] = clean;
-    }
-    if (Object.keys(out).length > 0) return out;
-  }
-  for (const [locale, items] of Object.entries(notesI18n || {})) {
-    if (Array.isArray(items) && items.length > 0) {
-      const first = String(items[0] || "").trim();
-      if (first) out[locale] = first;
-    }
-  }
-  return out;
-}
-
 function parseRetryAfterMs(headerValue) {
   const raw = String(headerValue || "").trim();
   if (!raw) return 0;
@@ -302,6 +273,111 @@ function sortRecordKeys(record) {
     sorted[key] = record[key];
   }
   return sorted;
+}
+
+function buildGitHubReleaseAssetUrl(repoUrl, relativePath) {
+  const cleanRepo = String(repoUrl || DEFAULT_REPO_URL).trim().replace(/\/+$/, "");
+  const encodedPath = String(relativePath || "")
+    .replace(/^\/+/, "")
+    .split("/")
+    .map((seg) => encodeURIComponent(seg))
+    .join("/");
+  return `${cleanRepo}/${encodedPath}`;
+}
+
+function sanitizeAssetFileName(name) {
+  const base = path.basename(String(name || "").replace(/\\/g, "/")).trim();
+  if (!base || base.includes("/") || base.includes("\\")) {
+    throw new Error(`Invalid asset filename: "${name}"`);
+  }
+  return base;
+}
+
+function normalizeSha256OrEmpty(value) {
+  const hex = String(value || "").trim().toLowerCase();
+  return /^[0-9a-f]{64}$/.test(hex) ? hex : "";
+}
+
+function normalizeNonNegativeInt(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num < 0) return 0;
+  return Math.trunc(num);
+}
+
+function normalizeLocaleStringMap(rawSummary, rawSummaryI18n, notesMap, fallbackNotes = []) {
+  const map = {};
+  if (rawSummaryI18n && typeof rawSummaryI18n === "object" && !Array.isArray(rawSummaryI18n)) {
+    for (const [locale, val] of Object.entries(rawSummaryI18n)) {
+      const clean = String(val || "").trim();
+      if (clean) map[locale] = clean;
+    }
+  }
+  if (rawSummary && typeof rawSummary === "object" && !Array.isArray(rawSummary)) {
+    for (const [locale, val] of Object.entries(rawSummary)) {
+      const clean = String(val || "").trim();
+      if (clean) map[locale] = clean;
+    }
+  }
+  const single = typeof rawSummary === "string" ? rawSummary.trim() : "";
+  if (single) {
+    if (!map.zh) map.zh = map.en || single;
+    if (!map.en) map.en = map.zh || single;
+  }
+  for (const [locale, items] of Object.entries(notesMap || {})) {
+    if (!map[locale] && Array.isArray(items) && items.length > 0) {
+      const first = String(items[0] || "").trim();
+      if (first) map[locale] = first;
+    }
+  }
+  const fallback = single || String(fallbackNotes[0] || "").trim();
+  if (fallback) {
+    if (!map.zh) map.zh = map.en || fallback;
+    if (!map.en) map.en = map.zh || fallback;
+  } else {
+    const anyVal = Object.values(map).find(Boolean) || "";
+    if (anyVal) {
+      if (!map.zh) map.zh = anyVal;
+      if (!map.en) map.en = anyVal;
+    }
+  }
+  return sortRecordKeys(map);
+}
+
+function normalizeLocaleArrayMap(rawPrimary, rawI18n, fallbackMap = null) {
+  const map = {};
+  if (rawI18n && typeof rawI18n === "object" && !Array.isArray(rawI18n)) {
+    for (const [locale, items] of Object.entries(rawI18n)) {
+      if (Array.isArray(items)) {
+        map[locale] = items.map((item) => String(item));
+      }
+    }
+  }
+  if (rawPrimary && typeof rawPrimary === "object" && !Array.isArray(rawPrimary)) {
+    for (const [locale, items] of Object.entries(rawPrimary)) {
+      if (Array.isArray(items)) {
+        map[locale] = items.map((item) => String(item));
+      }
+    }
+  }
+  const baseArr = Array.isArray(rawPrimary) ? rawPrimary.map((item) => String(item)) : [];
+  if (Object.keys(map).length === 0) {
+    if (baseArr.length > 0) {
+      map.zh = [...baseArr];
+      map.en = [...baseArr];
+    } else if (fallbackMap && typeof fallbackMap === "object") {
+      for (const [locale, items] of Object.entries(fallbackMap)) {
+        if (Array.isArray(items)) {
+          map[locale] = [...items];
+        }
+      }
+    }
+  } else if (baseArr.length > 0) {
+    if (!map.zh) map.zh = [...baseArr];
+    if (!map.en) map.en = [...baseArr];
+  }
+  if (map.zh && !map.en) map.en = [...map.zh];
+  if (map.en && !map.zh) map.zh = [...map.en];
+  return sortRecordKeys(map);
 }
 
 function readJsonIfExists(filePath) {
@@ -364,6 +440,10 @@ export async function buildCmsReleasePayload({
     throw new Error(`Unable to determine release version for channel=${cleanChannel} tag=${cleanTag}`);
   }
 
+  const cleanRepoUrl = String(repoUrl || `${env?.GITHUB_SERVER_URL || "https://github.com"}/${env?.GITHUB_REPOSITORY || "ssesweb/local-mcp"}`)
+    .trim()
+    .replace(/\/+$/, "");
+
   const resolvedAssetsDir = assetsDir ? path.resolve(assetsDir) : "";
   const defaultSumsName = cleanVariant === "rolling" ? "SHA256SUMS-preview.txt" : "SHA256SUMS.txt";
   const resolvedSumsPath = sumsPath
@@ -373,9 +453,9 @@ export async function buildCmsReleasePayload({
   const checksumMap = {};
   if (manifest?.downloads?.sha256 && typeof manifest.downloads.sha256 === "object") {
     for (const [k, v] of Object.entries(manifest.downloads.sha256)) {
-      const hex = String(v || "").trim().toLowerCase();
-      if (/^[0-9a-f]{64}$/.test(hex)) {
-        checksumMap[path.basename(k)] = hex;
+      const hex = normalizeSha256OrEmpty(v);
+      if (hex) {
+        checksumMap[sanitizeAssetFileName(k)] = hex;
       }
     }
   }
@@ -383,7 +463,8 @@ export async function buildCmsReleasePayload({
     const fileChecksums = parseSha256SumsMap(await fsp.readFile(resolvedSumsPath, "utf8"));
     Object.assign(checksumMap, fileChecksums);
   }
-  const checksums = sortRecordKeys(checksumMap);
+  const sortedChecksumMap = sortRecordKeys(checksumMap);
+  const checksums = Object.keys(sortedChecksumMap).map((filename) => `${sortedChecksumMap[filename]}  ${filename}`);
 
   const assetByMirrorPath = new Map();
   const claimedLatestAliases = new Set();
@@ -395,13 +476,14 @@ export async function buildCmsReleasePayload({
       .sort();
 
     const unversionedStableAliases = [];
-    for (const name of dirEntries) {
+    for (const rawName of dirEntries) {
+      const name = sanitizeAssetFileName(rawName);
       if (cleanChannel === "stable" && shouldSkipLegacyStableAsset(name)) continue;
       if (cleanChannel === "stable" && isUnversionedLatestAliasBinary(name)) {
         unversionedStableAliases.push(name);
         continue;
       }
-      const fullPath = path.join(resolvedAssetsDir, name);
+      const fullPath = path.join(resolvedAssetsDir, rawName);
       const stat = await fsp.stat(fullPath);
       const mirrorPath = `releases/download/${cleanTag}/${name}`;
       const latestAlias = cleanChannel === "stable" ? mapStableAssetToLatestAlias(name, version) : "";
@@ -410,12 +492,13 @@ export async function buildCmsReleasePayload({
       const { platform, kind } = classifyAsset(name);
       assetByMirrorPath.set(mirrorPath, {
         name,
+        url: buildGitHubReleaseAssetUrl(cleanRepoUrl, mirrorPath),
         mirror_path: mirrorPath,
         latest_alias_path: latestAliasPath,
         platform,
         kind,
-        size_bytes: stat.size,
-        sha256: checksums[name] || null,
+        size_bytes: normalizeNonNegativeInt(stat.size),
+        sha256: normalizeSha256OrEmpty(sortedChecksumMap[name]),
         content_type: guessContentType(name),
       });
     }
@@ -428,12 +511,13 @@ export async function buildCmsReleasePayload({
       const { platform, kind } = classifyAsset(name);
       assetByMirrorPath.set(latestAliasPath, {
         name,
+        url: buildGitHubReleaseAssetUrl(cleanRepoUrl, latestAliasPath),
         mirror_path: latestAliasPath,
         latest_alias_path: latestAliasPath,
         platform,
         kind,
-        size_bytes: stat.size,
-        sha256: checksums[name] || null,
+        size_bytes: normalizeNonNegativeInt(stat.size),
+        sha256: normalizeSha256OrEmpty(sortedChecksumMap[name]),
         content_type: guessContentType(name),
       });
       claimedLatestAliases.add(latestAliasPath);
@@ -445,7 +529,7 @@ export async function buildCmsReleasePayload({
       if (dlKey === "sha256" || typeof rawUrl !== "string") continue;
       const relPath = extractRelativeReleasePath(rawUrl);
       if (!relPath) continue;
-      const base = path.basename(relPath);
+      const base = sanitizeAssetFileName(path.basename(relPath));
       if (cleanChannel === "stable" && shouldSkipLegacyStableAsset(base)) continue;
       const latestAlias = cleanChannel === "stable" ? mapStableAssetToLatestAlias(base, version) : "";
       const latestAliasPath = latestAlias ? `releases/latest/download/${latestAlias}` : null;
@@ -456,12 +540,13 @@ export async function buildCmsReleasePayload({
       const { platform, kind } = classifyAsset(base);
       assetByMirrorPath.set(relPath, {
         name: base,
+        url: buildGitHubReleaseAssetUrl(cleanRepoUrl, relPath),
         mirror_path: relPath,
         latest_alias_path: latestAliasPath,
         platform,
         kind,
-        size_bytes: null,
-        sha256: checksums[base] || null,
+        size_bytes: 0,
+        sha256: normalizeSha256OrEmpty(sortedChecksumMap[base]),
         content_type: guessContentType(base),
       });
       if (latestAliasPath) claimedLatestAliases.add(latestAliasPath);
@@ -474,9 +559,6 @@ export async function buildCmsReleasePayload({
     ? checksumAsset.mirror_path
     : (extractRelativeReleasePath(manifest?.downloads?.checksums) || `releases/download/${cleanTag}/${defaultSumsName}`);
 
-  const cleanRepoUrl = String(repoUrl || `${env?.GITHUB_SERVER_URL || "https://github.com"}/${env?.GITHUB_REPOSITORY || "ssesweb/local-mcp"}`)
-    .trim()
-    .replace(/\/+$/, "");
   const fallbackReleaseUrl = `${cleanRepoUrl}/releases/tag/${cleanTag}`;
   const rawReleasePage = String(manifest?.releasePage || "").trim();
   const releaseUrl = cleanChannel === "stable"
@@ -486,16 +568,26 @@ export async function buildCmsReleasePayload({
   const resolvedCommitSha = String(commitSha || manifest?.commitSha || env?.GITHUB_SHA || "").trim();
   const resolvedShortSha = String(shortSha || manifest?.shortSha || (resolvedCommitSha ? resolvedCommitSha.slice(0, 7) : "")).trim();
 
-  const notes = Array.isArray(manifest?.notes) ? manifest.notes.map((n) => String(n)) : [];
-  const notesI18n = normalizeNotesI18n(manifest?.notesI18n);
-  const highlights = Array.isArray(manifest?.highlights)
-    ? manifest.highlights.map((h) => String(h))
-    : [...notes];
-  const summary = String(manifest?.summary || notes[0] || "").trim();
-  const summaryI18n = normalizeSummaryI18n(manifest?.summaryI18n, notesI18n);
+  const rawNotesArr = Array.isArray(manifest?.notes) ? manifest.notes.map((n) => String(n)) : [];
+  const notes = normalizeLocaleArrayMap(manifest?.notes, manifest?.notesI18n);
+  const highlights = normalizeLocaleArrayMap(manifest?.highlights, manifest?.highlightsI18n, notes);
+  const summary = normalizeLocaleStringMap(manifest?.summary, manifest?.summaryI18n, notes, rawNotesArr);
   const notesMarkdown = notesFilePath && fs.existsSync(notesFilePath)
     ? (await fsp.readFile(notesFilePath, "utf8")).trim()
     : "";
+
+  const publishedIso = normalizePublishedAt(publishedAt, manifest, now);
+  const dateStr = publishedIso.slice(0, 10);
+  const titleStr = `LocalMCP ${cleanTag}`;
+  const stage = cleanChannel === "preview" ? (String(manifest?.stage || "").trim() || null) : null;
+  const archiveTag = cleanChannel === "preview"
+    ? (String(manifest?.archiveTag || (cleanVariant === "archive" ? cleanTag : "")).trim() || null)
+    : null;
+  const sourceVersion = String(manifest?.sourceVersion || version).trim();
+  const targets = Array.isArray(manifest?.targets) ? manifest.targets.map((t) => String(t)) : [];
+  const platformVersions = manifest?.platformVersions && typeof manifest.platformVersions === "object"
+    ? sortRecordKeys({ ...manifest.platformVersions })
+    : {};
 
   const isRollingPreview = cleanChannel === "preview" && cleanVariant === "rolling";
   const isLatestStable = cleanChannel === "stable";
@@ -505,47 +597,50 @@ export async function buildCmsReleasePayload({
   return {
     schema_version: 1,
     channel: cleanChannel,
-    variant: cleanVariant,
     tag: cleanTag,
     version,
-    stage: cleanChannel === "preview" ? (String(manifest?.stage || "").trim() || null) : null,
+    title: titleStr,
+    date: dateStr,
     is_rolling_preview: isRollingPreview,
     is_latest_stable: isLatestStable,
     is_latest_preview: isLatestPreview,
     archived,
-    published_at: normalizePublishedAt(publishedAt, manifest, now),
+    published_at: publishedIso,
     commit_sha: resolvedCommitSha,
     short_sha: resolvedShortSha,
     release_url: releaseUrl,
-    archive_tag: cleanChannel === "preview"
-      ? (String(manifest?.archiveTag || (cleanVariant === "archive" ? cleanTag : "")).trim() || null)
-      : null,
-    source_version: String(manifest?.sourceVersion || version).trim(),
-    targets: Array.isArray(manifest?.targets) ? manifest.targets.map((t) => String(t)) : [],
-    platform_versions: manifest?.platformVersions && typeof manifest.platformVersions === "object"
-      ? sortRecordKeys({ ...manifest.platformVersions })
-      : {},
     summary,
-    summary_i18n: summaryI18n,
     highlights,
     notes,
-    notes_i18n: notesI18n,
-    notes_markdown: notesMarkdown,
     checksums,
-    checksums_path: checksumsPath,
     assets,
+    build_meta: {
+      variant: cleanVariant,
+      stage,
+      archive_tag: archiveTag,
+      source_version: sourceVersion,
+      targets,
+      platform_versions: platformVersions,
+      checksums_path: checksumsPath,
+      notes_markdown: notesMarkdown,
+    },
   };
 }
 
 export function buildDryRunSummary(payload, targetUrl = DEFAULT_CMS_WEBHOOK_URL) {
   const { safeLabel } = normalizeWebhookUrl(targetUrl);
+  const variant = payload.build_meta?.variant || "";
+  const noteCountEn = Array.isArray(payload.notes?.en) ? payload.notes.en.length : 0;
+  const highlightCountEn = Array.isArray(payload.highlights?.en) ? payload.highlights.en.length : 0;
   return {
     dryRun: true,
     targetUrl: safeLabel,
     channel: payload.channel,
-    variant: payload.variant,
+    variant,
     tag: payload.tag,
     version: payload.version,
+    title: payload.title,
+    date: payload.date,
     is_rolling_preview: payload.is_rolling_preview,
     is_latest_stable: payload.is_latest_stable,
     is_latest_preview: payload.is_latest_preview,
@@ -553,19 +648,21 @@ export function buildDryRunSummary(payload, targetUrl = DEFAULT_CMS_WEBHOOK_URL)
     published_at: payload.published_at,
     short_sha: payload.short_sha,
     release_url: payload.release_url,
-    summary: payload.summary,
-    highlightCount: payload.highlights.length,
-    noteCount: payload.notes.length,
-    notesMarkdownBytes: Buffer.byteLength(payload.notes_markdown || "", "utf8"),
-    checksumCount: Object.keys(payload.checksums || {}).length,
-    checksums_path: payload.checksums_path,
+    summaryLocales: Object.keys(payload.summary || {}),
+    highlightCountEn,
+    noteCountEn,
+    notesMarkdownBytes: Buffer.byteLength(payload.build_meta?.notes_markdown || "", "utf8"),
+    checksumCount: Array.isArray(payload.checksums) ? payload.checksums.length : 0,
+    checksums_path: payload.build_meta?.checksums_path || "",
     assetCount: payload.assets.length,
     assets: payload.assets.map((a) => ({
       name: a.name,
+      url: a.url,
       mirror_path: a.mirror_path,
       latest_alias_path: a.latest_alias_path,
       platform: a.platform,
       kind: a.kind,
+      size_bytes: a.size_bytes,
       sha256: a.sha256,
     })),
   };
@@ -591,9 +688,10 @@ export async function pushCmsRelease({
   }
   const resolvedUrl = normalizeWebhookUrl(url || env?.CMS_WEBHOOK_URL || DEFAULT_CMS_WEBHOOK_URL);
 
+  const variant = payload.build_meta?.variant || payload.channel;
   if (dryRun) {
     const summary = buildDryRunSummary(payload, resolvedUrl.href);
-    log(`[cms-webhook] DRY-RUN ${payload.channel}/${payload.variant} tag=${payload.tag} assets=${payload.assets.length} target=${resolvedUrl.safeLabel}`);
+    log(`[cms-webhook] DRY-RUN ${payload.channel}/${variant} tag=${payload.tag} assets=${payload.assets.length} target=${resolvedUrl.safeLabel}`);
     return { ok: true, skipped: false, dryRun: true, summary };
   }
 
@@ -650,14 +748,14 @@ export async function pushCmsRelease({
       lastStatus = Number(res?.status || 0);
       const bodyText = typeof res?.text === "function" ? await res.text() : "";
       if (res.ok) {
-        log(`[cms-webhook] OK: channel=${payload.channel} variant=${payload.variant} tag=${payload.tag} status=${lastStatus} attempts=${attempt} target=${resolvedUrl.safeLabel}`);
+        log(`[cms-webhook] OK: channel=${payload.channel} variant=${variant} tag=${payload.tag} status=${lastStatus} attempts=${attempt} target=${resolvedUrl.safeLabel}`);
         return {
           ok: true,
           skipped: false,
           status: lastStatus,
           attempts: attempt,
           channel: payload.channel,
-          variant: payload.variant,
+          variant,
           tag: payload.tag,
         };
       }
