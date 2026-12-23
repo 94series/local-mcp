@@ -76,11 +76,52 @@ export function extractNativeDropPayload(rawPayload) {
   const texts = (Array.isArray(rawPayload.texts) ? rawPayload.texts : [])
     .map((t) => String(t || "").trim())
     .filter(Boolean);
-  return {
+  const result = {
     files,
     texts,
     skippedLarge: Math.max(0, Number(rawPayload.skippedLarge || 0)),
   };
+  const dropX = rawPayload.dropX;
+  const dropY = rawPayload.dropY;
+  if (Number.isFinite(dropX) && Number.isFinite(dropY)) {
+    result.dropPoint = {
+      normX: Math.min(1, Math.max(0, Number(dropX))),
+      normY: Math.min(1, Math.max(0, Number(dropY))),
+    };
+  }
+  return result;
+}
+
+export function resolveDropTargetAtPoint(clientX, clientY, { canDropOnSession = () => true } = {}) {
+  if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return null;
+  if (typeof document === "undefined" || typeof document.elementFromPoint !== "function") return null;
+  const hit = document.elementFromPoint(clientX, clientY);
+  if (!hit || typeof hit.closest !== "function") return null;
+
+  const createBtn = hit.closest('[data-action="open-create"], [data-action="toggle-mobile-quick-add"]');
+  if (createBtn && !createBtn.disabled && createBtn.getAttribute?.("aria-disabled") !== "true") {
+    return {
+      kind: "create",
+      element: createBtn,
+      projectPath: String(createBtn.dataset?.projectPath || "").trim(),
+    };
+  }
+
+  const sessionRow = hit.closest('.session-item[data-action="select-session"][data-id]');
+  if (sessionRow) {
+    const id = String(sessionRow.dataset?.id || "").trim();
+    if (id && canDropOnSession(id)) {
+      const titleEl = sessionRow.querySelector(".session-title");
+      const title = String(titleEl?.dataset?.fullTitle || titleEl?.textContent || "").trim();
+      return {
+        kind: "session",
+        element: sessionRow,
+        id,
+        title,
+      };
+    }
+  }
+  return null;
 }
 
 export function shouldRouteDropDirectly({
@@ -246,9 +287,11 @@ export function renderDropTargetModalMarkup({
 export function createDropIntakeController({
   getRouteContext = () => ({}),
   getCopy = () => ({}),
+  canDropOnSession = () => true,
   onDeliverDirect = () => {},
+  onDeliverToSession = () => {},
+  onDeliverToNewSession = () => {},
   onRequestPicker = () => {},
-  onRequireOpenSession = () => {},
   onSkippedLarge = () => {},
   consumeNativeDrop = () => null,
 } = {}) {
@@ -256,49 +299,135 @@ export function createDropIntakeController({
   let dragDepth = 0;
   let internalDragActive = false;
   let bound = false;
+  let hoveredTarget = null;
+  let lastPointer = null;
 
-  function updateOverlay(visible) {
+  function clearTargetHighlight() {
+    if (typeof document !== "undefined") {
+      document.querySelectorAll(".is-drop-target, .has-drop-target").forEach((el) => {
+        el.classList.remove("is-drop-target", "has-drop-target");
+      });
+    }
+    hoveredTarget = null;
+  }
+
+  function applyTargetHighlight(target) {
+    if (hoveredTarget?.element && hoveredTarget.element === target?.element) {
+      hoveredTarget = target;
+      return;
+    }
+    clearTargetHighlight();
+    if (target?.element) {
+      target.element.classList.add("is-drop-target");
+      if (target.kind === "create") {
+        target.element.closest(".project-section-head")?.classList.add("has-drop-target");
+      }
+      hoveredTarget = target;
+    }
+  }
+
+  function setListDragClasses(active, hasTarget) {
+    if (typeof document === "undefined" || !document.body) return;
+    document.body.classList.toggle("lmcp-drop-list-active", Boolean(active));
+    document.body.classList.toggle("has-drop-target-item", Boolean(active && hasTarget));
+  }
+
+  function isSessionListVisible(ctx) {
+    if (!ctx?.canAgents) return false;
+    if (ctx.isPhone) {
+      return !ctx.mobileDetailOpen && (!ctx.mobileTab || ctx.mobileTab === "messages");
+    }
+    return !ctx.pcSidebarCollapsed;
+  }
+
+  function resolvePointFromNorm(dropPoint) {
+    if (!dropPoint || !Number.isFinite(dropPoint.normX) || !Number.isFinite(dropPoint.normY)) return null;
+    if (typeof window === "undefined") return null;
+    const vw = Number(window.innerWidth || 0);
+    const vh = Number(window.innerHeight || 0);
+    if (vw <= 0 || vh <= 0) return null;
+    return {
+      x: Math.min(vw - 1, Math.max(0, dropPoint.normX * vw)),
+      y: Math.min(vh - 1, Math.max(0, dropPoint.normY * vh)),
+    };
+  }
+
+  function resolvePointerTarget(ctx, point) {
+    if (!point || !ctx?.canAgents) return null;
+    const rawTarget = resolveDropTargetAtPoint(point.x, point.y, { canDropOnSession });
+    if (!rawTarget) return null;
+    if (rawTarget.kind === "create") return rawTarget;
+    if (isSessionListVisible(ctx)) return rawTarget;
+    return null;
+  }
+
+  function updateOverlay(visible, point = lastPointer) {
     const el = document.getElementById(OVERLAY_ID);
     if (!el) return;
     if (!visible) {
       el.hidden = true;
-      el.classList.remove("is-active", "is-picker-mode", "is-need-session");
+      el.classList.remove("is-active", "is-picker-mode", "is-need-session", "is-has-target");
       document.getElementById("composer-form")?.classList.remove("is-drag-over");
+      clearTargetHighlight();
+      setListDragClasses(false, false);
+      lastPointer = null;
       return;
     }
     const ctx = getRouteContext() || {};
     if (!ctx.canAgents) {
       el.hidden = true;
+      clearTargetHighlight();
+      setListDragClasses(false, false);
       return;
     }
     const c = getCopy() || {};
     const labelEl = el.querySelector("[data-drop-overlay-label]");
     const direct = shouldRouteDropDirectly({ ...ctx, hasFiles: true, hasTexts: true });
+    const listVisible = isSessionListVisible(ctx);
+    const pointTarget = resolvePointerTarget(ctx, point);
+    const phoneListMode = Boolean(ctx.isPhone && !ctx.mobileDetailOpen);
+    const useTargetMode = Boolean(pointTarget) || phoneListMode || (!direct && listVisible);
+
+    if (useTargetMode) {
+      document.getElementById("composer-form")?.classList.remove("is-drag-over");
+      applyTargetHighlight(pointTarget);
+      setListDragClasses(true, Boolean(pointTarget));
+      if (labelEl) {
+        if (pointTarget?.kind === "create") {
+          labelEl.textContent = c.dropIntoNewSessionHint || "Drop to start a new chat";
+        } else if (pointTarget?.kind === "session") {
+          const tpl = c.dropIntoSessionHint || "Drop into: {title}";
+          labelEl.textContent = tpl.replace("{title}", pointTarget.title || c.untitled || "Chat");
+        } else {
+          labelEl.textContent = c.dropSelectSessionHint || c.dropPickSessionHint || "Drop on a chat or + to attach";
+        }
+      }
+      el.classList.remove("is-picker-mode");
+      el.classList.add("is-need-session", "is-active");
+      el.classList.toggle("is-has-target", Boolean(pointTarget));
+      el.hidden = false;
+      return;
+    }
+
+    clearTargetHighlight();
+    setListDragClasses(false, false);
+
     if (!direct) {
       document.getElementById("composer-form")?.classList.remove("is-drag-over");
-      if (ctx.isPhone && !ctx.mobileDetailOpen) {
-        if (labelEl) {
-          labelEl.textContent = c.dropOpenSessionHint || "Open a conversation first";
-        }
-        el.classList.remove("is-picker-mode");
-        el.classList.add("is-need-session", "is-active");
-        el.hidden = false;
-        return;
-      }
       el.hidden = true;
-      el.classList.remove("is-active", "is-picker-mode", "is-need-session");
+      el.classList.remove("is-active", "is-picker-mode", "is-need-session", "is-has-target");
       return;
     }
     if (labelEl) {
       labelEl.textContent = c.dropHereHint || "Drop anywhere to add to conversation";
     }
-    el.classList.remove("is-picker-mode", "is-need-session");
+    el.classList.remove("is-picker-mode", "is-need-session", "is-has-target");
     el.hidden = false;
     el.classList.add("is-active");
     document.getElementById("composer-form")?.classList.add("is-drag-over");
   }
 
-  function routePayload({ files = [], texts = [], skippedLarge = 0 } = {}) {
+  function routePayload({ files = [], texts = [], skippedLarge = 0, target = null } = {}) {
     if (skippedLarge > 0) onSkippedLarge(skippedLarge);
     const cleanFiles = Array.isArray(files) ? files.filter(Boolean) : [];
     const cleanTexts = Array.isArray(texts) ? texts.map((t) => String(t || "").trim()).filter(Boolean) : [];
@@ -307,6 +436,27 @@ export function createDropIntakeController({
     const ctx = getRouteContext() || {};
     if (!ctx.canAgents) return;
 
+    if (target?.kind === "create") {
+      onDeliverToNewSession({
+        files: cleanFiles,
+        texts: cleanTexts,
+        projectPath: target.projectPath || "",
+      });
+      return;
+    }
+    if (target?.kind === "session" && target.id) {
+      if (ctx.activeDetail?.id === target.id && ctx.activeDetail?.canReply && (!ctx.isPhone || ctx.mobileDetailOpen)) {
+        onDeliverDirect({ files: cleanFiles, texts: cleanTexts });
+      } else {
+        onDeliverToSession({
+          files: cleanFiles,
+          texts: cleanTexts,
+          sessionId: target.id,
+        });
+      }
+      return;
+    }
+
     const direct = shouldRouteDropDirectly({
       ...ctx,
       hasFiles: cleanFiles.length > 0,
@@ -314,16 +464,20 @@ export function createDropIntakeController({
     });
     if (direct) {
       onDeliverDirect({ files: cleanFiles, texts: cleanTexts });
-    } else if (ctx.isPhone && !ctx.mobileDetailOpen) {
-      onRequireOpenSession({ files: cleanFiles, texts: cleanTexts });
     } else {
       onRequestPicker({ files: cleanFiles, texts: cleanTexts });
     }
   }
 
-  function handleNativeDragState(phase) {
-    if (phase === "enter") {
-      updateOverlay(true);
+  function handleNativeDragState(phase, normX, normY) {
+    if (phase === "enter" || phase === "move") {
+      const pt = Number.isFinite(normX) && Number.isFinite(normY)
+        ? resolvePointFromNorm({ normX, normY })
+        : null;
+      if (pt) {
+        lastPointer = pt;
+      }
+      updateOverlay(true, pt || lastPointer);
     } else {
       dragDepth = 0;
       updateOverlay(false);
@@ -331,11 +485,16 @@ export function createDropIntakeController({
   }
 
   function handleNativeDropReady() {
+    const savedPointer = lastPointer;
     dragDepth = 0;
     updateOverlay(false);
     const raw = consumeNativeDrop();
     if (!raw) return;
-    routePayload(extractNativeDropPayload(raw));
+    const parsed = extractNativeDropPayload(raw);
+    const ctx = getRouteContext() || {};
+    const dropPoint = parsed.dropPoint ? resolvePointFromNorm(parsed.dropPoint) : savedPointer;
+    const target = resolvePointerTarget(ctx, dropPoint);
+    routePayload({ ...parsed, target });
   }
 
   function bind() {
@@ -360,7 +519,10 @@ export function createDropIntakeController({
       if (!ctx.canAgents) return;
       e.preventDefault();
       dragDepth += 1;
-      updateOverlay(true);
+      if (Number.isFinite(e.clientX) && Number.isFinite(e.clientY) && (e.clientX > 0 || e.clientY > 0)) {
+        lastPointer = { x: e.clientX, y: e.clientY };
+      }
+      updateOverlay(true, lastPointer);
     });
 
     window.addEventListener("dragover", (e) => {
@@ -369,7 +531,10 @@ export function createDropIntakeController({
       if (!ctx.canAgents) return;
       e.preventDefault();
       if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
-      updateOverlay(true);
+      if (Number.isFinite(e.clientX) && Number.isFinite(e.clientY)) {
+        lastPointer = { x: e.clientX, y: e.clientY };
+      }
+      updateOverlay(true, lastPointer);
     });
 
     window.addEventListener("dragleave", (e) => {
@@ -385,14 +550,22 @@ export function createDropIntakeController({
 
     window.addEventListener("drop", (e) => {
       const wasInternal = internalDragActive;
+      const ctx = getRouteContext() || {};
+      const hasEventCoords =
+        Number.isFinite(e.clientX) && Number.isFinite(e.clientY) && (e.clientX > 0 || e.clientY > 0);
+      const dropPoint = hasEventCoords ? { x: e.clientX, y: e.clientY } : lastPointer;
+      const prevHovered = hoveredTarget;
       internalDragActive = false;
       dragDepth = 0;
+      const target = hasEventCoords
+        ? resolvePointerTarget(ctx, dropPoint)
+        : resolvePointerTarget(ctx, dropPoint) || prevHovered;
       updateOverlay(false);
       if (wasInternal || !hasDroppableTransfer(e.dataTransfer)) return;
       const payload = extractWebDropPayload(e.dataTransfer);
       if (payload.files.length === 0 && payload.texts.length === 0) return;
       e.preventDefault();
-      routePayload(payload);
+      routePayload({ ...payload, target });
     });
   }
 

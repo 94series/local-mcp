@@ -17807,7 +17807,8 @@ html:not(.dark) .global-drop-overlay {
   display: none;
 }
 
-.global-drop-overlay.is-need-session {
+.global-drop-overlay.is-need-session,
+html:not(.dark) .global-drop-overlay.is-need-session {
   align-items: flex-start;
   padding-top: calc(12px + var(--safe-area-top));
   background: transparent;
@@ -17817,7 +17818,7 @@ html:not(.dark) .global-drop-overlay {
 
 .global-drop-overlay.is-need-session .global-drop-frame {
   width: auto;
-  max-width: min(420px, 100%);
+  max-width: min(420px, calc(100vw - 24px));
   min-height: 0;
   padding: 10px 16px;
   flex-direction: row;
@@ -17825,6 +17826,149 @@ html:not(.dark) .global-drop-overlay {
   border-width: 1px;
   border-style: solid;
   border-color: var(--gold);
+}
+
+.global-drop-overlay.is-need-session .global-drop-frame svg {
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+}
+
+.global-drop-overlay.is-need-session .global-drop-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.global-drop-overlay.is-need-session.is-has-target .global-drop-frame {
+  border-width: 1.5px;
+  background: color-mix(in srgb, var(--gold) 14%, var(--card));
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+}
+
+/* Session-list drag target spotlight & dim */
+body.lmcp-drop-list-active .session-pane {
+  background: color-mix(in srgb, #141413 9%, var(--surface));
+  transition: background-color 110ms ease;
+}
+
+html.dark body.lmcp-drop-list-active .session-pane {
+  background: color-mix(in srgb, #000000 28%, var(--surface));
+}
+
+body.lmcp-drop-list-active.has-drop-target-item .session-pane {
+  background: color-mix(in srgb, #141413 18%, var(--surface));
+}
+
+html.dark body.lmcp-drop-list-active.has-drop-target-item .session-pane {
+  background: color-mix(in srgb, #000000 44%, var(--surface));
+}
+
+body.lmcp-drop-list-active .filter-bar,
+body.lmcp-drop-list-active #device-switcher-slot,
+body.lmcp-drop-list-active #peer-status-banner-slot,
+body.lmcp-drop-list-active .mobile-bottom-nav,
+body.lmcp-drop-list-active .pane-kicker {
+  opacity: 0.62;
+  transition: opacity 110ms ease;
+}
+
+body.lmcp-drop-list-active.has-drop-target-item .filter-bar,
+body.lmcp-drop-list-active.has-drop-target-item #device-switcher-slot,
+body.lmcp-drop-list-active.has-drop-target-item #peer-status-banner-slot,
+body.lmcp-drop-list-active.has-drop-target-item .mobile-bottom-nav,
+body.lmcp-drop-list-active.has-drop-target-item .pane-kicker,
+body.lmcp-drop-list-active.has-drop-target-item .detail-pane {
+  opacity: 0.34;
+  transition: opacity 110ms ease;
+}
+
+body.lmcp-drop-list-active.has-drop-target-item .topbar:not(:has(.is-drop-target)),
+body.lmcp-drop-list-active.has-drop-target-item .session-pane-toprow:not(:has(.is-drop-target)) {
+  opacity: 0.34;
+  transition: opacity 110ms ease;
+}
+
+body.lmcp-drop-list-active.has-drop-target-item .topbar:has(.is-drop-target) .topbar-brand,
+body.lmcp-drop-list-active.has-drop-target-item .topbar:has(.is-drop-target) .topbar-actions > :not(:has(.is-drop-target)):not(.is-drop-target) {
+  opacity: 0.34;
+  transition: opacity 110ms ease;
+}
+
+body.lmcp-drop-list-active.has-drop-target-item .session-item:not(.is-drop-target) {
+  opacity: 0.34;
+  transition: opacity 110ms ease;
+}
+
+body.lmcp-drop-list-active.has-drop-target-item .project-section-head:not(.has-drop-target),
+body.lmcp-drop-list-active.has-drop-target-item .project-section-head.has-drop-target .project-section-toggle {
+  opacity: 0.38;
+  transition: opacity 110ms ease;
+}
+
+body.lmcp-drop-list-active .session-item.is-drop-target {
+  opacity: 1;
+  z-index: 4;
+  background: var(--card);
+  box-shadow:
+    inset 0 0 0 1.5px var(--gold),
+    0 8px 22px rgba(0, 0, 0, 0.2);
+}
+
+html.dark body.lmcp-drop-list-active .session-item.is-drop-target {
+  background: var(--elevated);
+  box-shadow:
+    inset 0 0 0 1.5px var(--gold),
+    0 10px 26px rgba(0, 0, 0, 0.48);
+}
+
+body.lmcp-drop-list-active .session-item.is-drop-target::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 5px;
+  bottom: 5px;
+  width: 3px;
+  border-radius: 1px;
+  background: var(--gold);
+}
+
+body.lmcp-drop-list-active .session-item.is-drop-target .session-title {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+body.lmcp-drop-list-active .project-section-add {
+  opacity: 1;
+}
+
+body.lmcp-drop-list-active .project-section-add.is-drop-target {
+  opacity: 1;
+  position: relative;
+  z-index: 5;
+  background: var(--gold-soft);
+  border-color: var(--gold);
+  color: var(--gold);
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--gold) 36%, transparent),
+    0 6px 16px rgba(0, 0, 0, 0.18);
+}
+
+body.lmcp-drop-list-active [data-action="open-create"].is-drop-target:not(.project-section-add),
+body.lmcp-drop-list-active [data-action="toggle-mobile-quick-add"].is-drop-target {
+  opacity: 1;
+  position: relative;
+  z-index: 5;
+  border-color: var(--gold);
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--gold) 44%, transparent),
+    0 8px 20px rgba(0, 0, 0, 0.22);
+}
+
+body.lmcp-drop-list-active .topbar .mobile-quick-add-btn.is-drop-target {
+  background: var(--gold-soft);
+  color: var(--gold);
 }
 
 .global-drop-frame {

@@ -25660,18 +25660,35 @@ function deliverDroppedContentToActiveTarget({ files = [], texts = [] } = {}) {
   }
 }
 
+async function deliverDroppedContentToSession({ files = [], texts = [], sessionId = "" } = {}) {
+  const targetId = String(sessionId || "").trim();
+  if (!targetId) return;
+  await selectSessionById(targetId);
+  if (state.activeDetail?.id === targetId && state.activeDetail?.canReply) {
+    const joinedText = texts.join("\n\n");
+    if (joinedText) appendToComposerDraft(joinedText);
+    if (files.length > 0) void handleComposerFiles(files, targetId);
+  }
+}
+
 function bindGlobalDropIntakeEngine(kit = interactionKitMod) {
   if (dropIntakeCtl || !kit?.createDropIntakeController) return;
   dropIntakeCtl = kit.createDropIntakeController({
     getRouteContext: () => ({
       isPhone: isPhoneViewport(),
       mobileDetailOpen: Boolean(state.mobileDetailOpen),
+      mobileTab: state.mobileTab || "messages",
+      pcSidebarCollapsed: Boolean(state.pcSidebarCollapsed),
       rightPanelOpen: Boolean(state.rightPanelOpen),
       activeDetail: state.activeDetail,
       activeRoomId: state.activeRoomId,
       canAgents: Boolean(state.capabilities?.agents),
     }),
     getCopy: () => wbCopy(),
+    canDropOnSession: (id) => {
+      const match = (state.sessions || []).find((s) => s && s.id === id);
+      return match ? match.canReply !== false && !match.archived : true;
+    },
     consumeNativeDrop: consumePendingNativeDrop,
     onSkippedLarge: () => {
       pushToast(wbCopy().uploadTooLarge || "File exceeds 10 MB limit", true);
@@ -25680,9 +25697,17 @@ function bindGlobalDropIntakeEngine(kit = interactionKitMod) {
       triggerMobileHapticTick();
       deliverDroppedContentToActiveTarget(payload);
     },
-    onRequireOpenSession: () => {
+    onDeliverToSession: (payload) => {
       triggerMobileHapticTick();
-      pushToast(wbCopy().dropOpenSessionHint || "Open a conversation first");
+      void deliverDroppedContentToSession(payload);
+    },
+    onDeliverToNewSession: ({ files = [], texts = [], projectPath = "" } = {}) => {
+      triggerMobileHapticTick();
+      enterDraftNewSession({
+        projectPath: String(projectPath || ""),
+        initialText: texts.join("\n\n"),
+        initialFiles: files,
+      });
     },
     onRequestPicker: ({ files = [], texts = [] } = {}) => {
       triggerMobileHapticTick();
@@ -36505,11 +36530,11 @@ document.addEventListener("click", async (e) => {
       render();
       return;
     }
-    await selectSessionById(targetId);
-    if (state.activeDetail?.id === targetId && state.activeDetail?.canReply) {
-      if (text) appendToComposerDraft(text);
-      if (files.length > 0) void handleComposerFiles(files, targetId);
-    }
+    await deliverDroppedContentToSession({
+      files,
+      texts: text ? [text] : [],
+      sessionId: targetId,
+    });
     return;
   }
 

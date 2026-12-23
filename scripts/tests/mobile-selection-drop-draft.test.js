@@ -156,6 +156,15 @@ test("drop-intake pure logic converts native base64 drops and routes inside vs o
   });
   assert.equal(parsed.files.length, 1);
   assert.deepEqual(parsed.texts, ["hello from vivo"]);
+  assert.equal(parsed.dropPoint, undefined);
+
+  const parsedWithPt = extractNativeDropPayload({
+    files: [{ name: "shot.png", mimeType: "image/png", base64: pngB64 }],
+    texts: [],
+    dropX: 0.42,
+    dropY: 1.5,
+  });
+  assert.deepEqual(parsedWithPt.dropPoint, { normX: 0.42, normY: 1 });
 
   // Mobile on session list tab -> must NOT route directly (must open picker)
   assert.equal(
@@ -540,12 +549,13 @@ test("Playwright E2E: mobile custom selection toolbar (timeline/composer/sidebar
   const cookiePair = setCookie.split(";")[0];
 
   const pyScript = `
-import sys
+import os, sys
 from playwright.sync_api import sync_playwright
 
 origin = sys.argv[1]
 cookie_pair = sys.argv[2]
 existing_key = sys.argv[3]
+shot_dir = os.environ.get("LMCP_DROP_SCREENSHOT_DIR", "").strip()
 ck_name, ck_val = cookie_pair.split("=", 1)
 PNG_B64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII="
 
@@ -589,7 +599,8 @@ with sync_playwright() as p:
     page.reload(wait_until="networkidle")
     page.wait_for_selector("#cockpit-body", timeout=8000)
 
-    # 1. Out-of-session native drag/drop on mobile list tab -> shows top hint and blocks drop (no picker modal!)
+    # 1. Out-of-session native drag/drop on mobile list tab:
+    # 1a. Drag enter without coordinates -> shows friendly target guidance (not "请先打开会话")
     drag_state = page.evaluate("""() => {
         if (typeof window.__lmcpOnNativeDragState === "function") {
             window.__lmcpOnNativeDragState("enter");
@@ -599,36 +610,88 @@ with sync_playwright() as p:
         return {
             hidden: Boolean(el?.hidden),
             hasNeedSession: Boolean(el?.classList.contains("is-need-session")),
+            listActive: document.body.classList.contains("lmcp-drop-list-active"),
             label,
         };
     }""")
-    assert not drag_state["hidden"] and drag_state["hasNeedSession"], f"Expected top need-session banner on drag, got {drag_state}"
-    assert "请先打开会话" in drag_state["label"], f"Expected zh open-session hint, got {drag_state}"
-    page.evaluate("() => { if (typeof window.__lmcpOnNativeDragState === 'function') window.__lmcpOnNativeDragState('leave'); }")
+    assert not drag_state["hidden"] and drag_state["hasNeedSession"] and drag_state["listActive"], f"Expected list drag mode, got {drag_state}"
+    assert "拖到会话" in drag_state["label"] and "请先打开会话" not in drag_state["label"], f"Expected friendly drag hint, got {drag_state}"
 
-    drop_diag = page.evaluate(f"""() => {{
-        window.__mockNativeDrop = JSON.stringify({{
-            files: [{{ name: "vivo-photo.png", mimeType: "image/png", size: 68, base64: "{PNG_B64}" }}],
-            texts: ["From vivo drag tray"],
-            skippedLarge: 0,
-        }});
-        const fnType = typeof window.__lmcpOnNativeDropReady;
-        if (fnType === "function") window.__lmcpOnNativeDropReady();
+    # 1b. Hover over an existing session row -> highlights that row, dims others, updates pill label
+    hover_coords = page.evaluate(f"""() => {{
+        const row = document.querySelector('.session-item[data-id="{existing_key}"]');
+        const r = row.getBoundingClientRect();
+        const nx = (r.left + r.width / 2) / window.innerWidth;
+        const ny = (r.top + r.height / 2) / window.innerHeight;
+        window.__lmcpOnNativeDragState("move", nx, ny);
+        return {{ nx, ny }};
+    }}""")
+    page.wait_for_timeout(180)
+    hover_session = page.evaluate(f"""() => {{
+        const row = document.querySelector('.session-item[data-id="{existing_key}"]');
+        const el = document.getElementById("global-drop-overlay");
+        const label = el?.querySelector("[data-drop-overlay-label]")?.textContent || "";
+        const filterOpacity = parseFloat(getComputedStyle(document.querySelector(".filter-bar")).opacity);
+        const rowOpacity = parseFloat(getComputedStyle(row).opacity);
+        const overlayBg = getComputedStyle(el).backgroundColor;
         return {{
-            fnType,
-            remainingMock: window.__mockNativeDrop,
-            hasModal: Boolean(document.querySelector(".drop-target-modal")),
-            toastText: document.body.innerText || "",
-            cockpitClasses: document.getElementById("cockpit-body")?.className || "",
-            detailVisible: Boolean(document.querySelector(".detail-pane")),
-            sessionCount: document.querySelectorAll(".session-item").length,
-            errorsSoFar: window.__lmcpTestErr || "",
+            isTarget: row.classList.contains("is-drop-target"),
+            bodyHasTarget: document.body.classList.contains("has-drop-target-item"),
+            pillHasTarget: Boolean(el?.classList.contains("is-has-target")),
+            label,
+            filterOpacity,
+            rowOpacity,
+            overlayBg,
         }};
     }}""")
-    assert not drop_diag["hasModal"], f"Mobile list drop must NOT open target picker. diag={drop_diag}"
-    page.wait_for_function("() => (document.body.innerText || '').includes('请先打开会话')", timeout=5000)
+    assert hover_session["isTarget"] and hover_session["bodyHasTarget"] and hover_session["pillHasTarget"], f"Session hover highlight missing: {hover_session}"
+    assert "松手加入：" in hover_session["label"], f"Expected target session label, got {hover_session}"
+    assert hover_session["rowOpacity"] == 1 and hover_session["filterOpacity"] < 0.6, f"Expected spotlight contrast, got {hover_session}"
+    assert hover_session["overlayBg"] == "rgba(0, 0, 0, 0)", f"Light-mode list overlay must be transparent, got {hover_session}"
+    if shot_dir:
+        page.screenshot(path=os.path.join(shot_dir, "drag-session-light.png"))
+        page.evaluate("() => document.documentElement.classList.add('dark')")
+        page.wait_for_timeout(120)
+        page.screenshot(path=os.path.join(shot_dir, "drag-session-dark.png"))
+        page.evaluate("() => document.documentElement.classList.remove('dark')")
+        page.wait_for_timeout(80)
 
-    # 1b. Desktop out-of-session drop still opens Drop Target Picker for Draft Session flow
+    # 1c. Hover over mobile top-right '+' button -> highlights '+', updates pill to new session hint
+    hover_plus = page.evaluate("""() => {
+        const btn = document.querySelector('[data-action="toggle-mobile-quick-add"]');
+        const r = btn.getBoundingClientRect();
+        const nx = (r.left + r.width / 2) / window.innerWidth;
+        const ny = (r.top + r.height / 2) / window.innerHeight;
+        window.__lmcpOnNativeDragState("move", nx, ny);
+        const el = document.getElementById("global-drop-overlay");
+        const label = el?.querySelector("[data-drop-overlay-label]")?.textContent || "";
+        return {
+            nx,
+            ny,
+            isTarget: btn.classList.contains("is-drop-target"),
+            label,
+        };
+    }""")
+    assert hover_plus["isTarget"] and "新建会话" in hover_plus["label"], f"Expected '+' create target highlight, got {hover_plus}"
+    page.wait_for_timeout(180)
+    if shot_dir:
+        page.screenshot(path=os.path.join(shot_dir, "drag-plus-light.png"))
+    page.evaluate("() => window.__lmcpOnNativeDragState('leave')")
+
+    # 1d. Mobile list drop with NO coords (older APK fallback) -> opens picker modal instead of discarding
+    page.evaluate(f"""() => {{
+        window.__mockNativeDrop = JSON.stringify({{
+            files: [{{ name: "fallback-drop.png", mimeType: "image/png", size: 68, base64: "{PNG_B64}" }}],
+            texts: ["Fallback drop"],
+            skippedLarge: 0,
+        }});
+        window.__lmcpOnNativeDropReady();
+    }}""")
+    page.wait_for_selector(".drop-target-modal", timeout=5000)
+    page.click('.drop-target-modal [data-action="drop-cancel"]')
+    page.wait_for_function("() => !document.querySelector('.drop-target-modal')", timeout=4000)
+
+    # 1e. Desktop out-of-session drop still opens Drop Target Picker for Draft Session flow
     page.set_viewport_size({"width": 1280, "height": 800})
     page.wait_for_timeout(120)
     page.evaluate(f"""() => {{
@@ -814,6 +877,62 @@ with sync_playwright() as p:
     }}""")
     page.wait_for_selector(".composer-att-chip:not(.is-uploading)", timeout=8000)
     assert page.locator(".drop-target-modal").count() == 0, "Drop inside active chat must not open target picker"
+
+    # 7. Return to mobile list -> drop directly onto existing session card -> opens that session & injects attachment!
+    page.fill("#composer-input", "")
+    page.click('#detail-header-region [data-action="back-list"]')
+    page.wait_for_selector(f'.session-item[data-id="{existing_key}"]', timeout=5000)
+    page.evaluate(f"""() => {{
+        const row = document.querySelector('.session-item[data-id="{existing_key}"]');
+        const r = row.getBoundingClientRect();
+        const nx = (r.left + r.width / 2) / window.innerWidth;
+        const ny = (r.top + r.height / 2) / window.innerHeight;
+        window.__mockNativeDrop = JSON.stringify({{
+            files: [{{ name: "direct-row-drop.png", mimeType: "image/png", size: 68, base64: "{PNG_B64}" }}],
+            texts: ["Dropped onto row"],
+            skippedLarge: 0,
+            dropX: nx,
+            dropY: ny,
+        }});
+        window.__lmcpOnNativeDropReady();
+    }}""")
+    page.wait_for_selector("#timeline-region .turn-assistant", timeout=5000)
+    page.wait_for_function("() => document.querySelectorAll('.composer-att-chip:not(.is-uploading)').length >= 2", timeout=8000)
+    assert "Dropped onto row" in page.input_value("#composer-input"), "Row drop text must inject into target session"
+    assert page.locator(".drop-target-modal").count() == 0, "Row drop must not open target picker"
+
+    # 8. Return to mobile list -> drop directly onto '+' button -> opens Draft Session with file attached & inline draft drop works!
+    page.click('#detail-header-region [data-action="back-list"]')
+    page.wait_for_selector('[data-action="toggle-mobile-quick-add"]', timeout=5000)
+    page.evaluate(f"""() => {{
+        const btn = document.querySelector('[data-action="toggle-mobile-quick-add"]');
+        const r = btn.getBoundingClientRect();
+        const nx = (r.left + r.width / 2) / window.innerWidth;
+        const ny = (r.top + r.height / 2) / window.innerHeight;
+        window.__mockNativeDrop = JSON.stringify({{
+            files: [{{ name: "plus-drop.png", mimeType: "image/png", size: 68, base64: "{PNG_B64}" }}],
+            texts: ["From plus drop"],
+            skippedLarge: 0,
+            dropX: nx,
+            dropY: ny,
+        }});
+        window.__lmcpOnNativeDropReady();
+    }}""")
+    page.wait_for_selector(".draft-session-stage", timeout=5000)
+    page.wait_for_selector(".composer-att-chip:not(.is-uploading)", timeout=8000)
+    assert "From plus drop" in page.input_value("#composer-input"), "Plus drop text must land in draft composer"
+    assert page.locator(".drop-target-modal").count() == 0, "Plus drop must not open target picker"
+
+    page.evaluate(f"""() => {{
+        window.__mockNativeDrop = JSON.stringify({{
+            files: [{{ name: "draft-inline.png", mimeType: "image/png", size: 68, base64: "{PNG_B64}" }}],
+            texts: [],
+            skippedLarge: 0,
+        }});
+        window.__lmcpOnNativeDropReady();
+    }}""")
+    page.wait_for_function("() => document.querySelectorAll('.composer-att-chip:not(.is-uploading)').length >= 2", timeout=8000)
+    assert page.locator(".drop-target-modal").count() == 0, "Draft inline drop must not open target picker"
 
     assert not errors, f"Console/page errors: {errors}"
     print("MOBILE_SELECTION_DROP_DRAFT_E2E_OK")

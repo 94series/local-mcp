@@ -22,6 +22,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Base64
@@ -63,7 +64,9 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
 import kotlin.math.ceil
 
 class MainActivity : ComponentActivity(), MobileBridge.HostActions {
@@ -85,6 +88,9 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
     private var pendingWorkbenchUrl: String = ""
     @Volatile
     private var pendingNativeDropJson: String = ""
+    private var lastDragMoveDispatchAt = 0L
+    private var lastDragMoveNormX = -1f
+    private var lastDragMoveNormY = -1f
     private var lastBackExitPromptMs = 0L
     private var hasLoadedInitialPage = false
     private var wasPaused = false
@@ -1414,33 +1420,81 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
         return current
     }
 
-    private fun dispatchNativeDragState(phase: String) {
+    private fun dispatchNativeDragState(phase: String, normX: Float? = null, normY: Float? = null) {
         val quoted = JSONObject.quote(phase)
-        webView.post {
-            webView.evaluateJavascript(
-                "if(typeof window.__lmcpOnNativeDragState==='function'){window.__lmcpOnNativeDragState($quoted);}",
-                null
-            )
+        val script = if (normX != null && normY != null && normX.isFinite() && normY.isFinite()) {
+            val sx = String.format(Locale.US, "%.4f", normX.coerceIn(0f, 1f))
+            val sy = String.format(Locale.US, "%.4f", normY.coerceIn(0f, 1f))
+            "if(typeof window.__lmcpOnNativeDragState==='function'){window.__lmcpOnNativeDragState($quoted,$sx,$sy);}"
+        } else {
+            "if(typeof window.__lmcpOnNativeDragState==='function'){window.__lmcpOnNativeDragState($quoted);}"
         }
+        webView.post {
+            webView.evaluateJavascript(script, null)
+        }
+    }
+
+    private fun resolveNativeDragNormPoint(event: DragEvent): Pair<Float, Float>? {
+        val w = webView.width
+        val h = webView.height
+        if (w <= 0 || h <= 0) return null
+        val nx = (event.x / w.toFloat()).coerceIn(0f, 1f)
+        val ny = (event.y / h.toFloat()).coerceIn(0f, 1f)
+        if (!nx.isFinite() || !ny.isFinite()) return null
+        return nx to ny
     }
 
     private fun handleNativeDragEvent(event: DragEvent?): Boolean {
         if (event == null) return false
         return when (event.action) {
             DragEvent.ACTION_DRAG_STARTED -> {
+                lastDragMoveDispatchAt = 0L
+                lastDragMoveNormX = -1f
+                lastDragMoveNormY = -1f
                 dispatchNativeDragState("enter")
                 true
             }
             DragEvent.ACTION_DRAG_ENTERED -> {
-                dispatchNativeDragState("enter")
+                val pt = resolveNativeDragNormPoint(event)
+                if (pt != null) {
+                    lastDragMoveDispatchAt = SystemClock.uptimeMillis()
+                    lastDragMoveNormX = pt.first
+                    lastDragMoveNormY = pt.second
+                    dispatchNativeDragState("enter", pt.first, pt.second)
+                } else {
+                    dispatchNativeDragState("enter")
+                }
                 true
             }
-            DragEvent.ACTION_DRAG_LOCATION -> true
+            DragEvent.ACTION_DRAG_LOCATION -> {
+                val pt = resolveNativeDragNormPoint(event)
+                if (pt != null) {
+                    val now = SystemClock.uptimeMillis()
+                    val movedPx = maxOf(
+                        abs(pt.first - lastDragMoveNormX) * webView.width,
+                        abs(pt.second - lastDragMoveNormY) * webView.height
+                    )
+                    if (lastDragMoveNormX < 0f || (now - lastDragMoveDispatchAt >= 24L && movedPx >= 4f)) {
+                        lastDragMoveDispatchAt = now
+                        lastDragMoveNormX = pt.first
+                        lastDragMoveNormY = pt.second
+                        dispatchNativeDragState("move", pt.first, pt.second)
+                    }
+                }
+                true
+            }
             DragEvent.ACTION_DRAG_EXITED, DragEvent.ACTION_DRAG_ENDED -> {
+                lastDragMoveDispatchAt = 0L
+                lastDragMoveNormX = -1f
+                lastDragMoveNormY = -1f
                 dispatchNativeDragState("leave")
                 true
             }
             DragEvent.ACTION_DROP -> {
+                val dropPoint = resolveNativeDragNormPoint(event)
+                lastDragMoveDispatchAt = 0L
+                lastDragMoveNormX = -1f
+                lastDragMoveNormY = -1f
                 dispatchNativeDragState("leave")
                 val clip = event.clipData ?: return false
                 if (clip.itemCount <= 0) return false
@@ -1485,6 +1539,10 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
                             put("files", filesArr)
                             put("texts", textsArr)
                             put("skippedLarge", skippedLarge)
+                            if (dropPoint != null) {
+                                put("dropX", dropPoint.first.toDouble())
+                                put("dropY", dropPoint.second.toDouble())
+                            }
                         }.toString()
                         pendingNativeDropJson = payload
                         webView.post {
