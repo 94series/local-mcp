@@ -516,6 +516,7 @@ class MainActivity : ComponentActivity(), MobileBridge.HostActions {
                 mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                 allowFileAccess = false
                 allowContentAccess = true
+                setSupportZoom(false)
                 builtInZoomControls = false
                 displayZoomControls = false
                 useWideViewPort = true

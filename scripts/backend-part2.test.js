@@ -625,6 +625,60 @@ test("desktop performance profile: hardware detection, GPU crash fallback guard,
   assert.match(mainSrc, /reclaimMemoryAfterWindowClosed/);
   assert.match(mainSrc, /child-process-gone/);
 
+  const desktopMainMod = await import("../desktop/main.cjs");
+  const { isZoomShortcutInput, lockWebContentsZoom } = desktopMainMod.default || desktopMainMod;
+  assert.equal(isZoomShortcutInput({ type: "keyDown", control: true, key: "+", code: "Equal" }), true);
+  assert.equal(isZoomShortcutInput({ type: "keyDown", control: true, key: "=", code: "Equal" }), true);
+  assert.equal(isZoomShortcutInput({ type: "keyDown", control: true, key: "-", code: "Minus" }), true);
+  assert.equal(isZoomShortcutInput({ type: "keyDown", control: true, key: "_", code: "Minus" }), true);
+  assert.equal(isZoomShortcutInput({ type: "keyDown", meta: true, key: "+", code: "NumpadAdd" }), true);
+  assert.equal(isZoomShortcutInput({ type: "keyDown", meta: true, key: "-", code: "NumpadSubtract" }), true);
+  assert.equal(isZoomShortcutInput({ type: "keyDown", control: true, alt: true, key: "=", code: "Equal" }), false);
+  assert.equal(isZoomShortcutInput({ type: "keyDown", control: true, key: "0", code: "Digit0" }), false);
+  assert.equal(isZoomShortcutInput({ type: "keyDown", key: "+", code: "Equal" }), false);
+  assert.equal(isZoomShortcutInput({ type: "keyUp", control: true, key: "+", code: "Equal" }), false);
+
+  const wcHandlers = new Map();
+  const visualLimitsCalls = [];
+  let resetZoomCalls = 0;
+  const fakeWc = {
+    isDestroyed: () => false,
+    setVisualZoomLevelLimits: (min, max) => {
+      visualLimitsCalls.push([min, max]);
+      return Promise.resolve();
+    },
+    on: (ev, fn) => {
+      wcHandlers.set(ev, fn);
+    },
+  };
+  lockWebContentsZoom(fakeWc, { resetZoom: () => { resetZoomCalls += 1; } });
+  assert.deepEqual(visualLimitsCalls, [[1, 1]]);
+  assert.equal(resetZoomCalls, 1);
+  wcHandlers.get("dom-ready")?.();
+  wcHandlers.get("did-finish-load")?.();
+  assert.equal(visualLimitsCalls.length, 3);
+  assert.equal(resetZoomCalls, 3);
+  let zoomPrevented = false;
+  wcHandlers.get("zoom-changed")?.({ preventDefault: () => { zoomPrevented = true; } });
+  assert.equal(zoomPrevented, true);
+  assert.equal(visualLimitsCalls.length, 4);
+  assert.equal(resetZoomCalls, 4);
+  let keyPrevented = false;
+  wcHandlers.get("before-input-event")?.({ preventDefault: () => { keyPrevented = true; } }, { type: "keyDown", control: true, key: "=", code: "Equal" });
+  assert.equal(keyPrevented, true);
+  let plainKeyPrevented = false;
+  wcHandlers.get("before-input-event")?.({ preventDefault: () => { plainKeyPrevented = true; } }, { type: "keyDown", key: "+", code: "Equal" });
+  assert.equal(plainKeyPrevented, false);
+
+  assert.equal((mainSrc.match(/lockWebContentsZoom\(/g) || []).length >= 4, true, "lockWebContentsZoom must be wired to recovery, overlay, and main windows");
+  const preloadSrc = await readFile(path.join(root, "desktop", "preload.cjs"), "utf8");
+  assert.match(preloadSrc, /webFrame\?\.setVisualZoomLevelLimits\?\.\(1,\s*1\)/);
+  assert.match(preloadSrc, /event\.ctrlKey\s*\|\|\s*event\.metaKey/);
+  const desktopIndexHtml = await readFile(path.join(root, "desktop", "renderer-src", "index.html"), "utf8");
+  assert.match(desktopIndexHtml, /maximum-scale=1\.0,\s*user-scalable=no/);
+  const androidMainKt = await readFile(path.join(root, "android", "app", "src", "main", "java", "net", "localmcp", "mobile", "MainActivity.kt"), "utf8");
+  assert.match(androidMainKt, /setSupportZoom\(false\)/);
+
   const createSwitchStubApp = () => {
     const switches = [];
     let hwDisabled = false;

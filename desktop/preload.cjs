@@ -1,6 +1,23 @@
 "use strict";
 
-const { contextBridge, ipcRenderer } = require("electron");
+const { contextBridge, ipcRenderer, webFrame } = require("electron");
+
+try {
+  const p = webFrame?.setVisualZoomLevelLimits?.(1, 1);
+  if (p && typeof p.catch === "function") p.catch(() => {});
+} catch {}
+
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+  window.addEventListener(
+    "wheel",
+    (event) => {
+      if (event.ctrlKey || event.metaKey) {
+        event.preventDefault();
+      }
+    },
+    { passive: false, capture: true }
+  );
+}
 
 contextBridge.exposeInMainWorld("mcpDesktop", {
   platform: process.platform,

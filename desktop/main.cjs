@@ -1632,6 +1632,55 @@ function cleanupBootRecoveryTempFiles() {
   bootRecoveryHtmlFile = "";
 }
 
+function isZoomShortcutInput(input) {
+  if (!input || input.type !== "keyDown") return false;
+  if (!(input.control || input.meta) || input.alt) return false;
+  const key = String(input.key || "");
+  const code = String(input.code || "");
+  return (
+    key === "+" ||
+    key === "=" ||
+    key === "-" ||
+    key === "_" ||
+    code === "Equal" ||
+    code === "Minus" ||
+    code === "NumpadAdd" ||
+    code === "NumpadSubtract"
+  );
+}
+
+function lockWebContentsZoom(webContents, { resetZoom } = {}) {
+  if (!webContents || webContents.isDestroyed?.()) return;
+  const applyVisualLock = () => {
+    if (webContents.isDestroyed?.()) return;
+    try {
+      const p = webContents.setVisualZoomLevelLimits?.(1, 1);
+      if (p && typeof p.catch === "function") p.catch(() => {});
+    } catch {}
+    if (typeof resetZoom === "function") {
+      try {
+        resetZoom();
+      } catch {}
+    }
+  };
+  applyVisualLock();
+  webContents.on?.("dom-ready", applyVisualLock);
+  webContents.on?.("did-finish-load", applyVisualLock);
+  webContents.on?.("zoom-changed", (event) => {
+    try {
+      event?.preventDefault?.();
+    } catch {}
+    applyVisualLock();
+  });
+  webContents.on?.("before-input-event", (event, input) => {
+    if (isZoomShortcutInput(input)) {
+      try {
+        event?.preventDefault?.();
+      } catch {}
+    }
+  });
+}
+
 async function showBootRecoveryWindow({ stage = "bootError", error = null } = {}) {
   if (!IS_ELECTRON_MAIN || bootRecoveryWindowActive) return;
   bootRecoveryWindowActive = true;
@@ -1829,6 +1878,11 @@ async function showBootRecoveryWindow({ stage = "bootError", error = null } = {}
         },
       });
       activeBootRecoveryWindow = recoveryWin;
+      lockWebContentsZoom(recoveryWin.webContents, {
+        resetZoom: () => {
+          recoveryWin.webContents.setZoomFactor?.(1);
+        },
+      });
 
       recoveryWin.webContents.setWindowOpenHandler(({ url }) => {
         if (isSafeExternalUrl(url)) void shell.openExternal(url);
@@ -3202,6 +3256,11 @@ class McpDesktopApplication {
     } catch {}
     this.cfAuthOverlayWin = overlay;
     this.cfAuthOverlayKey = renderKey;
+    lockWebContentsZoom(overlay.webContents, {
+      resetZoom: () => {
+        overlay.webContents.setZoomFactor?.(1);
+      },
+    });
     overlay.once("ready-to-show", () => {
       if (!overlay.isDestroyed() && this.cfAuthOverlayWin === overlay) {
         try {
@@ -3335,6 +3394,9 @@ class McpDesktopApplication {
       },
     });
     this.win = win;
+    lockWebContentsZoom(win.webContents, {
+      resetZoom: () => this.syncAdaptiveZoom(win),
+    });
     this.winActivity = {
       focused: false,
       visible: false,
@@ -6069,5 +6131,7 @@ if (!IS_ELECTRON_MAIN) {
     performZeroDepForceReinstall,
     resolveSafeAppDataDir,
     isAbortedLoadError,
+    isZoomShortcutInput,
+    lockWebContentsZoom,
   };
 }
