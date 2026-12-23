@@ -13,7 +13,6 @@ export const DEFAULT_BROWSER_ICE_SERVERS = Object.freeze([
     urls: [
       "stun:stun.chat.bilibili.com:3478",
       "stun:stun.cdnbye.com:3478",
-      "stun:stun.miwifi.com:3478",
     ],
   },
   {

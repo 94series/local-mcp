@@ -270,6 +270,7 @@ export function detectDefaultGatewaySync({ force = false } = {}) {
     } else if (process.platform === "darwin") {
       const out = execFileSync("route", ["-n", "get", "default"], {
         encoding: "utf8",
+        windowsHide: true,
         timeout: 1500,
       });
       const gw = (String(out).match(/^\s*gateway:\s*(\d+\.\d+\.\d+\.\d+)/m) || [])[1] || "";

@@ -18,7 +18,6 @@ export const DEFAULT_STUN_SERVERS = Object.freeze([
   "stun.cdnbye.com:3478",
   "stun.cloudflare.com:3478",
   "stun.l.google.com:19302",
-  "stun.miwifi.com:3478",
   "stun.nextcloud.com:443",
 ]);
 

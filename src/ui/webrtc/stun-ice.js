@@ -26,7 +26,6 @@ export const DEFAULT_STUN_SERVERS = Object.freeze([
   { host: "stun.cdnbye.com", port: 3478 },
   { host: "stun.cloudflare.com", port: 3478 },
   { host: "stun.l.google.com", port: 19302 },
-  { host: "stun.miwifi.com", port: 3478 },
   { host: "stun.nextcloud.com", port: 443 },
 ]);
 
