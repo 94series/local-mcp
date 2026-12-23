@@ -5,6 +5,7 @@ import {
   resolveCommunityLink,
 } from "/assets/about-feedback.js";
 import { externalBotAvatarUrl } from "./external-bot-create.js";
+import { getTechnicalDetailsLabel, pickTechnicalDetails, renderReleaseNotesHtml } from "./release-notes.js";
 import {
   renderBotAvatarMarkup,
   renderTemplatePresetCardsMarkup,
@@ -2000,22 +2001,32 @@ export function renderMobileMeTabMarkup({
         )
       : [];
     const webNotes = Array.isArray(webRawNotes)
-      ? webRawNotes.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 6)
+      ? webRawNotes.map((x) => String(x || "").trim()).filter(Boolean)
       : [];
+    const webTechnicalDetails = !isAndroid ? pickTechnicalDetails(infoObj) : [];
     const webReleaseVer = hasDesktopUpdate && rowLatestVer
       ? `v${rowLatestVer}`
       : resolvedVer
         ? `v${String(resolvedVer).replace(/^v/i, "")}`
         : "";
+    const webNotesBodyHtml =
+      !isAndroid && (webNotes.length > 0 || webTechnicalDetails.length > 0)
+        ? renderReleaseNotesHtml(webNotes, {
+            technicalDetails: webTechnicalDetails,
+            technicalSummary: getTechnicalDetailsLabel(activeLocale),
+            locale: activeLocale,
+            classPrefix: "rn",
+          })
+        : "";
     const webReleaseBoxHtml =
-      !isAndroid && (webSummary || webNotes.length > 0)
+      !isAndroid && (webSummary || webNotesBodyHtml)
         ? `<div class="me-release-box" data-web-release-notes="1">
             <div class="me-release-head">
               <span class="me-release-kicker">${esc(c.meWhatsNewTag || "What's New")}</span>
               ${webReleaseVer ? `<span class="me-release-ver">${esc(webReleaseVer)}</span>` : ""}
             </div>
             ${webSummary ? `<p class="me-release-summary">${esc(webSummary)}</p>` : ""}
-            ${webNotes.length > 0 ? `<ul class="me-release-list">${webNotes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}
+            ${webNotesBodyHtml ? `<div class="me-release-scroll" data-release-notes-scroll="true">${webNotesBodyHtml}</div>` : ""}
             <a class="me-release-link" href="${esc(updateHref)}" target="_blank" rel="noopener noreferrer">${esc(c.meFullChangelogBtn || "Full Changelog")}</a>
           </div>`
         : "";

@@ -1161,15 +1161,22 @@ jobs:
                 return [];
               }
             };
-            const logRange = prevTag ? `${prevTag}..HEAD` : "-n 12";
+            const logRange = prevTag ? `${prevTag}..HEAD` : "-n 30";
             const commits = parseGitLog(
               prevTag
-                ? ["log", logRange, "--no-merges", "--pretty=format:%h%x1f%s", "-n", "20"]
-                : ["log", "--no-merges", "--pretty=format:%h%x1f%s", "-n", "12"]
+                ? ["log", logRange, "--no-merges", "--pretty=format:%h%x1f%s", "-n", "60"]
+                : ["log", "--no-merges", "--pretty=format:%h%x1f%s", "-n", "30"]
             );
             const cycleCommits = stableTag && stableTag !== prevTag
-              ? parseGitLog(["log", `${stableTag}..HEAD`, "--no-merges", "--pretty=format:%h%x1f%s", "-n", "40"])
+              ? parseGitLog(["log", `${stableTag}..HEAD`, "--no-merges", "--pretty=format:%h%x1f%s", "-n", "60"])
               : [];
+            let changedFiles = [];
+            try {
+              const rawChanged = prevTag
+                ? execFileSync("git", ["diff", "--name-only", `${prevTag}..HEAD`], { encoding: "utf8" })
+                : execFileSync("git", ["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"], { encoding: "utf8" });
+              changedFiles = rawChanged.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+            } catch {}
             const baseChangelog = buildPreviewChangelogNotes({
               commits,
               cycleCommits,
@@ -1179,6 +1186,8 @@ jobs:
               builtTargets,
               prevTag,
               repoUrl: process.env.REPO_URL,
+              maxItems: 30,
+              changedFiles,
             });
             const changelog = await translatePreviewChangelogNotes({
               changelog: baseChangelog,
@@ -1187,6 +1196,7 @@ jobs:
               model: process.env.RELEASE_NOTES_TRANSLATE_MODEL || undefined,
             });
             fs.writeFileSync("preview-commits.json", JSON.stringify(commits, null, 2) + "\n", "utf8");
+            fs.writeFileSync("preview-changed-files.txt", changedFiles.join("\n") + (changedFiles.length ? "\n" : ""), "utf8");
             fs.writeFileSync("preview-changelog.md", changelog.markdown, "utf8");
 
             const archiveDownloads = {
@@ -1229,6 +1239,8 @@ jobs:
               highlights: changelog.highlights,
               notes: changelog.notes,
               notesI18n: changelog.notesI18n,
+              androidChanged: Boolean(changelog.androidChanged),
+              hotDeltaEligible: Boolean(changelog.hotDeltaEligible),
             };
             fs.writeFileSync("archive-assets/preview-version.json", JSON.stringify(archiveManifest, null, 2) + "\n", "utf8");
 
@@ -1291,6 +1303,8 @@ jobs:
               highlights: archiveManifest.highlights,
               notes: archiveManifest.notes,
               notesI18n: archiveManifest.notesI18n,
+              androidChanged: archiveManifest.androidChanged,
+              hotDeltaEligible: archiveManifest.hotDeltaEligible,
             };
             fs.writeFileSync("publish-assets/preview-version.json", JSON.stringify(rollingManifest, null, 2) + "\n", "utf8");
           '
@@ -1335,6 +1349,7 @@ jobs:
             --version-json "archive-assets/preview-version.json" \
             --sums "archive-assets/SHA256SUMS.txt" \
             --commits-file "preview-commits.json" \
+            --changed-files "preview-changed-files.txt" \
             --android-version-code "${ANDROID_CODE_ARG}" \
             --run-number "${GITHUB_RUN_NUMBER}" \
             --run-url "${RUN_URL}" \
@@ -1373,6 +1388,7 @@ jobs:
             --version-json "publish-assets/preview-version.json" \
             --sums "publish-assets/SHA256SUMS-preview.txt" \
             --commits-file "preview-commits.json" \
+            --changed-files "preview-changed-files.txt" \
             --android-version-code "${ANDROID_CODE_ARG}" \
             --run-number "${GITHUB_RUN_NUMBER}" \
             --run-url "${RUN_URL}" \

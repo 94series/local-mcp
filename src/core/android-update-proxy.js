@@ -245,7 +245,7 @@ export function validateAndroidVersionManifest(raw, { expectedChannel = "" } = {
     const s = String(val ?? "").replace(/[\r\n\t\x00-\x1f]+/g, " ").trim();
     return s ? s.slice(0, maxLen) : "";
   };
-  const cleanNoteArray = (arr, maxItems = 12, maxLen = 300) => {
+  const cleanNoteArray = (arr, maxItems = 30, maxLen = 300) => {
     if (!Array.isArray(arr)) return [];
     const out = [];
     for (const item of arr) {
@@ -271,7 +271,7 @@ export function validateAndroidVersionManifest(raw, { expectedChannel = "" } = {
     const out = {};
     for (const [k, v] of Object.entries(obj)) {
       if (!/^[a-z]{2}(?:-[A-Za-z]{2,4})?$/.test(k)) continue;
-      const cleaned = cleanNoteArray(v, 12, 300);
+      const cleaned = cleanNoteArray(v, 30, 300);
       if (cleaned.length > 0) out[k] = cleaned;
       if (Object.keys(out).length >= 12) break;
     }
@@ -284,7 +284,7 @@ export function validateAndroidVersionManifest(raw, { expectedChannel = "" } = {
   const summary = cleanNoteLine(raw.summary, 240);
   const summaryI18n = cleanSummaryI18n(raw.summaryI18n);
   const highlights = cleanNoteArray(raw.highlights, 10, 300);
-  const notes = cleanNoteArray(raw.notes, 12, 300);
+  const notes = cleanNoteArray(raw.notes, 30, 300);
   const notesI18n = cleanNotesI18n(raw.notesI18n);
   return {
     channel,

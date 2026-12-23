@@ -3,6 +3,8 @@
  * shared across Web Remote Workbench and Android thin shell.
  */
 
+import { getTechnicalDetailsLabel, pickTechnicalDetails, renderReleaseNotesHtml } from "./release-notes.js";
+
 function escHtml(value) {
   return String(value ?? "")
     .replaceAll("&", "&amp;")
@@ -162,12 +164,12 @@ export function pickLocalizedHostReleaseNotes(updateStatus, locale = "zh") {
     ? rawNotes
         .map((item) => String(item || "").trim())
         .filter(Boolean)
-        .slice(0, 3)
     : [];
   const dedupNotes = summary
     ? notes.filter((item) => item.toLowerCase() !== summary.toLowerCase())
     : notes;
-  return { summary, notes: dedupNotes };
+  const technicalDetails = pickTechnicalDetails(updateStatus);
+  return { summary, notes: dedupNotes, technicalDetails };
 }
 
 export function resolveHostUpdateStepIndex(phase) {
@@ -236,12 +238,21 @@ export function renderHostUpdatePromptModalMarkup({
   const { currentVersion: fromVer, latestVersion: toVer } = getHostUpdateVersions(updateStatus, currentVersion);
   const info = updateStatus?.updateInfo || updateStatus || {};
   const sizeText = formatBytesCompact(info.expectedBytes);
-  const { summary, notes } = pickLocalizedHostReleaseNotes(updateStatus, locale);
+  const { summary, notes, technicalDetails } = pickLocalizedHostReleaseNotes(updateStatus, locale);
+  const notesBodyHtml =
+    notes.length > 0 || technicalDetails.length > 0
+      ? renderReleaseNotesHtml(notes, {
+          technicalDetails,
+          technicalSummary: getTechnicalDetailsLabel(locale),
+          locale,
+          classPrefix: "rn",
+        })
+      : "";
   const notesHtml =
-    summary || notes.length > 0
-      ? `<div class="host-update-notes">
+    summary || notesBodyHtml
+      ? `<div class="host-update-notes" data-release-notes-scroll="true">
           ${summary ? `<p class="host-update-notes-summary">${escHtml(summary)}</p>` : ""}
-          ${notes.length > 0 ? `<ul class="host-update-notes-list">${notes.map((n) => `<li>${escHtml(n)}</li>`).join("")}</ul>` : ""}
+          ${notesBodyHtml}
         </div>`
       : "";
   return `

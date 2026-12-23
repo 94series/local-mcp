@@ -492,7 +492,7 @@ function extractPreviewSemverFromRelease(data) {
 }
 
 function parseReleaseMarkdownNotes(rawBody) {
-  const clean = String(rawBody || "").split(/(?:###|<summary[^>]*>(?:<b>)?)\s*(?:SHA-256|Build Metadata)/i)[0];
+  const clean = String(rawBody || "").split(/(?:###|<summary[^>]*>(?:<b>)?)\s*(?:SHA-256|Build Metadata|完整提交明细|完整提交明細|Technical Details)/i)[0];
   const lines = clean.split(/\r?\n/);
   const notesI18n = {};
   let currentLang = "";
@@ -595,7 +595,7 @@ function parseReleaseMarkdownNotes(rawBody) {
       flat.push(item);
     }
   }
-  const primary = notesI18n.zh?.length ? notesI18n.zh : flat.slice(0, 6);
+  const primary = notesI18n.zh?.length ? notesI18n.zh : flat;
   return { notes: primary, notesI18n };
 }
 
@@ -1559,6 +1559,11 @@ class RuntimeManager extends EventEmitter {
         notes: Array.isArray(cached.notes) ? cached.notes.map(String) : [],
         notesI18n,
         summaryI18n,
+        ...(Array.isArray(cached.technicalDetails) && cached.technicalDetails.length > 0
+          ? { technicalDetails: cached.technicalDetails.map(String) }
+          : {}),
+        ...(typeof cached.androidChanged === "boolean" ? { androidChanged: cached.androidChanged } : {}),
+        ...(typeof cached.hotDeltaEligible === "boolean" ? { hotDeltaEligible: cached.hotDeltaEligible } : {}),
         releasePage: String(cached.releasePage || cached.releaseUrl || this.updateInfo.releasePage),
         releaseUrl: String(cached.releaseUrl || cached.releasePage || this.updateInfo.releaseUrl),
         publishedAt: String(cached.publishedAt || ""),
@@ -1645,6 +1650,11 @@ class RuntimeManager extends EventEmitter {
         expectedBytes: Number(this.updateInfo.expectedBytes) || 0,
         notes: Array.isArray(this.updateInfo.notes) ? this.updateInfo.notes : [],
         notesI18n: this.updateInfo.notesI18n || {},
+        ...(Array.isArray(unified.updateInfo.technicalDetails) && unified.updateInfo.technicalDetails.length > 0
+          ? { technicalDetails: unified.updateInfo.technicalDetails }
+          : {}),
+        ...(typeof this.updateInfo.androidChanged === "boolean" ? { androidChanged: this.updateInfo.androidChanged } : {}),
+        ...(typeof this.updateInfo.hotDeltaEligible === "boolean" ? { hotDeltaEligible: this.updateInfo.hotDeltaEligible } : {}),
         releasePage: this.updateInfo.releasePage || DEFAULT_RELEASE_URL,
         downloadUrl: this.updateInfo.downloadUrl || "",
         appDeltaUrl: this.updateInfo.appDeltaUrl || "",
@@ -2338,6 +2348,8 @@ class RuntimeManager extends EventEmitter {
         summaryI18n: explicitSummaryI18n,
         highlights: explicitHighlights,
         urgency: explicitUrgency,
+        ...(typeof data?.androidChanged === "boolean" ? { androidChanged: data.androidChanged } : {}),
+        ...(typeof data?.hotDeltaEligible === "boolean" ? { hotDeltaEligible: data.hotDeltaEligible } : {}),
         downloadUrl,
         appDeltaZip: appDeltaZip || "",
         appManifestUrl: appManifestUrl || "",
@@ -2841,6 +2853,7 @@ class RuntimeManager extends EventEmitter {
           expectedBytes,
           notes: best.notes || [],
           notesI18n: best.notesI18n || {},
+          technicalDetails: Array.isArray(digest.technicalDetails) ? digest.technicalDetails : [],
           rawBody: best.rawBody || "",
           releaseTitle: best.releaseTitle || "",
           releasePage: best.releasePage,

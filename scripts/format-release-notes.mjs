@@ -148,6 +148,398 @@ const FALLBACK_CHANGE_LABELS = {
   pt: "Alteração",
 };
 
+const PREVIEW_DOMAIN_ORDER = ["ui", "connectivity", "bots", "platform", "other"];
+const TECHNICAL_DETAILS_SUMMARY = "完整提交明细 (Technical Details)";
+
+const PREVIEW_SECTION_LABELS = {
+  zh: {
+    highlights: "本版亮点",
+    changes: "修复与优化",
+    upgradeNotes: "更新提示",
+    domains: {
+      ui: "界面与交互",
+      connectivity: "连接与跨设备",
+      bots: "外部 Bot 与自动化",
+      platform: "桌面与安卓",
+      other: "其它改进",
+    },
+  },
+  "zh-Hant": {
+    highlights: "本版亮點",
+    changes: "修復與優化",
+    upgradeNotes: "更新提示",
+    domains: {
+      ui: "介面與互動",
+      connectivity: "連線與跨裝置",
+      bots: "外部 Bot 與自動化",
+      platform: "桌面與安卓",
+      other: "其他改進",
+    },
+  },
+  en: {
+    highlights: "Highlights",
+    changes: "Changes",
+    upgradeNotes: "Upgrade Notes",
+    domains: {
+      ui: "UI & Interaction",
+      connectivity: "Connectivity & Multi-Device",
+      bots: "External Bots & Automation",
+      platform: "Desktop & Android",
+      other: "Other Improvements",
+    },
+  },
+  ja: {
+    highlights: "主な変更点",
+    changes: "修正と改善",
+    upgradeNotes: "アップデート案内",
+    domains: {
+      ui: "UI・操作性",
+      connectivity: "接続・マルチデバイス",
+      bots: "外部 Bot・自動化",
+      platform: "デスクトップ・Android",
+      other: "その他の改善",
+    },
+  },
+  es: {
+    highlights: "Destacados",
+    changes: "Cambios y mejoras",
+    upgradeNotes: "Notas de actualización",
+    domains: {
+      ui: "Interfaz e interacción",
+      connectivity: "Conectividad y multidispositivo",
+      bots: "Bots externos y automatización",
+      platform: "Escritorio y Android",
+      other: "Otras mejoras",
+    },
+  },
+  ko: {
+    highlights: "주요 변경",
+    changes: "수정 및 개선",
+    upgradeNotes: "업데이트 안내",
+    domains: {
+      ui: "UI 및 상호작용",
+      connectivity: "연결 및 멀티 디바이스",
+      bots: "외부 봇 및 자동화",
+      platform: "데스크톱 및 Android",
+      other: "기타 개선",
+    },
+  },
+  fr: {
+    highlights: "Points forts",
+    changes: "Correctifs et améliorations",
+    upgradeNotes: "Notes de mise à jour",
+    domains: {
+      ui: "Interface et interaction",
+      connectivity: "Connectivité et multi-appareils",
+      bots: "Bots externes et automatisation",
+      platform: "Bureau et Android",
+      other: "Autres améliorations",
+    },
+  },
+  de: {
+    highlights: "Highlights",
+    changes: "Änderungen und Korrekturen",
+    upgradeNotes: "Upgrade-Hinweise",
+    domains: {
+      ui: "UI & Interaktion",
+      connectivity: "Verbindung & Multi-Gerät",
+      bots: "Externe Bots & Automatisierung",
+      platform: "Desktop & Android",
+      other: "Weitere Verbesserungen",
+    },
+  },
+  pt: {
+    highlights: "Destaques",
+    changes: "Correções e melhorias",
+    upgradeNotes: "Notas de atualização",
+    domains: {
+      ui: "Interface e interação",
+      connectivity: "Conectividade e multidispositivo",
+      bots: "Bots externos e automação",
+      platform: "Desktop e Android",
+      other: "Outras melhorias",
+    },
+  },
+};
+
+const UPGRADE_HINT_TEMPLATES = {
+  zh: {
+    apkRequired: "检测到 Android 原生代码变动，手机端请下载安装最新 APK（覆盖安装可保留登录态与数据）。",
+    hotDelta: "本次改动以界面与脚本为主，桌面端支持通过热增量更新平滑升级。",
+    desktopRestart: "包含桌面主进程或构建配置变动，桌面端更新后可能需要重启或使用安装包升级。",
+  },
+  "zh-Hant": {
+    apkRequired: "偵測到 Android 原生程式碼變動，手機端請下載安裝最新 APK（覆蓋安裝可保留登入狀態與資料）。",
+    hotDelta: "本次改動以介面與腳本為主，桌面端支援透過熱增量更新平滑升級。",
+    desktopRestart: "包含桌面主程序或建置設定變動，桌面端更新後可能需要重啟或使用安裝程式升級。",
+  },
+  en: {
+    apkRequired: "Native Android changes detected: mobile users should install the latest APK (in-place install keeps your sign-in and data).",
+    hotDelta: "Changes are JS/UI only; desktop clients are eligible for hot delta update.",
+    desktopRestart: "Includes desktop main-process or build changes; desktop clients may need a restart or full installer.",
+  },
+  ja: {
+    apkRequired: "Android ネイティブコードの変更が含まれます。モバイル版は最新 APK を上書きインストールしてください（ログイン状態とデータは保持されます）。",
+    hotDelta: "変更は JS/UI 中心のため、デスクトップ版はホット差分更新に対応しています。",
+    desktopRestart: "デスクトップのメインプロセスまたはビルド設定の変更を含むため、再起動またはインストーラーでの更新が必要になる場合があります。",
+  },
+  es: {
+    apkRequired: "Se detectaron cambios nativos de Android: instala el APK más reciente (la instalación encima conserva sesión y datos).",
+    hotDelta: "Los cambios son solo de JS/UI; escritorio es elegible para actualización delta en caliente.",
+    desktopRestart: "Incluye cambios del proceso principal o compilación de escritorio; puede requerir reinicio o instalador completo.",
+  },
+  ko: {
+    apkRequired: "Android 네이티브 코드 변경이 포함되었습니다. 모바일 사용자는 최신 APK를 덮어쓰기 설치하세요(로그인 및 데이터 유지).",
+    hotDelta: "JS/UI 중심 변경 사항이므로 데스크톱에서 핫 델타 업데이트를 지원합니다.",
+    desktopRestart: "데스크톱 메인 프로세스 또는 빌드 변경이 포함되어 재시작이나 전체 설치 프로그램이 필요할 수 있습니다.",
+  },
+  fr: {
+    apkRequired: "Modifications Android natives détectées : installez le dernier APK (la mise à jour conserve session et données).",
+    hotDelta: "Modifications JS/UI uniquement ; le bureau est éligible à la mise à jour delta à chaud.",
+    desktopRestart: "Inclut des modifications du processus principal ou du build bureau ; un redémarrage ou l'installeur complet peut être requis.",
+  },
+  de: {
+    apkRequired: "Native Android-Änderungen erkannt: Mobilnutzer sollten die neueste APK installieren (Daten und Anmeldung bleiben erhalten).",
+    hotDelta: "Nur JS/UI-Änderungen; Desktop-Clients sind für ein Hot-Delta-Update geeignet.",
+    desktopRestart: "Enthält Änderungen am Desktop-Hauptprozess oder Build; ein Neustart oder Voll-Installer kann nötig sein.",
+  },
+  pt: {
+    apkRequired: "Alterações nativas do Android detectadas: instale o APK mais recente (a instalação mantém login e dados).",
+    hotDelta: "As alterações são apenas de JS/UI; clientes desktop são elegíveis para atualização delta a quente.",
+    desktopRestart: "Inclui alterações no processo principal ou build desktop; pode exigir reinício ou instalador completo.",
+  },
+};
+
+function stripBomAndTrim(raw) {
+  return String(raw || "").replace(/^\uFEFF+/, "").trim();
+}
+
+function cleanUserFacingNoteText(rawText) {
+  let text = stripBomAndTrim(rawText);
+  if (!text) return "";
+  text = text.replace(/^[-*]\s+/, "");
+  text = text.replace(/^\[[^\]]+\]\s*/, "");
+  text = text.replace(/^(?:feat|fix|perf|refactor|docs|chore|test|style|build|ci)(?:\([^)]*\))?!?:\s*/i, "");
+  text = text.replace(/\s*\[(?:skip ci|ci skip|wip|dev|no-release|chore|internal)\]\s*/gi, " ");
+  text = text.replace(/\s*\(\[`?[0-9a-f]{7,40}`?\]\([^)]+\)\)\s*$/i, "");
+  text = text.replace(/\s*\([0-9a-f]{7,40}\)\s*$/i, "");
+  text = text.replace(/\s*\[[0-9a-f]{7,40}\]\s*$/i, "");
+  text = text.replace(/\s+/g, " ").trim();
+  return text;
+}
+
+function classifyPreviewDomain(scope = "", text = "", type = "") {
+  const s = String(scope || "").trim().toLowerCase();
+  const t = `${s} ${String(text || "")}`.toLowerCase();
+  if (/^(?:ci|docs|readme|build|chore|test)$/.test(s)) {
+    return "other";
+  }
+  if (
+    /^(?:remote-desktop|peers|tunnel|p2p|network|relay|webrtc|mirror|cdn)$/.test(s) ||
+    /\b(?:p2p|webrtc|tailscale|tailremote|frp|cloudflare|tunnel|fake-ip|keepalive|heartbeat|etag|304|mirror|edgeone|r2|lan)\b|直连|跨设备|心跳|隧道|固定域名|镜像|配对|弱网|重连|远端/.test(t)
+  ) {
+    return "connectivity";
+  }
+  if (
+    /^(?:bots?|agents?|mcp|handoff|skills?|acp|protocol)$/.test(s) ||
+    /\b(?:bot|bots|agent|agents|mcp|webhook|wake|handoff|reply-ticket|session_read|mesh|dispatch|subagent|skill|skills|acp|codex|claude|dsh|gemini|hermes|orca)\b|外部\s*bot|智能体|自动化|回执|唤醒|群聊|子代理|斜杠技能|额度|审批|会话链/.test(t)
+  ) {
+    return "bots";
+  }
+  if (
+    /^(?:android|desktop|electron|installer|updater|update|hot-updater|release|cli|search|packaging|windows|macos|linux)$/.test(s) &&
+    !/拖拽|横滑|手势|布局|字体|图标|灯箱|底栏|底部栏|侧栏|弹窗|抽屉|置顶|浏览器的|浏览器标签|刷新|界面|交互|颜色|底色|复选框|截断|行高|跳变|右栏/.test(String(text || ""))
+  ) {
+    return "platform";
+  }
+  if (
+    /^(?:ui|ux|style|css|layout|theme|i18n|mobile)$/.test(s) ||
+    /\b(?:ui|ux|css|markdown|lightbox|indexeddb|service worker|sw\.js|pull-to-refresh|swipe|drag|toast|modal|drawer|tab|icon|font|browser-pane|right-pane|viewport)\b|界面|交互|拖拽|聚光|横滑|手势|列表|卡片|滚动|动效|灯箱|图标|字体|布局|弹窗|抽屉|置顶|浏览器标签|刷新|底色|复选框|截断|行高|跳变|右栏|缓存/.test(t)
+  ) {
+    return "ui";
+  }
+  if (
+    /\b(?:android|apk|desktop|electron|msi|dmg|appimage|deb|linux|windows|win32|macos|darwin|installer|updater|webcontentsview|everything|ipc|node 24)\b|桌面|安卓|手机端|安装包|热更新|预登录|打包|压缩/.test(t)
+  ) {
+    return "platform";
+  }
+  if (type === "style") return "ui";
+  return "other";
+}
+
+function detectUpgradeFlags({ changedFiles = [], androidChanged = null, hotDeltaEligible = null, commits = [] } = {}) {
+  const normFiles = (Array.isArray(changedFiles) ? changedFiles : [])
+    .map((f) => String(f || "").replace(/\\/g, "/").replace(/^\.\//, "").trim())
+    .filter(Boolean);
+  const resolvedAndroid =
+    typeof androidChanged === "boolean"
+      ? androidChanged
+      : normFiles.length > 0
+        ? normFiles.some((f) => f.startsWith("android/"))
+        : (Array.isArray(commits) ? commits : []).some((c) => {
+            const scope = typeof c === "string" ? "" : String(c?.scope || "");
+            const subj = typeof c === "string" ? c : String(c?.subject || "");
+            return /^(?:android|apk)$/i.test(scope) || /\b(?:android|apk|MainActivity\.kt|AppUpdater\.kt)\b/i.test(subj);
+          });
+  let resolvedHot = false;
+  if (typeof hotDeltaEligible === "boolean") {
+    resolvedHot = hotDeltaEligible;
+  } else if (normFiles.length > 0) {
+    const hasNativeOrMain = normFiles.some(
+      (f) =>
+        f.startsWith("android/") ||
+        f === "desktop/main.cjs" ||
+        f.startsWith("desktop/build/") ||
+        f === "package.json" ||
+        f === "package-lock.json" ||
+        f.startsWith("build/") ||
+        f.startsWith("bin/")
+    );
+    resolvedHot = !hasNativeOrMain;
+  } else {
+    const hasMainOrNativeHint = (Array.isArray(commits) ? commits : []).some((c) => {
+      const subj = typeof c === "string" ? c : String(c?.subject || "");
+      return resolvedAndroid || /\b(?:main\.cjs|electron-builder|msi|dmg|installer|packaging)\b|安装包|主进程|打包/i.test(subj);
+    });
+    resolvedHot = !hasMainOrNativeHint;
+  }
+  return { androidChanged: resolvedAndroid, hotDeltaEligible: resolvedHot };
+}
+
+function buildUpgradeNotesForLocale(lang, { androidChanged = false, hotDeltaEligible = true } = {}) {
+  const tpl = UPGRADE_HINT_TEMPLATES[lang] || UPGRADE_HINT_TEMPLATES.en;
+  const out = [];
+  if (androidChanged) out.push(tpl.apkRequired);
+  if (hotDeltaEligible) out.push(tpl.hotDelta);
+  else if (!androidChanged) out.push(tpl.desktopRestart);
+  return out;
+}
+
+function buildCleanHighlights(items, cleanTexts, maxHighlights = 5) {
+  const ranked = items.map((item, idx) => {
+    const text = cleanUserFacingNoteText(cleanTexts[idx] ?? item.text);
+    let priority = 3;
+    if (item.type === "feat") priority = 0;
+    else if (item.type === "perf") priority = 1;
+    else if (item.type === "fix") priority = 2;
+    else if (item.type === "refactor") priority = 3;
+    else if (item.type === "style") priority = 4;
+    else priority = 5;
+    return { text, priority, idx };
+  });
+  const highSignal = ranked.filter((r) => r.text && r.priority <= 3);
+  const pool = highSignal.length > 0 ? highSignal : ranked.filter((r) => r.text);
+  pool.sort((a, b) => a.priority - b.priority || a.idx - b.idx);
+  const out = [];
+  const seen = new Set();
+  for (const entry of pool) {
+    const key = entry.text.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(entry.text);
+    if (out.length >= maxHighlights) break;
+  }
+  return out;
+}
+
+function buildGroupedItems(items, cleanTexts) {
+  const bucketMap = new Map(PREVIEW_DOMAIN_ORDER.map((d) => [d, []]));
+  const seen = new Set();
+  items.forEach((item, idx) => {
+    const text = cleanUserFacingNoteText(cleanTexts[idx] ?? item.text);
+    if (!text) return;
+    const key = text.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    const domain = item.domain || classifyPreviewDomain(item.scope, item.text, item.type);
+    const bucket = bucketMap.get(domain) || bucketMap.get("other");
+    bucket.push(text);
+  });
+  return PREVIEW_DOMAIN_ORDER
+    .map((domain) => ({ domain, items: bucketMap.get(domain) || [] }))
+    .filter((g) => g.items.length > 0);
+}
+
+function buildStructuredMarkdownForLocale({
+  lang,
+  items = [],
+  cleanTexts = [],
+  androidChanged = false,
+  hotDeltaEligible = true,
+}) {
+  const labels = PREVIEW_SECTION_LABELS[lang] || PREVIEW_SECTION_LABELS.en;
+  const highlights = buildCleanHighlights(items, cleanTexts, 5);
+  const groups = buildGroupedItems(items, cleanTexts);
+  const upgradeNotes = buildUpgradeNotesForLocale(lang, { androidChanged, hotDeltaEligible });
+  const lines = [];
+  if (highlights.length > 0) {
+    lines.push(`#### ${labels.highlights}`);
+    for (const h of highlights) lines.push(`- ${h}`);
+    lines.push("");
+  }
+  if (groups.length > 0) {
+    lines.push(`#### ${labels.changes}`);
+    for (const g of groups) {
+      lines.push(`##### ${labels.domains[g.domain] || labels.domains.other}`);
+      for (const text of g.items) lines.push(`- ${text}`);
+      lines.push("");
+    }
+  }
+  if (upgradeNotes.length > 0) {
+    lines.push(`#### ${labels.upgradeNotes}`);
+    for (const note of upgradeNotes) lines.push(`- ${note}`);
+    lines.push("");
+  }
+  return `${lines.join("\n").trim()}\n`;
+}
+
+function parseRawNoteToCommitItem(rawNote) {
+  const line = stripBomAndTrim(rawNote).replace(/^[-*]\s+/, "");
+  if (!line) return null;
+  let sha = "";
+  let rest = line;
+  const linkShaMatch = rest.match(/\s*\(\[`?([0-9a-f]{7,40})`?\]\([^)]+\)\)\s*$/i);
+  if (linkShaMatch) {
+    sha = linkShaMatch[1].slice(0, 7);
+    rest = rest.slice(0, linkShaMatch.index).trim();
+  } else {
+    const plainShaMatch = rest.match(/\s*\(([0-9a-f]{7,40})\)\s*$/i);
+    if (plainShaMatch) {
+      sha = plainShaMatch[1].slice(0, 7);
+      rest = rest.slice(0, plainShaMatch.index).trim();
+    }
+  }
+  let type = "other";
+  let scope = "";
+  const tagMatch = rest.match(/^\[([^\]]+)\]\s*(.+)$/);
+  if (tagMatch) {
+    const rawTag = tagMatch[1].trim().toLowerCase();
+    rest = tagMatch[2].trim();
+    for (const [k, map] of Object.entries(COMMIT_TYPE_LABELS)) {
+      if (rawTag === k || Object.values(map).some((v) => v.toLowerCase() === rawTag)) {
+        type = k;
+        break;
+      }
+    }
+  } else {
+    const convMatch = rest.match(/^(feat|fix|perf|refactor|docs|chore|test|style)(?:\(([^)]+)\))?:\s*(.+)$/i);
+    if (convMatch) {
+      type = convMatch[1].toLowerCase();
+      scope = (convMatch[2] || "").trim();
+      rest = convMatch[3].trim();
+    }
+  }
+  const text = cleanUserFacingNoteText(rest);
+  if (!text) return null;
+  return {
+    sha,
+    type,
+    scope,
+    text,
+    domain: classifyPreviewDomain(scope, text, type),
+  };
+}
+
 function cleanRepoUrl(repoUrl) {
   return String(repoUrl || "https://github.com/ssesweb/local-mcp")
     .replace(/^git\+/, "")
@@ -168,34 +560,39 @@ export function buildPreviewChangelogNotes({
   builtTargets = [],
   prevTag = "",
   repoUrl = "https://github.com/ssesweb/local-mcp",
-  maxItems = 10,
+  maxItems = 30,
+  changedFiles = [],
+  androidChanged = null,
+  hotDeltaEligible = null,
 } = {}) {
   const cleanRepo = cleanRepoUrl(repoUrl);
   const pv = String(previewVersion || "").trim();
   const sha = String(shortSha || "").trim();
   const targetsStr = (Array.isArray(builtTargets) ? builtTargets : []).filter(Boolean).join(",");
   const cleanStableTag = String(stableTag || "").trim();
-  const cap = Math.max(1, Number(maxItems) || 10);
+  const cap = Math.max(1, Number(maxItems) || 30);
 
   const parseCommitList = (list, seenSubjects) => {
     const out = [];
     for (const raw of Array.isArray(list) ? list : []) {
       const shaToken = typeof raw === "string" ? "" : String(raw?.sha || "").trim().slice(0, 7);
       const subjectRaw = typeof raw === "string" ? raw : String(raw?.subject || "");
-      const subject = subjectRaw.trim();
+      const subject = stripBomAndTrim(subjectRaw);
       if (!subject) continue;
       if (/^Merge\s+(?:branch|pull request|remote-tracking)\b/i.test(subject)) continue;
       const m = subject.match(/^(feat|fix|perf|refactor|docs|chore|test|style)(?:\(([^)]+)\))?:\s*(.+)$/i);
       const type = m ? m[1].toLowerCase() : "other";
       const scope = m && m[2] ? m[2].trim() : "";
       const text = (m ? m[3] : subject).trim();
-      const dedupeKey = text.toLowerCase();
+      const cleanText = cleanUserFacingNoteText(text);
+      const dedupeKey = (cleanText || text).toLowerCase();
       if (!text || seenSubjects.has(dedupeKey)) continue;
       seenSubjects.add(dedupeKey);
       const isNoise =
         (type === "chore" && /^(?:merge|release|bump|sync)/i.test(scope || text)) ||
         (type === "test" && /^(?:ci|flake)/i.test(scope || text));
-      out.push({ sha: shaToken, type, scope, text, isNoise });
+      const domain = classifyPreviewDomain(scope, cleanText || text, type);
+      out.push({ sha: shaToken, type, scope, text, cleanText: cleanText || text, subject, domain, isNoise });
     }
     return out;
   };
@@ -203,7 +600,8 @@ export function buildPreviewChangelogNotes({
   const seenSubjects = new Set();
   const parsedDelta = parseCommitList(commits, seenSubjects);
   const primaryDelta = parsedDelta.filter((c) => !c.isNoise);
-  const deltaChosen = (primaryDelta.length > 0 ? primaryDelta : parsedDelta).slice(0, cap);
+  const deltaPool = primaryDelta.length > 0 ? primaryDelta : parsedDelta;
+  const deltaChosen = deltaPool.slice(0, cap);
 
   const parsedCycle = parseCommitList(cycleCommits, seenSubjects);
   const highSignalCycle = parsedCycle.filter(
@@ -212,6 +610,20 @@ export function buildPreviewChangelogNotes({
   const cyclePool = highSignalCycle.length > 0 ? highSignalCycle : parsedCycle.filter((c) => !c.isNoise);
   const cycleExtra = deltaChosen.length < cap ? cyclePool.slice(0, cap - deltaChosen.length) : [];
   const chosen = [...deltaChosen, ...cycleExtra];
+  const rawCommits = [...parsedDelta, ...parsedCycle].map((c) => ({
+    sha: c.sha,
+    type: c.type,
+    scope: c.scope,
+    text: c.text,
+    subject: c.subject,
+    domain: c.domain,
+  }));
+  const upgradeFlags = detectUpgradeFlags({
+    changedFiles,
+    androidChanged,
+    hotDeltaEligible,
+    commits: rawCommits,
+  });
 
   if (chosen.length === 0) {
     const fallbacks = {
@@ -227,8 +639,10 @@ export function buildPreviewChangelogNotes({
     };
     const notesI18n = {};
     const markdownI18n = {};
+    const upgradeNotesI18n = {};
     for (const loc of RELEASE_LOCALE_ORDER) {
       notesI18n[loc] = [fallbacks[loc]];
+      upgradeNotesI18n[loc] = buildUpgradeNotesForLocale(loc, upgradeFlags);
       markdownI18n[loc] = `- ${fallbacks[loc]}\n`;
     }
     return {
@@ -239,6 +653,12 @@ export function buildPreviewChangelogNotes({
       notesI18n,
       markdown: markdownI18n.en,
       markdownI18n,
+      groupsI18n: {},
+      highlightsCleanI18n: {},
+      upgradeNotesI18n,
+      androidChanged: upgradeFlags.androidChanged,
+      hotDeltaEligible: upgradeFlags.hotDeltaEligible,
+      rawCommits,
     };
   }
 
@@ -330,20 +750,45 @@ export function buildPreviewChangelogNotes({
       return `- **${lbl}${scopePart}**${sep}${c.text}${shaLink}`;
     });
 
+  const cleanTexts = chosen.map((c) => c.cleanText || cleanUserFacingNoteText(c.text));
   const markdownI18n = {};
+  const technicalMarkdownI18n = {};
+  const groupsI18n = {};
+  const highlightsCleanI18n = {};
+  const upgradeNotesI18n = {};
   for (const loc of RELEASE_LOCALE_ORDER) {
-    markdownI18n[loc] = `${fmtMarkdownLines(loc).join("\n")}\n`;
+    groupsI18n[loc] = buildGroupedItems(chosen, cleanTexts);
+    highlightsCleanI18n[loc] = buildCleanHighlights(chosen, cleanTexts, 5);
+    upgradeNotesI18n[loc] = buildUpgradeNotesForLocale(loc, upgradeFlags);
+    const structuredMd = buildStructuredMarkdownForLocale({
+      lang: loc,
+      items: chosen,
+      cleanTexts,
+      androidChanged: upgradeFlags.androidChanged,
+      hotDeltaEligible: upgradeFlags.hotDeltaEligible,
+    });
+    const techMd = `${fmtMarkdownLines(loc).join("\n")}\n`;
+    technicalMarkdownI18n[loc] = techMd;
+    markdownI18n[loc] =
+      `${structuredMd}\n<details>\n<summary><b>${TECHNICAL_DETAILS_SUMMARY}</b></summary>\n\n${techMd.trim()}\n\n</details>\n`;
   }
 
   return {
     summary: summaryI18n.zh,
     summaryI18n,
-    highlights: notesI18n.zh.slice(0, 6),
+    highlights: highlightsCleanI18n.zh.length > 0 ? highlightsCleanI18n.zh.slice(0, 6) : notesI18n.zh.slice(0, 6),
+    highlightsCleanI18n,
+    groupsI18n,
+    upgradeNotesI18n,
+    androidChanged: upgradeFlags.androidChanged,
+    hotDeltaEligible: upgradeFlags.hotDeltaEligible,
     notes: notesI18n.en,
     notesI18n,
     markdown: markdownI18n.en,
     markdownI18n,
-    items: chosen.map((c) => ({ sha: c.sha, type: c.type, scope: c.scope, text: c.text })),
+    technicalMarkdownI18n,
+    rawCommits,
+    items: chosen.map((c) => ({ sha: c.sha, type: c.type, scope: c.scope, text: c.text, domain: c.domain })),
     repoUrl: cleanRepo,
   };
 }
@@ -505,6 +950,13 @@ export async function translatePreviewChangelogNotes({
 
   const nextNotesI18n = { ...(changelog.notesI18n || {}) };
   const nextMarkdownI18n = { ...(changelog.markdownI18n || {}) };
+  const nextTechnicalMarkdownI18n = { ...(changelog.technicalMarkdownI18n || {}) };
+  const nextGroupsI18n = { ...(changelog.groupsI18n || {}) };
+  const nextHighlightsCleanI18n = { ...(changelog.highlightsCleanI18n || {}) };
+  const upgradeFlags = {
+    androidChanged: Boolean(changelog.androidChanged),
+    hotDeltaEligible: changelog.hotDeltaEligible !== false,
+  };
   const translatedLocales = [];
 
   for (const loc of TRANSLATE_TARGET_LOCALES) {
@@ -513,13 +965,23 @@ export async function translatePreviewChangelogNotes({
 
     const sep = loc === "zh" || loc === "zh-Hant" || loc === "ja" ? "：" : ": ";
     const mergedTexts = items.map((c, i) => arr[i] || String(c.text || "").trim());
+    const cleanMergedTexts = mergedTexts.map((t) => cleanUserFacingNoteText(t) || t);
     nextNotesI18n[loc] = items.map((c, i) => {
       const lbl = COMMIT_TYPE_LABELS[c.type]?.[loc];
       const tag = lbl ? `[${lbl}] ` : "";
       const suffix = c.sha ? ` (${c.sha})` : "";
       return `${tag}${mergedTexts[i]}${suffix}`;
     });
-    nextMarkdownI18n[loc] =
+    nextGroupsI18n[loc] = buildGroupedItems(items, cleanMergedTexts);
+    nextHighlightsCleanI18n[loc] = buildCleanHighlights(items, cleanMergedTexts, 5);
+    const structuredMd = buildStructuredMarkdownForLocale({
+      lang: loc,
+      items,
+      cleanTexts: cleanMergedTexts,
+      androidChanged: upgradeFlags.androidChanged,
+      hotDeltaEligible: upgradeFlags.hotDeltaEligible,
+    });
+    const techMd =
       items
         .map((c, i) => {
           const lbl = COMMIT_TYPE_LABELS[c.type]?.[loc] || FALLBACK_CHANGE_LABELS[loc] || "Change";
@@ -528,6 +990,9 @@ export async function translatePreviewChangelogNotes({
           return `- **${lbl}${scopePart}**${sep}${mergedTexts[i]}${shaLink}`;
         })
         .join("\n") + "\n";
+    nextTechnicalMarkdownI18n[loc] = techMd;
+    nextMarkdownI18n[loc] =
+      `${structuredMd}\n<details>\n<summary><b>${TECHNICAL_DETAILS_SUMMARY}</b></summary>\n\n${techMd.trim()}\n\n</details>\n`;
     translatedLocales.push(loc);
   }
 
@@ -540,8 +1005,11 @@ export async function translatePreviewChangelogNotes({
     ...changelog,
     notes: nextNotesI18n.en || changelog.notes,
     notesI18n: nextNotesI18n,
+    groupsI18n: nextGroupsI18n,
+    highlightsCleanI18n: nextHighlightsCleanI18n,
     markdown: nextMarkdownI18n.en || changelog.markdown,
     markdownI18n: nextMarkdownI18n,
+    technicalMarkdownI18n: nextTechnicalMarkdownI18n,
     translatedLocales,
   };
 }
@@ -623,6 +1091,9 @@ export function buildPreviewReleaseNotesMarkdown({
   runNumber = "",
   runUrl = "",
   prevTag = "",
+  changedFiles = [],
+  androidChanged = null,
+  hotDeltaEligible = null,
 } = {}) {
   const cleanRepo = cleanRepoUrl(repoUrl);
   const cleanTag = String(tagName || "").trim();
@@ -688,8 +1159,20 @@ export function buildPreviewReleaseNotesMarkdown({
   lines.push(`| **Checksums** | [**${sumsName}**](${dlBase}/${sumsName}) |`);
   lines.push("");
 
-  // Resolve trilingual changelog bullets: prefer structured translated notesI18n when present, else commits
+  // Resolve structured user-facing changelog sections and collapsible technical commit details
   const commitList = Array.isArray(commits) ? commits : [];
+  const effectiveAndroidChanged =
+    typeof androidChanged === "boolean"
+      ? androidChanged
+      : typeof versionMeta?.androidChanged === "boolean"
+        ? versionMeta.androidChanged
+        : null;
+  const effectiveHotDeltaEligible =
+    typeof hotDeltaEligible === "boolean"
+      ? hotDeltaEligible
+      : typeof versionMeta?.hotDeltaEligible === "boolean"
+        ? versionMeta.hotDeltaEligible
+        : null;
   const generatedChangelog = commitList.length > 0
     ? buildPreviewChangelogNotes({
         commits: commitList,
@@ -698,8 +1181,17 @@ export function buildPreviewReleaseNotesMarkdown({
         builtTargets: targetList,
         prevTag,
         repoUrl: cleanRepo,
+        changedFiles,
+        androidChanged: effectiveAndroidChanged,
+        hotDeltaEligible: effectiveHotDeltaEligible,
       })
     : null;
+  const resolvedUpgradeFlags = detectUpgradeFlags({
+    changedFiles,
+    androidChanged: effectiveAndroidChanged ?? generatedChangelog?.androidChanged ?? null,
+    hotDeltaEligible: effectiveHotDeltaEligible ?? generatedChangelog?.hotDeltaEligible ?? null,
+    commits: generatedChangelog?.rawCommits || commitList,
+  });
 
   const metaNotesI18n = versionMeta?.notesI18n;
   const hasMetaNotes =
@@ -708,10 +1200,7 @@ export function buildPreviewReleaseNotesMarkdown({
     (Array.isArray(versionMeta?.notes) && versionMeta.notes.length > 0);
   const preferMetaNotes = !generatedChangelog || hasCustomTranslatedNotes(metaNotesI18n) || hasMetaNotes;
 
-  const getLangBullets = (lang) => {
-    if (!preferMetaNotes && generatedChangelog?.markdownI18n?.[lang]) {
-      return generatedChangelog.markdownI18n[lang].trim().split(/\r?\n/).filter(Boolean);
-    }
+  const getLangRawList = (lang) => {
     const rawList = Array.isArray(metaNotesI18n?.[lang]) && metaNotesI18n[lang].length > 0
       ? metaNotesI18n[lang]
       : Array.isArray(metaNotesI18n?.zh) && metaNotesI18n.zh.length > 0
@@ -719,11 +1208,33 @@ export function buildPreviewReleaseNotesMarkdown({
         : Array.isArray(versionMeta?.notes) && versionMeta.notes.length > 0
           ? versionMeta.notes
           : [];
+    return rawList;
+  };
+
+  const getLangStructuredLines = (lang) => {
+    if (!preferMetaNotes && generatedChangelog?.markdownI18n?.[lang]) {
+      return generatedChangelog.markdownI18n[lang]
+        .split(/<details\b[^>]*>\s*<summary[^>]*>(?:<b>)?\s*(?:完整提交明细|完整提交明細|Technical Details)/i)[0]
+        .trim()
+        .split(/\r?\n/);
+    }
+    const rawList = getLangRawList(lang);
     if (rawList.length > 0) {
+      const parsedItems = rawList.map((item) => parseRawNoteToCommitItem(item)).filter(Boolean);
+      if (parsedItems.length > 0) {
+        const md = buildStructuredMarkdownForLocale({
+          lang,
+          items: parsedItems,
+          cleanTexts: parsedItems.map((p) => p.text),
+          androidChanged: resolvedUpgradeFlags.androidChanged,
+          hotDeltaEligible: resolvedUpgradeFlags.hotDeltaEligible,
+        });
+        return md.trim().split(/\r?\n/);
+      }
       return rawList.map((item) => formatPreviewNoteBullet(item, cleanRepo, lang)).filter(Boolean);
     }
     if (generatedChangelog?.markdownI18n?.[lang]) {
-      return generatedChangelog.markdownI18n[lang].trim().split(/\r?\n/).filter(Boolean);
+      return generatedChangelog.markdownI18n[lang].trim().split(/\r?\n/);
     }
     const fallback = buildPreviewChangelogNotes({
       commits: [],
@@ -732,8 +1243,25 @@ export function buildPreviewReleaseNotesMarkdown({
       builtTargets: targetList,
       prevTag,
       repoUrl: cleanRepo,
+      changedFiles,
+      androidChanged: resolvedUpgradeFlags.androidChanged,
+      hotDeltaEligible: resolvedUpgradeFlags.hotDeltaEligible,
     });
-    return fallback.markdownI18n[lang].trim().split(/\r?\n/).filter(Boolean);
+    return fallback.markdownI18n[lang].trim().split(/\r?\n/);
+  };
+
+  const getLangTechnicalBullets = (lang) => {
+    if (!preferMetaNotes && generatedChangelog?.technicalMarkdownI18n?.[lang]) {
+      return generatedChangelog.technicalMarkdownI18n[lang].trim().split(/\r?\n/).filter(Boolean);
+    }
+    const rawList = getLangRawList(lang);
+    if (rawList.length > 0) {
+      return rawList.map((item) => formatPreviewNoteBullet(item, cleanRepo, lang)).filter(Boolean);
+    }
+    if (generatedChangelog?.technicalMarkdownI18n?.[lang]) {
+      return generatedChangelog.technicalMarkdownI18n[lang].trim().split(/\r?\n/).filter(Boolean);
+    }
+    return [];
   };
 
   const archiveUrl = `${cleanRepo}/releases/tag/${archTag}`;
@@ -827,10 +1355,45 @@ export function buildPreviewReleaseNotesMarkdown({
     lines.push("");
     lines.push(cfg.notice);
     lines.push("");
-    lines.push(...getLangBullets(cfg.lang));
+    lines.push(...getLangStructuredLines(cfg.lang));
     lines.push("");
     lines.push("</details>");
   });
+
+  // Full lossless raw commit traceability block (collapsed by default)
+  const techLines = [];
+  const seenTech = new Set();
+  const seenRawShas = new Set();
+  for (const cfg of localeConfigs) {
+    if (!CORE_RELEASE_LOCALES.has(cfg.lang)) continue;
+    for (const bullet of getLangTechnicalBullets(cfg.lang)) {
+      if (!bullet || seenTech.has(bullet)) continue;
+      seenTech.add(bullet);
+      const shaHit = bullet.match(/commit\/([0-9a-f]{7,40})/i);
+      if (shaHit) seenRawShas.add(shaHit[1].slice(0, 7).toLowerCase());
+      techLines.push(bullet);
+    }
+  }
+  for (const rc of generatedChangelog?.rawCommits || []) {
+    const shortHash = String(rc?.sha || "").slice(0, 7).toLowerCase();
+    if (shortHash && seenRawShas.has(shortHash)) continue;
+    const rawLine = shortHash
+      ? `- [\`${shortHash}\`](${cleanRepo}/commit/${rc.sha}) ${stripBomAndTrim(rc.subject || rc.text)}`
+      : `- ${stripBomAndTrim(rc.subject || rc.text)}`;
+    if (rawLine && !seenTech.has(rawLine)) {
+      seenTech.add(rawLine);
+      techLines.push(rawLine);
+    }
+  }
+  if (techLines.length > 0) {
+    lines.push("");
+    lines.push("<details>");
+    lines.push(`<summary><b>${TECHNICAL_DETAILS_SUMMARY}</b></summary>`);
+    lines.push("");
+    lines.push(...techLines);
+    lines.push("");
+    lines.push("</details>");
+  }
 
   const metaLines = [
     localeConfigs[0].versionLabel,
@@ -892,6 +1455,8 @@ function parseArgs(argv) {
     runUrl: "",
     prevTag: "",
     repoUrl: "",
+    changedFiles: "",
+    androidChanged: null,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -915,6 +1480,16 @@ function parseArgs(argv) {
     else if (arg === "--run-url" && argv[i + 1]) opts.runUrl = argv[++i];
     else if (arg === "--prev-tag" && argv[i + 1]) opts.prevTag = argv[++i];
     else if (arg === "--repo-url" && argv[i + 1]) opts.repoUrl = argv[++i];
+    else if (arg === "--changed-files" && argv[i + 1]) opts.changedFiles = argv[++i];
+    else if (arg === "--android-changed") {
+      const next = argv[i + 1];
+      if (next === "true" || next === "false") {
+        opts.androidChanged = next === "true";
+        i += 1;
+      } else {
+        opts.androidChanged = true;
+      }
+    }
   }
   return opts;
 }
@@ -935,6 +1510,18 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     const commits = opts.commitsFile && existsSync(opts.commitsFile)
       ? JSON.parse(readFileSync(opts.commitsFile, "utf8"))
       : [];
+    let changedFiles = [];
+    if (opts.changedFiles && existsSync(opts.changedFiles)) {
+      const rawChanged = readFileSync(opts.changedFiles, "utf8").trim();
+      if (rawChanged.startsWith("[")) {
+        try {
+          const parsedChanged = JSON.parse(rawChanged);
+          if (Array.isArray(parsedChanged)) changedFiles = parsedChanged;
+        } catch {}
+      } else {
+        changedFiles = rawChanged.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+      }
+    }
     md = buildPreviewReleaseNotesMarkdown({
       variant: opts.variant,
       tagName,
@@ -954,6 +1541,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       runNumber: opts.runNumber,
       runUrl: opts.runUrl,
       prevTag: opts.prevTag,
+      changedFiles,
+      androidChanged: opts.androidChanged,
     });
   } else {
     tagName = tagName || `v${pkg.version || vj.version || "0.1.0"}`;

@@ -252,6 +252,7 @@ import {
   renderHostUpdateLoadingOverlayMarkup,
   renderHostUpdatePromptModalMarkup,
 } from "/assets/host-update-module.js";
+import { getTechnicalDetailsLabel, pickTechnicalDetails, renderReleaseNotesHtml } from "/assets/release-notes.js";
 
 let workspaceKitMod = null;
 let workspaceKitPromise = null;
@@ -8116,8 +8117,9 @@ function renderMobileMoreUpdateItemsMarkup({ variant = "popover" } = {}) {
       Array.isArray(upd.highlights) && upd.highlights.length > 0 ? upd.highlights : upd.notes
     );
     const notes = Array.isArray(rawNotes)
-      ? rawNotes.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 6)
+      ? rawNotes.map((x) => String(x || "").trim()).filter(Boolean)
       : [];
+    const technicalDetails = pickTechnicalDetails(upd);
     const relRaw = String(upd.releasePage || "").trim();
     const releasePage = /^https?:\/\//i.test(relRaw) ? relRaw : "";
     const verLabel = isAvailable && upd.latestVersionName
@@ -8125,15 +8127,24 @@ function renderMobileMoreUpdateItemsMarkup({ variant = "popover" } = {}) {
       : curVer
         ? `v${curVer}`
         : "";
+    const notesBodyHtml =
+      notes.length > 0 || technicalDetails.length > 0
+        ? renderReleaseNotesHtml(notes, {
+            technicalDetails,
+            technicalSummary: getTechnicalDetailsLabel(langCode),
+            locale: langCode,
+            classPrefix: "rn",
+          })
+        : "";
     const notesMarkup =
-      summary || notes.length > 0 || releasePage
+      summary || notesBodyHtml || releasePage
         ? `<div class="me-release-box">
             <div class="me-release-head">
               <span class="me-release-kicker">${esc(rCopy.meWhatsNewTag || "What's New")}</span>
               ${verLabel ? `<span class="me-release-ver">${esc(verLabel)}</span>` : ""}
             </div>
             ${summary ? `<p class="me-release-summary">${esc(summary)}</p>` : ""}
-            ${notes.length > 0 ? `<ul class="me-release-list">${notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}
+            ${notesBodyHtml ? `<div class="me-release-scroll" data-release-notes-scroll="true">${notesBodyHtml}</div>` : ""}
             ${
               releasePage
                 ? `<a class="me-release-link" href="${esc(releasePage)}" target="_blank" rel="noopener noreferrer">${esc(rCopy.meFullChangelogBtn || "Full Changelog")}</a>`

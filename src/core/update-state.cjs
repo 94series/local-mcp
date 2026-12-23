@@ -403,8 +403,28 @@ function isNoiseLine(line) {
   return false;
 }
 
+function extractTechnicalDetailsFromBody(rawBody) {
+  const src = String(rawBody || "");
+  if (!src) return [];
+  const blockMatch = src.match(
+    /<details\b[^>]*>\s*<summary[^>]*>(?:<b>)?\s*(?:完整提交明细|完整提交明細|Technical Details)(?=[\s(<]|$)[^<]*(?:<\/b>)?<\/summary>([\s\S]*?)<\/details>/i
+  );
+  if (!blockMatch) return [];
+  const out = [];
+  for (const rawLine of blockMatch[1].split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("```")) continue;
+    const cleaned = cleanMarkdownText(line);
+    if (!cleaned) continue;
+    out.push(truncateClean(cleaned, 240));
+    if (out.length >= 80) break;
+  }
+  return out;
+}
+
 function parseNotesFromReleaseBody(rawBody) {
-  const clean = String(rawBody || "").split(/(?:###|<summary[^>]*>(?:<b>)?)\s*(?:SHA-256|Build Metadata)/i)[0];
+  const technicalDetails = extractTechnicalDetailsFromBody(rawBody);
+  const clean = String(rawBody || "").split(/(?:###|<summary[^>]*>(?:<b>)?)\s*(?:SHA-256|Build Metadata|完整提交明细|完整提交明細|Technical Details)/i)[0];
   const lines = clean.split(/\r?\n/);
   const notesI18n = {};
   let currentLang = "";
@@ -501,7 +521,7 @@ function parseNotesFromReleaseBody(rawBody) {
     }
   }
   const primary = notesI18n.zh?.length ? notesI18n.zh : flat;
-  return { notes: primary, notesI18n };
+  return { notes: primary, notesI18n, technicalDetails };
 }
 
 function extractFirstSentence(text, maxChars = MAX_SUMMARY_CHARS) {
@@ -580,7 +600,7 @@ function extractReleaseDigest({
   releaseUrl = "",
   uiLanguage = "auto",
 } = {}) {
-  const parsedBody = rawBody ? parseNotesFromReleaseBody(rawBody) : { notes: [], notesI18n: {} };
+  const parsedBody = rawBody ? parseNotesFromReleaseBody(rawBody) : { notes: [], notesI18n: {}, technicalDetails: [] };
   const mergedI18n = {};
   for (const lang of RELEASE_LANG_BUCKETS) {
     const src =
@@ -681,6 +701,7 @@ function extractReleaseDigest({
       (bucket === "zh-Hant" ? mergedI18n.zh : bucket !== "zh" ? mergedI18n.en : null) ||
       (Array.isArray(notes) && notes.length ? notes.map(String) : parsedBody.notes?.length ? parsedBody.notes : dedupedHighlights),
     notesI18n: mergedI18n,
+    technicalDetails: Array.isArray(parsedBody.technicalDetails) ? parsedBody.technicalDetails : [],
   };
 }
 
@@ -988,6 +1009,19 @@ function buildUnifiedUpdateState({
     expectedBytes: hasUpdate ? Number(mergedRaw.expectedBytes) || 0 : 0,
     notes: digest.notes,
     notesI18n: digest.notesI18n,
+    ...(
+      (Array.isArray(mergedRaw.technicalDetails) && mergedRaw.technicalDetails.length > 0) ||
+      (Array.isArray(digest.technicalDetails) && digest.technicalDetails.length > 0)
+        ? {
+            technicalDetails:
+              Array.isArray(mergedRaw.technicalDetails) && mergedRaw.technicalDetails.length > 0
+                ? mergedRaw.technicalDetails.map((s) => truncateClean(String(s || ""), 240)).filter(Boolean).slice(0, 80)
+                : digest.technicalDetails,
+          }
+        : {}
+    ),
+    ...(typeof mergedRaw.androidChanged === "boolean" ? { androidChanged: mergedRaw.androidChanged } : {}),
+    ...(typeof mergedRaw.hotDeltaEligible === "boolean" ? { hotDeltaEligible: mergedRaw.hotDeltaEligible } : {}),
     releasePage: digest.releaseUrl,
     checkedAt: String(mergedRaw.checkedAt || ""),
     checking,

@@ -1102,3 +1102,122 @@ with sync_playwright() as p:
   assert.equal(res.status, 0, `Playwright E2E failed (exit=${res.status}):\nSTDOUT:\n${res.stdout}\nSTDERR:\n${res.stderr}`);
   assert.match(res.stdout, /E2E_REMOTE_HOST_UPDATE_OK/);
 });
+
+test("UI changelog surfaces display all 14+ items safely in scrollable containers without truncation", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { registerHooks } = await import("node:module");
+  const { parseReleaseNotesBlocks, renderReleaseNotesHtml } = await import("../../src/ui/public/release-notes.js");
+  const { pickLocalizedHostReleaseNotes } = await import("../../src/ui/public/host-update-module.js");
+
+  const manyNotes = Array.from({ length: 14 }, (_, idx) => `修复与优化条目 ${idx + 1}: **加粗** \`code-${idx + 1}\``);
+  manyNotes.push("安全转义校验 <script>alert(1)</script> [bad](javascript:alert(2)) [good](https://example.com/rel)");
+  const technicalDetails = [
+    "fix(ui): raw commit one (1111111)",
+    "feat(bots): raw commit two (2222222)",
+  ];
+  const updateStatus = makeUpdatePayload({
+    currentVersion: "0.3.1-beta.13",
+    latestVersion: "0.3.1-beta.14",
+    notes: manyNotes,
+  });
+  updateStatus.updateInfo.notesI18n = { zh: manyNotes, en: manyNotes };
+  updateStatus.updateInfo.summary = "共 15 项核心更新";
+  updateStatus.updateInfo.summaryI18n = { zh: "共 15 项核心更新", en: "15 key updates" };
+  updateStatus.updateInfo.technicalDetails = technicalDetails;
+
+  // 1. Host update helper and prompt modal keep every single note inside scrollable container
+  const picked = pickLocalizedHostReleaseNotes(updateStatus, "zh");
+  assert.equal(picked.notes.length, 15);
+  assert.deepEqual(picked.technicalDetails, technicalDetails);
+
+  const promptHtml = renderHostUpdatePromptModalMarkup({
+    open: true,
+    updateStatus,
+    currentVersion: "0.3.1-beta.13",
+    deviceName: "Workstation-B",
+    locale: "zh",
+    copy: UI_LOCALES.zh.workbench,
+  });
+  assert.ok(promptHtml.includes('data-release-notes-scroll="true"'));
+  for (let i = 1; i <= 14; i += 1) {
+    assert.ok(promptHtml.includes(`修复与优化条目 ${i}`), `host prompt modal dropped note ${i}`);
+  }
+  assert.ok(promptHtml.includes("&lt;script&gt;alert(1)&lt;/script&gt;"));
+  assert.ok(!promptHtml.includes("<script>alert(1)</script>"));
+  assert.ok(!promptHtml.includes('href="javascript:'));
+  assert.ok(promptHtml.includes('href="https://example.com/rel"'));
+  assert.ok(promptHtml.includes("<details class=\"rn-details\">"));
+  assert.ok(!promptHtml.includes("<details class=\"rn-details\" open"));
+  assert.ok(promptHtml.includes("1111111"));
+
+  // 2. Structured markdown parsing renders headings, bullets, links, and collapsed <details> safely
+  const structuredMd = [
+    "#### 本版亮点",
+    "- 支持完整更新日志滚动显示",
+    "#### 修复与优化",
+    "##### 界面与交互",
+    "- 修复列表锚点丢数据",
+    "#### 更新提示",
+    "- 检测到 Android 原生变动，请安装最新 APK。",
+    "<details>",
+    "<summary><b>完整提交明细 (Technical Details)</b></summary>",
+    "- **Fix(ui)**: raw commit (abcdef1)",
+    "</details>",
+  ].join("\n");
+  const blocks = parseReleaseNotesBlocks(structuredMd);
+  assert.equal(blocks[0].type, "heading");
+  assert.equal(blocks[0].level, 4);
+  assert.ok(blocks.some((b) => b.type === "heading" && b.level === 5 && b.text === "界面与交互"));
+  assert.ok(blocks.some((b) => b.type === "details" && b.items.length === 1));
+  const structuredHtml = renderReleaseNotesHtml(structuredMd, { locale: "zh" });
+  assert.ok(structuredHtml.includes('<h4 class="rn-heading is-section">本版亮点</h4>'));
+  assert.ok(structuredHtml.includes('<h5 class="rn-heading is-group">界面与交互</h5>'));
+  assert.ok(structuredHtml.includes('<details class="rn-details">'));
+
+  // 3. Web About subview renders all 15 items without slicing to 6
+  registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier.startsWith("/assets/")) {
+        return {
+          shortCircuit: true,
+          url: new URL(`../../src/ui/public/${specifier.slice("/assets/".length)}`, import.meta.url).href,
+        };
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+  const { renderMobileMeTabMarkup } = await import("../../src/ui/public/mobile-tabs-module.js");
+  const aboutHtml = renderMobileMeTabMarkup({
+    isAndroid: false,
+    meSubView: "about",
+    langPref: "zh",
+    resolvedLang: "zh",
+    currentVersion: "0.3.1-beta.13",
+    updateStatus,
+    copy: UI_LOCALES.zh.room,
+    wbCopy: UI_LOCALES.zh.workbench,
+    icons: {},
+  });
+  assert.ok(aboutHtml.includes('data-web-release-notes="1"'));
+  assert.ok(aboutHtml.includes('data-release-notes-scroll="true"'));
+  for (let i = 1; i <= 14; i += 1) {
+    assert.ok(aboutHtml.includes(`修复与优化条目 ${i}`), `web about dropped note ${i}`);
+  }
+  assert.ok(!aboutHtml.includes("<script>alert(1)</script>"));
+  assert.ok(aboutHtml.includes("1111111"));
+
+  // 4. Static regression guards on Desktop React, app.js, and styles.css
+  const desktopSrc = readFileSync(path.join(REPO_ROOT, "desktop", "renderer-src", "App.jsx"), "utf8");
+  assert.doesNotMatch(desktopSrc, /localizedNotes\.slice\(0,\s*6\)/);
+  assert.match(desktopSrc, /data-release-notes-scroll="true"/);
+  assert.match(desktopSrc, /parseReleaseNotesBlocks/);
+  assert.doesNotMatch(desktopSrc, /dangerouslySetInnerHTML/);
+
+  const appSrc = readFileSync(path.join(REPO_ROOT, "src", "ui", "public", "app.js"), "utf8");
+  assert.doesNotMatch(appSrc, /rawNotes\.map\(\(x\) => String\(x \|\| ""\)\.trim\(\)\)\.filter\(Boolean\)\.slice\(0,\s*6\)/);
+  assert.match(appSrc, /renderReleaseNotesHtml/);
+
+  const cssSrc = readFileSync(path.join(REPO_ROOT, "src", "ui", "public", "styles.css"), "utf8");
+  assert.match(cssSrc, /\.me-release-scroll\s*\{[\s\S]*?overflow-y:\s*auto/);
+  assert.match(cssSrc, /\.host-update-notes\s*\{[\s\S]*?overflow-y:\s*auto/);
+});

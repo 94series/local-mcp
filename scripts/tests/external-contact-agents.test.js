@@ -162,12 +162,14 @@ test("Contacts tab and room picker separate own devices from external contacts",
     const aboutUrl = pathToFileURL(path.resolve("src/ui/public/about-feedback.js")).href;
     const extCreateUrl = pathToFileURL(path.resolve("src/ui/public/external-bot-create.js")).href;
     const botAvatarUrl = pathToFileURL(path.resolve("src/ui/public/bot-avatar.js")).href;
+    const releaseNotesUrl = pathToFileURL(path.resolve("src/ui/public/release-notes.js")).href;
     const rawTabs = fs.readFileSync(path.resolve("src/ui/public/mobile-tabs-module.js"), "utf8");
     const patchedTabs = rawTabs
       .replace('"/assets/markdown.js"', JSON.stringify(mdUrl))
       .replace('"/assets/about-feedback.js"', JSON.stringify(aboutUrl))
       .replace('"./external-bot-create.js"', JSON.stringify(extCreateUrl))
-      .replace('"./bot-avatar.js"', JSON.stringify(botAvatarUrl));
+      .replace('"./bot-avatar.js"', JSON.stringify(botAvatarUrl))
+      .replace('"./release-notes.js"', JSON.stringify(releaseNotesUrl));
     const tmpTabsMod = path.join(tmpDir, "mobile-tabs.mjs");
     fs.writeFileSync(tmpTabsMod, patchedTabs, "utf8");
     const { renderMobileContactsTabMarkup } = await import(pathToFileURL(tmpTabsMod).href);

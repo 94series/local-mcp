@@ -129,6 +129,12 @@ import {
   resolveAgentAvailabilityHint,
   resolveUiLocale,
 } from "../../src/ui/copy.js";
+import {
+  getTechnicalDetailsLabel,
+  parseInlineTokens,
+  parseReleaseNotesBlocks,
+  pickTechnicalDetails,
+} from "../../src/ui/public/release-notes.js";
 import { AndroidDownloadModal } from "./AndroidDownloadModal.jsx";
 import { renderQrSvg } from "../../src/ui/qr.js";
 import {
@@ -9414,11 +9420,13 @@ export default function App() {
                           </div>
                         )}
                       {(state.updateInfo?.hasUpdate || !(state.updateInfo?.justUpdated || state.justUpdated)) &&
-                        (localizedNotes.length > 0 || localizedUpdateHighlights.length > 0) && (
+                        (localizedNotes.length > 0 ||
+                          localizedUpdateHighlights.length > 0 ||
+                          pickTechnicalDetails(state.updateInfo).length > 0) && (
                           <div className="py-3" data-update-release-notes>
                             <div className="border-l-2 border-[var(--hg-accent)] pl-3 text-[13.5px] leading-relaxed text-muted-foreground">
-                              <div className="mb-1 flex items-center justify-between gap-2 font-mono text-[13px] text-foreground/85">
-                                <span className="min-w-0 truncate">
+                              <div className="mb-1.5 flex items-start justify-between gap-2 font-mono text-[13px] text-foreground/85">
+                                <span className="min-w-0 break-words leading-snug">
                                   v
                                   {state.updateInfo?.hasUpdate
                                     ? state.updateInfo.latestVersion
@@ -9443,12 +9451,90 @@ export default function App() {
                                   </button>
                                 )}
                               </div>
-                              {(localizedNotes.length > 0
-                                ? localizedNotes.slice(0, 6)
-                                : localizedUpdateHighlights
-                              ).map((line, i) => (
-                                <div key={i}>- {line}</div>
-                              ))}
+                              <div
+                                className="flex max-h-[300px] flex-col gap-1.5 overflow-y-auto pr-1.5 text-[13px] leading-relaxed"
+                                data-release-notes-scroll="true"
+                              >
+                                {parseReleaseNotesBlocks(
+                                  localizedNotes.length > 0 ? localizedNotes : localizedUpdateHighlights,
+                                  {
+                                    technicalDetails: pickTechnicalDetails(state.updateInfo),
+                                    technicalSummary: getTechnicalDetailsLabel(resolvedLang),
+                                  }
+                                ).map((block, bIdx) => {
+                                  const renderInline = (txt) =>
+                                    parseInlineTokens(txt).map((tok, tIdx) => {
+                                      if (tok.type === "bold") {
+                                        return <strong key={tIdx} className="font-semibold text-foreground">{tok.text}</strong>;
+                                      }
+                                      if (tok.type === "code") {
+                                        return (
+                                          <code
+                                            key={tIdx}
+                                            className="rounded-[2px] bg-muted px-1 py-0.5 font-mono text-[13px] text-foreground"
+                                          >
+                                            {tok.text}
+                                          </code>
+                                        );
+                                      }
+                                      if (tok.type === "link") {
+                                        return (
+                                          <button
+                                            key={tIdx}
+                                            type="button"
+                                            className="cursor-pointer underline decoration-border underline-offset-2 hover:text-foreground"
+                                            onClick={() => {
+                                              void api.invoke("openExternalUrl", { url: tok.href }).catch(() => {});
+                                            }}
+                                          >
+                                            {tok.text}
+                                          </button>
+                                        );
+                                      }
+                                      return tok.text;
+                                    });
+                                  if (block.type === "heading") {
+                                    return (
+                                      <div
+                                        key={bIdx}
+                                        className={cn(
+                                          "text-[13px] font-semibold text-foreground",
+                                          block.level <= 4 ? "mt-1" : "mt-0.5 text-foreground/90"
+                                        )}
+                                      >
+                                        {renderInline(block.text)}
+                                      </div>
+                                    );
+                                  }
+                                  if (block.type === "paragraph") {
+                                    return <p key={bIdx} className="m-0 break-words">{renderInline(block.text)}</p>;
+                                  }
+                                  if (block.type === "list") {
+                                    return (
+                                      <ul key={bIdx} className="m-0 flex list-disc flex-col gap-1 pl-4">
+                                        {block.items.map((item, iIdx) => (
+                                          <li key={iIdx} className="break-words">{renderInline(item)}</li>
+                                        ))}
+                                      </ul>
+                                    );
+                                  }
+                                  if (block.type === "details") {
+                                    return (
+                                      <details key={bIdx} className="mt-1 border-t border-border pt-1.5">
+                                        <summary className="cursor-pointer select-none font-mono text-[13px] text-muted-foreground hover:text-foreground">
+                                          {block.summary}
+                                        </summary>
+                                        <ul className="m-0 mt-1 flex list-disc flex-col gap-1 pl-4 font-mono text-[13px] text-muted-foreground">
+                                          {block.items.map((item, iIdx) => (
+                                            <li key={iIdx} className="break-words">{renderInline(item)}</li>
+                                          ))}
+                                        </ul>
+                                      </details>
+                                    );
+                                  }
+                                  return null;
+                                })}
+                              </div>
                             </div>
                           </div>
                         )}

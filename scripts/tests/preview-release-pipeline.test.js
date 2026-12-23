@@ -698,3 +698,180 @@ test("preview-notes dictionary translates all 9 locales offline and Web About re
     assert.ok(html.includes(offline.notesI18n[locale][0]), `${locale}: first note mismatch`);
   }
 });
+
+test("preview release notes emit 3 structured user-facing sections, domain groups, upgrade hints, collapsible Technical Details, and CMS compatibility", async () => {
+  const { buildPreviewChangelogNotes, buildPreviewReleaseNotesMarkdown } = await import("../format-release-notes.mjs");
+  const { buildCmsReleasePayload } = await import("../push-cms-release.mjs");
+  const { validateAndroidVersionManifest } = await import("../../src/core/android-update-proxy.js");
+  const { createRequire } = await import("node:module");
+  const require = createRequire(import.meta.url);
+  const { extractReleaseDigest } = require("../../src/core/update-state.cjs");
+
+  const commits = [
+    { sha: "8af7b46", subject: "\uFEFFfix(ui): 消除列表锚点丢数据并支持 ETag 条件请求 [skip ci]" },
+    { sha: "f041a2b", subject: "fix(ui): 支持会话列表拖拽聚光高亮并松手直投目标会话" },
+    { sha: "cf255e0", subject: "fix(ui): 统一手机端进退整屏横滑并收紧手势静默拦截" },
+    { sha: "0d3a5a9", subject: "fix(peers): 未传入 keepaliveMs 时正确回退 15s 默认心跳 (#103)" },
+    { sha: "5cbd6ff", subject: "feat(remote-desktop): 可选外部组件方式接入 TailRemote" },
+    { sha: "1e35295", subject: "fix(bots): 兼容 TUN fake-ip 并修复 wake 日志与 mcp_ 查询" },
+    { sha: "7a69a92", subject: "feat(ui): 通讯录展示外部 Bot 头像、名称、来源与地址" },
+    { sha: "03af1d8", subject: "fix(release): MSI 安装完成后清理残留旧哈希静态资源" },
+    { sha: "c2f35a6", subject: "feat(android): 选择性导入手机被控核心并完成真机验证" },
+    { sha: "1c09ffd", subject: "feat(protocol): 补充 MCP 仓库地址与 Issue 反馈指引" },
+    { sha: "3e2f794", subject: "feat(cli): 新增一键启动脚本自动安装校验 Node 24" },
+    { sha: "91e550c", subject: "feat(search): 升级 Everything 原生 IPC 为持久 v2 会话" },
+    { sha: "4bed7e5", subject: "feat(ui): 为 Service Worker 新增 1 GiB 软上限独立媒体缓存" },
+    { sha: "38928d2", subject: "feat(ui): 新增 IndexedDB 异步本地文本消息缓存" },
+    { sha: "1ba117d", subject: "docs(skills): 升级 SKILL.md 并同步 9 语徽章" },
+    { sha: "d4b1a9c", subject: "feat(ci): 接入官网发版 CMS Webhook 签名同步脚本" },
+  ];
+
+  const androidChangelog = buildPreviewChangelogNotes({
+    commits,
+    previewVersion: "0.3.1-beta.14",
+    shortSha: "42280c5",
+    prevTag: "v0.3.1-beta.13",
+    changedFiles: ["android/app/src/main/java/net/localmcp/mobile/MainActivity.kt", "src/ui/public/app.js"],
+  });
+  assert.equal(androidChangelog.notesI18n.zh.length, 16, "must not truncate preview notes at 10 items");
+  assert.equal(androidChangelog.androidChanged, true);
+  assert.equal(androidChangelog.hotDeltaEligible, false);
+  assert.match(androidChangelog.markdownI18n.zh, /#### 本版亮点/);
+  assert.match(androidChangelog.markdownI18n.zh, /#### 修复与优化/);
+  assert.match(androidChangelog.markdownI18n.zh, /##### 界面与交互/);
+  assert.match(androidChangelog.markdownI18n.zh, /##### 连接与跨设备/);
+  assert.match(androidChangelog.markdownI18n.zh, /##### 外部 Bot 与自动化/);
+  assert.match(androidChangelog.markdownI18n.zh, /##### 桌面与安卓/);
+  assert.match(androidChangelog.markdownI18n.zh, /#### 更新提示/);
+  assert.match(androidChangelog.markdownI18n.zh, /APK/);
+  const zhUserFacing = androidChangelog.markdownI18n.zh.split("<details>")[0];
+  assert.doesNotMatch(zhUserFacing, /fix\(ui\):|feat\(remote-desktop\):|\[skip ci\]|\(8af7b46\)|\uFEFF/);
+  assert.match(zhUserFacing, /##### 其它改进[\s\S]*CMS Webhook/);
+  assert.match(androidChangelog.markdownI18n.zh, /<summary><b>完整提交明细 \(Technical Details\)<\/b><\/summary>/);
+
+  const pureUiChangelog = buildPreviewChangelogNotes({
+    commits: commits.slice(0, 3),
+    previewVersion: "0.3.1-beta.15",
+    shortSha: "f041a2b",
+    prevTag: "v0.3.1-beta.14",
+    changedFiles: ["src/ui/public/app.js", "desktop/renderer-src/App.jsx"],
+  });
+  assert.equal(pureUiChangelog.androidChanged, false);
+  assert.equal(pureUiChangelog.hotDeltaEligible, true);
+  assert.match(pureUiChangelog.markdownI18n.zh, /热增量更新/);
+  assert.match(pureUiChangelog.markdownI18n.en, /hot delta update/i);
+
+  const md = buildPreviewReleaseNotesMarkdown({
+    variant: "rolling",
+    tagName: "preview",
+    versionMeta: {
+      version: "0.3.1-beta.14",
+      stage: "beta",
+      archiveTag: "v0.3.1-beta.14",
+      targets: ["android", "win", "mac", "linux", "npm"],
+      shortSha: "42280c5",
+      summary: androidChangelog.summary,
+      summaryI18n: androidChangelog.summaryI18n,
+      highlights: androidChangelog.highlights,
+      notes: androidChangelog.notes,
+      notesI18n: androidChangelog.notesI18n,
+      androidChanged: androidChangelog.androidChanged,
+      hotDeltaEligible: androidChangelog.hotDeltaEligible,
+    },
+    commits,
+    changedFiles: ["android/app/src/main/java/net/localmcp/mobile/MainActivity.kt"],
+  });
+
+  const zhBlock = md.match(/<summary><b>简体中文 — 预览版说明与更新内容<\/b><\/summary>([\s\S]*?)<\/details>/)?.[1] || "";
+  assert.ok(zhBlock.includes("#### 本版亮点"));
+  assert.ok(zhBlock.includes("#### 修复与优化"));
+  assert.ok(zhBlock.includes("#### 更新提示"));
+  assert.ok(zhBlock.includes("消除列表锚点丢数据并支持 ETag 条件请求"));
+  assert.doesNotMatch(zhBlock, /fix\(ui\):|\[skip ci\]|\(8af7b46\)/);
+
+  const techBlock = md.match(/<summary><b>完整提交明细 \(Technical Details\)<\/b><\/summary>([\s\S]*?)<\/details>/)?.[1] || "";
+  assert.ok(techBlock.includes("8af7b46"));
+  assert.ok(techBlock.includes("d4b1a9c"));
+
+  // extractReleaseDigest ignores Technical Details for user-facing notes while exposing technicalDetails separately
+  const parsedDigest = extractReleaseDigest({ rawBody: md, uiLanguage: "zh" });
+  assert.ok(parsedDigest.notes.some((n) => n.includes("消除列表锚点丢数据")));
+  assert.ok(!parsedDigest.notes.some((n) => n.includes("d4b1a9c")));
+  assert.ok(Array.isArray(parsedDigest.technicalDetails) && parsedDigest.technicalDetails.length > 0);
+
+  // Over 30 commits: notes cap at 30 while Technical Details retains every single commit
+  const manyCommits = Array.from({ length: 35 }, (_, idx) => ({
+    sha: (0x1000000 + idx).toString(16),
+    subject: `fix(ui): 批次修复项目编号 ${idx + 1}`,
+  }));
+  const manyChangelog = buildPreviewChangelogNotes({ commits: manyCommits, previewVersion: "0.3.1-beta.16", shortSha: "1000022" });
+  assert.equal(manyChangelog.notesI18n.zh.length, 30);
+  const manyMd = buildPreviewReleaseNotesMarkdown({
+    variant: "archive",
+    tagName: "v0.3.1-beta.16",
+    versionMeta: { version: "0.3.1-beta.16", targets: ["win"], notes: manyChangelog.notes, notesI18n: manyChangelog.notesI18n },
+    commits: manyCommits,
+  });
+  assert.ok(manyMd.includes("批次修复项目编号 35"), "Technical Details must preserve commits past item 30");
+
+  // Android manifest validator preserves >12 notes up to 30
+  const androidManifest = validateAndroidVersionManifest({
+    channel: "preview",
+    versionCode: 603114,
+    versionName: "0.3.1-beta.14",
+    apkName: "LocalMCP-android-preview.apk",
+    downloadUrl: "https://github.com/ssesweb/local-mcp/releases/download/preview/LocalMCP-android-preview.apk",
+    sha256: "a".repeat(64),
+    sizeBytes: 123456,
+    publishedAt: "2026-12-23T00:00:00.000Z",
+    notes: androidChangelog.notes,
+    notesI18n: androidChangelog.notesI18n,
+  });
+  assert.equal(androidManifest.notes.length, 16);
+  assert.equal(androidManifest.notesI18n.zh.length, 16);
+
+  // CMS payload builder stays 100% compatible with preview-version.json + markdown notes file
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), "lmcp-preview-cms-"));
+  try {
+    const vjPath = path.join(tmpDir, "preview-version.json");
+    const notesPath = path.join(tmpDir, "preview-release-notes.md");
+    writeFileSync(
+      vjPath,
+      JSON.stringify({
+        channel: "preview",
+        stage: "beta",
+        version: "0.3.1-beta.14",
+        archiveTag: "v0.3.1-beta.14",
+        targets: ["android", "win"],
+        sourceVersion: "0.3.0",
+        shortSha: "42280c5",
+        commitSha: "42280c5be36022838d1471c0f2c305f5bb67f6ec",
+        publishedAt: "2026-12-23T03:00:00.000Z",
+        releasePage: "https://github.com/ssesweb/local-mcp/releases/tag/v0.3.1-beta.14",
+        downloads: { checksums: "https://github.com/ssesweb/local-mcp/releases/download/preview/SHA256SUMS-preview.txt" },
+        summary: androidChangelog.summary,
+        summaryI18n: androidChangelog.summaryI18n,
+        highlights: androidChangelog.highlights,
+        notes: androidChangelog.notes,
+        notesI18n: androidChangelog.notesI18n,
+        androidChanged: true,
+        hotDeltaEligible: false,
+      }),
+      "utf8"
+    );
+    writeFileSync(notesPath, md, "utf8");
+    const cmsPayload = await buildCmsReleasePayload({
+      channel: "preview",
+      variant: "rolling",
+      tag: "preview",
+      versionJsonPath: vjPath,
+      notesFilePath: notesPath,
+    });
+    assert.equal(cmsPayload.notes.zh.length, 16);
+    assert.equal(cmsPayload.notes.en.length, 16);
+    assert.ok(cmsPayload.build_meta.notes_markdown.includes("完整提交明细 (Technical Details)"));
+    assert.ok(cmsPayload.build_meta.notes_markdown.includes("#### 本版亮点"));
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
