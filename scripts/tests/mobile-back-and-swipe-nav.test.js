@@ -19,7 +19,9 @@ import {
   evaluateSwipeDirectionLock,
   IOS_EDGE_GUARD_PX,
   isPointInIosEdgeHotZone,
+  isSelectionBlockingSwipe,
   isSwipeBlockedTarget,
+  isSwipeOverlayVisible,
   resolveSwipeTransitionMode,
   shouldCommitSwipe,
   SWIPE_DIR_LOCK_RATIO,
@@ -130,9 +132,9 @@ function createFakeHistoryEnvironment(initialUrl = "/remote/chat/dev1", initialS
   };
 }
 
-test("Swipe gesture guards enforce 18px iOS edge zone, 1.35x directional lock, blocked code/table targets & 3-column resolver", () => {
+test("Swipe gesture guards enforce 18px iOS edge zone, 1.18x directional lock, blocked code/table targets & 3-column resolver", () => {
   assert.equal(IOS_EDGE_GUARD_PX, 18);
-  assert.equal(SWIPE_DIR_LOCK_RATIO, 1.35);
+  assert.equal(SWIPE_DIR_LOCK_RATIO, 1.18);
 
   // iOS Safari 18px left & right edge hot-zone guard
   assert.equal(isPointInIosEdgeHotZone(0, 390), true);
@@ -142,11 +144,12 @@ test("Swipe gesture guards enforce 18px iOS edge zone, 1.35x directional lock, b
   assert.equal(isPointInIosEdgeHotZone(372, 390), true);
   assert.equal(isPointInIosEdgeHotZone(389, 390), true);
 
-  // Direction lock |dx| > 1.35 * |dy|
+  // Direction lock |dx| > 1.18 * |dy| (keeps |dy| >= |dx| strictly vertical)
   assert.equal(evaluateSwipeDirectionLock(6, 2), "pending");
-  assert.equal(evaluateSwipeDirectionLock(13, 10), "rejected");
-  assert.equal(evaluateSwipeDirectionLock(14, 10), "right");
-  assert.equal(evaluateSwipeDirectionLock(-14, 10), "left");
+  assert.equal(evaluateSwipeDirectionLock(10, 10), "rejected");
+  assert.equal(evaluateSwipeDirectionLock(11, 10), "rejected");
+  assert.equal(evaluateSwipeDirectionLock(12, 10), "right");
+  assert.equal(evaluateSwipeDirectionLock(-12, 10), "left");
   assert.equal(evaluateSwipeDirectionLock(15, 25), "rejected");
 
   // 3-column spatial transition resolver across Phone & Tablet
@@ -234,6 +237,41 @@ test("Swipe gesture guards enforce 18px iOS edge zone, 1.35x directional lock, b
   assert.equal(isSwipeBlockedTarget(horizScroller), true);
   assert.equal(isSwipeBlockedTarget(normalTimelineCard), false);
   assert.equal(isSwipeBlockedTarget(normalTimelineCard, { getSelectionText: () => "selected text" }), true);
+
+  // Scoped active selection checks (collapsed/whitespace/detached/hidden/out-of-pane/unfocused input/off-screen must NOT block)
+  const makeSel = ({ text = "hello", collapsed = false, rangeCount = 1, node = null, rect = { left: 20, top: 80, right: 120, bottom: 100, width: 100, height: 20 } } = {}) => ({
+    isCollapsed: collapsed,
+    rangeCount,
+    toString: () => text,
+    getRangeAt: () => ({
+      commonAncestorContainer: node,
+      startContainer: node,
+      getBoundingClientRect: () => rect,
+    }),
+  });
+  const activePane = { tagName: "MAIN", isConnected: true, style: { display: "flex", visibility: "visible" }, parentElement: null, contains: (n) => Boolean(n && n.__inActive) };
+  const hiddenPane = { tagName: "ASIDE", isConnected: true, style: { display: "flex", visibility: "hidden" }, parentElement: null };
+  const visibleNode = { tagName: "P", isConnected: true, __inActive: true, style: { display: "block", visibility: "visible" }, parentElement: activePane, getBoundingClientRect: () => ({ width: 100, height: 20 }) };
+  const hiddenNode = { tagName: "P", isConnected: true, __inActive: true, style: { display: "block", visibility: "visible" }, parentElement: hiddenPane, getBoundingClientRect: () => ({ width: 100, height: 20 }) };
+  const otherPaneNode = { tagName: "P", isConnected: true, __inActive: false, style: { display: "block", visibility: "visible" }, parentElement: null, getBoundingClientRect: () => ({ width: 100, height: 20 }) };
+  const detachedNode = { tagName: "P", isConnected: false, __inActive: true, style: {}, parentElement: activePane };
+  const inputNode = { tagName: "TEXTAREA", isConnected: true, __inActive: true, style: { display: "block", visibility: "visible" }, parentElement: activePane, getBoundingClientRect: () => ({ width: 100, height: 40 }) };
+  const vp = { width: 390, height: 844 };
+
+  assert.equal(isSelectionBlockingSwipe({ selection: makeSel({ collapsed: true, node: visibleNode }), activeContainer: activePane, viewport: vp }), false);
+  assert.equal(isSelectionBlockingSwipe({ selection: makeSel({ text: "   ", node: visibleNode }), activeContainer: activePane, viewport: vp }), false);
+  assert.equal(isSelectionBlockingSwipe({ selection: makeSel({ node: detachedNode }), activeContainer: activePane, viewport: vp }), false);
+  assert.equal(isSelectionBlockingSwipe({ selection: makeSel({ node: otherPaneNode }), activeContainer: activePane, viewport: vp }), false);
+  assert.equal(isSelectionBlockingSwipe({ selection: makeSel({ node: hiddenNode }), activeContainer: activePane, viewport: vp }), false);
+  assert.equal(isSelectionBlockingSwipe({ selection: makeSel({ node: inputNode }), activeContainer: activePane, activeElement: activePane, viewport: vp }), false);
+  assert.equal(isSelectionBlockingSwipe({ selection: makeSel({ node: visibleNode, rect: { left: 20, top: -80, right: 120, bottom: -10, width: 100, height: 70 } }), activeContainer: activePane, viewport: vp }), false);
+  assert.equal(isSelectionBlockingSwipe({ selection: makeSel({ node: visibleNode }), activeContainer: activePane, viewport: vp }), true);
+
+  // Overlay visibility checks (stale hidden/inert/0x0 popovers must NOT block swipe)
+  assert.equal(isSwipeOverlayVisible(hiddenNode), false);
+  assert.equal(isSwipeOverlayVisible({ ...visibleNode, inert: true }), false);
+  assert.equal(isSwipeOverlayVisible({ ...visibleNode, getBoundingClientRect: () => ({ width: 0, height: 0 }) }), false);
+  assert.equal(isSwipeOverlayVisible(visibleNode), true);
 });
 
 test("Mobile history stack controller enforces strict 4-tier pop priority, manual close cleanup & re-entrancy lock", async () => {
@@ -714,6 +752,83 @@ with sync_playwright() as p:
     touch_swipe(cdp, 60, safe_swipe_y, 260, safe_swipe_y + 4)
     page.wait_for_timeout(260)
     assert not page.evaluate("() => document.getElementById('cockpit-shell').classList.contains('is-mobile-detail')"), "Right swipe in detail should return to list"
+
+    # 5d. Unified full-screen slide animation on click enter & Android edge back + zero overflow mid-frame + reduced motion
+    page.evaluate("""() => {
+        window.detailSlides = [];
+        window.detailSlideOverflow = [];
+        const orig = Element.prototype.animate;
+        Element.prototype.animate = function(frames, options) {
+            const anim = orig.call(this, frames, options);
+            if (this.id === 'detail-pane-region' && Array.isArray(frames) && frames.length >= 2) {
+                window.detailSlides.push([frames[0].transform, frames[1].transform, options.duration]);
+                const prevTime = anim.currentTime;
+                anim.currentTime = options.duration * 0.5;
+                window.detailSlideOverflow.push(document.documentElement.scrollWidth - window.innerWidth);
+                anim.currentTime = prevTime || 0;
+            }
+            return anim;
+        };
+    }""")
+    page.click(f'.session-item[data-id="{sid1_full}"]')
+    page.wait_for_timeout(280)
+    assert page.evaluate("() => document.getElementById('cockpit-shell').classList.contains('is-mobile-detail')")
+    # Leftover selection inside hidden .session-pane must NOT block swipe in active detail pane
+    page.evaluate("""() => {
+        const hiddenTitle = document.querySelector('.session-pane .session-title');
+        if (hiddenTitle && hiddenTitle.firstChild) {
+            const r = document.createRange();
+            r.selectNodeContents(hiddenTitle.firstChild);
+            const s = window.getSelection();
+            s.removeAllRanges();
+            s.addRange(r);
+        }
+    }""")
+    # Slightly diagonal right swipe (dx=125, dy=100, ratio=1.25 > 1.18) must close detail even with hidden selection
+    touch_swipe(cdp, 60, safe_swipe_y, 185, safe_swipe_y + 100)
+    page.wait_for_timeout(280)
+    assert not page.evaluate("() => document.getElementById('cockpit-shell').classList.contains('is-mobile-detail')"), "1.25x diagonal swipe should close detail and ignore hidden-pane selection"
+    page.evaluate("() => window.getSelection()?.removeAllRanges?.()")
+    # Re-enter via click, then trigger Android edge back (__lmcpHandleNativeBack)
+    page.click(f'.session-item[data-id="{sid1_full}"]')
+    page.wait_for_timeout(280)
+    assert page.evaluate("() => window.__lmcpHandleNativeBack()") is True
+    page.wait_for_timeout(280)
+    assert not page.evaluate("() => document.getElementById('cockpit-shell').classList.contains('is-mobile-detail')")
+    slides = page.evaluate("() => window.detailSlides")
+    slide_overflows = page.evaluate("() => window.detailSlideOverflow")
+    assert ["translate3d(100%, 0, 0)", "translate3d(0, 0, 0)", 190] in slides, f"Missing click-enter slide: {slides}"
+    assert ["translate3d(0, 0, 0)", "translate3d(100%, 0, 0)", 190] in slides, f"Missing edge-back slide: {slides}"
+    assert all(ov <= 0 for ov in slide_overflows), f"Slide animation overflowed viewport: {slide_overflows}"
+
+    # Reduced motion must skip slide animations completely
+    page.emulate_media(reduced_motion="reduce")
+    page.evaluate("() => { window.detailSlides = []; }")
+    page.click(f'.session-item[data-id="{sid1_full}"]')
+    page.wait_for_timeout(80)
+    assert page.evaluate("() => window.__lmcpHandleNativeBack()") is True
+    page.wait_for_timeout(80)
+    assert page.evaluate("() => window.detailSlides.length") == 0, "Reduced motion must disable slide animation"
+    page.emulate_media(reduced_motion="no-preference")
+
+    # Edge hot-zone diagnostic check
+    page.click(f'.session-item[data-id="{sid1_full}"]')
+    page.wait_for_timeout(280)
+    touch_swipe(cdp, 10, safe_swipe_y, 180, safe_swipe_y + 2)
+    page.wait_for_timeout(60)
+    assert page.evaluate("() => window.__lmcpLastSwipeBlock?.reason") == "edge-guard"
+    page.evaluate("() => window.__lmcpHandleNativeBack()")
+    page.wait_for_timeout(260)
+
+    # 4-Tab horizontal swipe remains disabled
+    page.click('#mobile-bottom-nav [data-mobile-tab="contacts"]')
+    page.wait_for_timeout(120)
+    touch_swipe(cdp, 300, 320, 100, 324)
+    page.wait_for_timeout(120)
+    assert page.evaluate("() => document.getElementById('cockpit-shell').dataset.mobileTab") == "contacts", "4-Tab horizontal swipe must stay disabled"
+    assert page.evaluate("() => window.__lmcpLastSwipeBlock?.reason") == "tab-disabled"
+    page.click('#mobile-bottom-nav [data-mobile-tab="messages"]')
+    page.wait_for_timeout(120)
 
     phone_overflow = page.evaluate("() => document.documentElement.scrollWidth - window.innerWidth")
     assert phone_overflow <= 1, f"Phone overflow {phone_overflow}px"

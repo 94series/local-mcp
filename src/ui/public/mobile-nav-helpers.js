@@ -1,6 +1,6 @@
 export const IOS_EDGE_GUARD_PX = 18;
 export const ANDROID_EDGE_GUARD_PX = 20;
-export const SWIPE_DIR_LOCK_RATIO = 1.35;
+export const SWIPE_DIR_LOCK_RATIO = 1.18;
 export const SWIPE_START_SLOP_PX = 10;
 export const SWIPE_COMMIT_DISTANCE_PX = 76;
 export const SWIPE_COMMIT_VELOCITY_PX_MS = 0.35;
@@ -176,17 +176,127 @@ function canScrollHorizontallyInSwipeDirection(el, direction, { getStyle = null 
   return sl + cw < sw - 1;
 }
 
+function isNodeVisibleForSwipe(el, { boundaryEl = null, getStyle = null } = {}) {
+  if (!el || typeof el !== "object") return false;
+  if (typeof el.isConnected === "boolean" && !el.isConnected) return false;
+  if (el.inert) return false;
+  let cur = el;
+  while (cur && cur.tagName !== "BODY" && cur.tagName !== "HTML") {
+    if (cur.hidden || cur.inert) return false;
+    const st = getStyle ? getStyle(cur) : cur.style || {};
+    const display = String(st?.display || "").toLowerCase();
+    const visibility = String(st?.visibility || "").toLowerCase();
+    if (display === "none" || visibility === "hidden" || visibility === "collapse") {
+      return false;
+    }
+    if (cur === boundaryEl) break;
+    cur = cur.parentElement || null;
+  }
+  if (typeof el.getBoundingClientRect === "function") {
+    const rect = el.getBoundingClientRect();
+    if (rect && (rect.width <= 0 || rect.height <= 0)) return false;
+  }
+  return true;
+}
+
+export function isSelectionBlockingSwipe({
+  selection = null,
+  getSelection = typeof window !== "undefined" ? () => window.getSelection?.() : null,
+  getSelectionText = null,
+  activeContainer = null,
+  rootEl = null,
+  getStyle = typeof getComputedStyle === "function" ? getComputedStyle : null,
+  activeElement = typeof document !== "undefined" ? document.activeElement : null,
+  viewport = typeof window !== "undefined"
+    ? { width: window.innerWidth || 0, height: window.innerHeight || 0 }
+    : null,
+} = {}) {
+  if (typeof getSelectionText === "function") {
+    return String(getSelectionText() || "").trim().length > 0;
+  }
+  const sel = selection || (typeof getSelection === "function" ? getSelection() : null);
+  if (!sel || typeof sel !== "object") return false;
+  if (sel.isCollapsed) return false;
+  if (String(sel.toString?.() || "").trim().length === 0) return false;
+
+  if (typeof sel.rangeCount === "number") {
+    if (sel.rangeCount <= 0) return false;
+    const range = typeof sel.getRangeAt === "function" ? sel.getRangeAt(0) : null;
+    if (range) {
+      const rawNode = range.commonAncestorContainer || range.startContainer || null;
+      const anchorEl =
+        rawNode && rawNode.nodeType === 3 ? rawNode.parentElement || null : rawNode;
+      if (!anchorEl) return false;
+      if (typeof anchorEl.isConnected === "boolean" && !anchorEl.isConnected) return false;
+
+      const tag = String(anchorEl.tagName || "").toUpperCase();
+      if ((tag === "INPUT" || tag === "TEXTAREA") && activeElement && activeElement !== anchorEl) {
+        return false;
+      }
+
+      const scope = activeContainer || rootEl;
+      if (scope && typeof scope.contains === "function" && !scope.contains(anchorEl)) {
+        return false;
+      }
+      if (!isNodeVisibleForSwipe(anchorEl, { boundaryEl: rootEl || scope, getStyle })) {
+        return false;
+      }
+      if (typeof range.getBoundingClientRect === "function" && viewport && viewport.width > 0 && viewport.height > 0) {
+        const rect = range.getBoundingClientRect();
+        if (rect) {
+          const emptyRect = rect.width <= 0 && rect.height <= 0;
+          const offScreen =
+            rect.right <= 0 ||
+            rect.left >= viewport.width ||
+            rect.bottom <= 0 ||
+            rect.top >= viewport.height;
+          if (emptyRect || offScreen) return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
+export function isSwipeOverlayVisible(
+  el,
+  {
+    rootEl = null,
+    getStyle = typeof getComputedStyle === "function" ? getComputedStyle : null,
+  } = {}
+) {
+  return isNodeVisibleForSwipe(el, { boundaryEl: rootEl, getStyle });
+}
+
 export function isSwipeBlockedTarget(
   target,
   {
     rootEl = null,
+    activeContainer = null,
     direction = "",
     mode = "",
     getStyle = typeof getComputedStyle === "function" ? getComputedStyle : null,
-    getSelectionText = typeof window !== "undefined" ? () => window.getSelection?.()?.toString() || "" : () => "",
+    getSelection = typeof window !== "undefined" ? () => window.getSelection?.() : null,
+    getSelectionText = null,
+    activeElement = typeof document !== "undefined" ? document.activeElement : null,
+    viewport = typeof window !== "undefined"
+      ? { width: window.innerWidth || 0, height: window.innerHeight || 0 }
+      : null,
   } = {}
 ) {
-  if (String(getSelectionText() || "").trim().length > 0) return true;
+  if (
+    isSelectionBlockingSwipe({
+      getSelection,
+      getSelectionText,
+      activeContainer,
+      rootEl,
+      getStyle,
+      activeElement,
+      viewport,
+    })
+  ) {
+    return true;
+  }
   if (!target || typeof target !== "object") return false;
   const hardOnly = mode === "hard";
   const hasDirection = direction === "left" || direction === "right";

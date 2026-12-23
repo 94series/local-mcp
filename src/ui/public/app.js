@@ -110,6 +110,7 @@ import {
   isAndroidInAppBrowser,
   isPointInIosEdgeHotZone,
   isSwipeBlockedTarget,
+  isSwipeOverlayVisible,
   NATIVE_APP_PREF_STORAGE_KEY,
   NATIVE_APP_PROBE_TIMEOUT_MS,
   normalizeDeepLinkEngine,
@@ -7263,13 +7264,95 @@ function getActiveReturnSession() {
 // Only navigation changes animate. Data refreshes keep the same route.
 let lastMotionRoute;
 const navigationAnimations = new WeakMap();
+let masterDetailAnim = null;
+let masterDetailAnimTimer = null;
+let masterDetailAnimGen = 0;
+
+function getMotionDurationMs(token = "--motion-base") {
+  if (token === "popover") return 130;
+  const css = getComputedStyle(document.documentElement);
+  // Production CSS can serialize milliseconds as fractional seconds.
+  const time = css.getPropertyValue(token).trim();
+  const parsed = parseFloat(time);
+  if (!Number.isFinite(parsed) || parsed <= 0) return 0;
+  return parsed * (time.endsWith("ms") ? 1 : 1000);
+}
+
+function clearMasterDetailSlideClasses() {
+  const shell = document.getElementById("cockpit-shell");
+  const bodyEl = document.getElementById("cockpit-body");
+  shell?.classList.remove("is-animating-master-detail", "is-closing-master-detail");
+  bodyEl?.classList.remove("is-animating-master-detail", "is-closing-master-detail");
+}
+
+function cancelMasterDetailSlideTransition() {
+  masterDetailAnimGen += 1;
+  if (masterDetailAnimTimer !== null) {
+    clearTimeout(masterDetailAnimTimer);
+    masterDetailAnimTimer = null;
+  }
+  if (masterDetailAnim) {
+    const prev = masterDetailAnim;
+    masterDetailAnim = null;
+    try { prev.cancel(); } catch {}
+  }
+  clearMasterDetailSlideClasses();
+}
+
+function startMasterDetailSlideTransition({ opening = true } = {}) {
+  const shell = document.getElementById("cockpit-shell");
+  const bodyEl = document.getElementById("cockpit-body");
+  const detailPane = document.getElementById("detail-pane-region");
+  if (!shell || !bodyEl || !detailPane || !detailPane.animate) return;
+  if (shell.classList.contains("is-swiping-master-detail")) return;
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    cancelMasterDetailSlideTransition();
+    return;
+  }
+  const duration = getMotionDurationMs("--motion-nav");
+  if (!duration) {
+    cancelMasterDetailSlideTransition();
+    return;
+  }
+  const wasAnimating = Boolean(masterDetailAnim);
+  let fromTransform = opening ? "translate3d(100%, 0, 0)" : "translate3d(0, 0, 0)";
+  if (wasAnimating) {
+    try {
+      const curTx = getComputedStyle(detailPane).transform;
+      if (curTx && curTx !== "none") fromTransform = curTx;
+    } catch {}
+  }
+  cancelMasterDetailSlideTransition();
+  const gen = masterDetailAnimGen;
+  const toTransform = opening ? "translate3d(0, 0, 0)" : "translate3d(100%, 0, 0)";
+  const easing = getComputedStyle(document.documentElement).getPropertyValue("--ease-out-expo").trim() || "cubic-bezier(0.22, 1, 0.36, 1)";
+  shell.classList.add("is-animating-master-detail");
+  bodyEl.classList.add("is-animating-master-detail");
+  shell.classList.toggle("is-closing-master-detail", !opening);
+  bodyEl.classList.toggle("is-closing-master-detail", !opening);
+  const animation = detailPane.animate(
+    [{ transform: fromTransform }, { transform: toTransform }],
+    { duration, easing }
+  );
+  masterDetailAnim = animation;
+  const finish = () => {
+    if (gen !== masterDetailAnimGen) return;
+    masterDetailAnim = null;
+    if (masterDetailAnimTimer !== null) {
+      clearTimeout(masterDetailAnimTimer);
+      masterDetailAnimTimer = null;
+    }
+    clearMasterDetailSlideClasses();
+  };
+  animation.addEventListener("finish", finish, { once: true });
+  animation.addEventListener("cancel", finish, { once: true });
+  masterDetailAnimTimer = setTimeout(finish, duration + 60);
+}
 
 function playSurfaceMotion(el, from, token = "--motion-base", reverse = false) {
   if (!el?.animate || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
   const css = getComputedStyle(document.documentElement);
-  // Production CSS can serialize milliseconds as fractional seconds.
-  const time = token === "popover" ? "130ms" : css.getPropertyValue(token).trim();
-  const duration = parseFloat(time) * (time.endsWith("ms") ? 1 : 1000);
+  const duration = getMotionDurationMs(token);
   if (!duration) return;
   navigationAnimations.get(el)?.cancel();
   const rest = { opacity: 1, ...(from.transform ? { transform: "none" } : {}) };
@@ -7302,7 +7385,7 @@ function syncNavigationMotion() {
   }, "--motion-nav");
   if (previous.detail !== next.detail) {
     if (!document.querySelector(".is-swiping-master-detail")) {
-      push(next.detail ? document.getElementById("detail-pane-region") : list, next.detail);
+      startMasterDetailSlideTransition({ opening: next.detail });
     }
   } else if (previous.settings !== next.settings) {
     push(list, next.settings && (!previous.settings || state.meParentView === previous.settings));
@@ -9962,6 +10045,67 @@ function bindMobileSwipeGestureEngine() {
   abortActiveSwipeGesture = abortActiveGesture;
   window.addEventListener("blur", abortActiveGesture);
 
+  const recordSwipeDiag = (reason, detail, startX = 0, vw = 0) => {
+    if (typeof window === "undefined") return;
+    window.__lmcpLastSwipeBlock = {
+      reason,
+      detail: String(detail || ""),
+      startX: Math.round(Number(startX) || 0),
+      vw: Math.round(Number(vw) || 0),
+      ts: Date.now(),
+    };
+  };
+
+  const getActiveSwipeContainer = (shell) => {
+    if (state.rightPanelOpen && isDrawerRightViewport()) {
+      return document.getElementById("right-pane-region") || shell;
+    }
+    if (isPhoneViewport() && state.mobileDetailOpen) {
+      return document.getElementById("detail-pane-region") || shell;
+    }
+    return document.querySelector(".session-pane") || shell;
+  };
+
+  const SWIPE_BLOCK_MODAL_SEL = '.modal-backdrop:not(.exiting-shade), [aria-modal="true"]';
+  const SWIPE_BLOCK_MENU_SEL = [
+    ".mobile-filter-drawer.is-open",
+    ".combo-popover",
+    ".composer-ring-popover",
+    ".mobile-quick-add-popover",
+    ".topbar-more-popover",
+    ".session-pane-more-popover",
+    ".mobile-detail-more-popover",
+    "#session-action-menu-portal .session-action-menu",
+    ".session-action-menu",
+    ".device-switcher-menu",
+    "[data-combo-popover]",
+    '[data-ring-popover="1"]',
+    "[data-room-popover]",
+    ".room-mention-popover",
+    ".room-composer-popover",
+  ].join(", ");
+
+  const hasVisibleSwipeBlockingOverlay = () => {
+    if (!hasAnyOpenModal() && !hasAnyOpenMenu() && !document.getElementById("session-action-menu-portal")) {
+      return "";
+    }
+    for (const el of document.querySelectorAll(SWIPE_BLOCK_MODAL_SEL)) {
+      if (isSwipeOverlayVisible(el, { rootEl: null })) return "modal";
+    }
+    for (const el of document.querySelectorAll(SWIPE_BLOCK_MENU_SEL)) {
+      if (isSwipeOverlayVisible(el, { rootEl: null })) return "menu";
+    }
+    return "";
+  };
+
+  const isSessionRenameInputVisible = () => {
+    if (!state.editingSessionId) return false;
+    for (const el of document.querySelectorAll(".session-rename-input, .detail-rename-box input")) {
+      if (isSwipeOverlayVisible(el, { rootEl: null })) return true;
+    }
+    return false;
+  };
+
   document.addEventListener(
     "touchstart",
     (e) => {
@@ -9971,19 +10115,38 @@ function bindMobileSwipeGestureEngine() {
         return;
       }
       if (!isMobileOrTabletLayerViewport()) return;
-      if (hasAnyOpenModal() || hasAnyOpenMenu()) return;
-      if (state.editingSessionId) return;
 
       const touch = e.touches[0];
       const startX = Number(touch.clientX);
       const startY = Number(touch.clientY);
       const vw = window.innerWidth || document.documentElement.clientWidth || 390;
+
+      const overlayBlock = hasVisibleSwipeBlockingOverlay();
+      if (overlayBlock) {
+        recordSwipeDiag(overlayBlock, "visible-overlay", startX, vw);
+        return;
+      }
+      if (isSessionRenameInputVisible()) {
+        recordSwipeDiag("editing", "rename-input-visible", startX, vw);
+        return;
+      }
+
       const edgeGuardPx = isAndroidMobileShell() ? ANDROID_EDGE_GUARD_PX : IOS_EDGE_GUARD_PX;
-      if (isPointInIosEdgeHotZone(startX, vw, edgeGuardPx)) return;
+      if (isPointInIosEdgeHotZone(startX, vw, edgeGuardPx)) {
+        recordSwipeDiag("edge-guard", String(edgeGuardPx), startX, vw);
+        return;
+      }
 
       const shell = document.getElementById("cockpit-shell");
-      if (isSwipeBlockedTarget(e.target, { rootEl: shell, mode: "hard" })) return;
+      const activeContainer = getActiveSwipeContainer(shell);
+      if (isSwipeBlockedTarget(e.target, { rootEl: shell, activeContainer, mode: "hard" })) {
+        recordSwipeDiag("blocked-target-hard", e.target?.tagName || "", startX, vw);
+        return;
+      }
 
+      if (masterDetailAnim) {
+        cancelMasterDetailSlideTransition();
+      }
       if (settleTimer || settleTransitionClean) {
         finalizeSettle();
       }
@@ -10026,15 +10189,19 @@ function bindMobileSwipeGestureEngine() {
         const axis = evaluateGestureAxisLock(dx, dy);
         if (axis === "pending") return;
         if (axis === "vertical") {
+          recordSwipeDiag("axis-vertical", `${Math.round(dx)},${Math.round(dy)}`, activeGesture.startX, activeGesture.paneWidth);
           activeGesture.lock = "vertical";
           return;
         }
         const shell = document.getElementById("cockpit-shell");
-        if (isSwipeBlockedTarget(activeGesture.target, { rootEl: shell, direction: axis })) {
+        const activeContainer = getActiveSwipeContainer(shell);
+        if (isSwipeBlockedTarget(activeGesture.target, { rootEl: shell, activeContainer, direction: axis })) {
+          recordSwipeDiag("blocked-target-dir", `${axis}:${activeGesture.target?.tagName || ""}`, activeGesture.startX, activeGesture.paneWidth);
           activeGesture.lock = "vertical";
           return;
         }
         if (isPhoneViewport() && !state.mobileDetailOpen && state.mobileTab !== "messages") {
+          recordSwipeDiag("tab-disabled", state.mobileTab || "", activeGesture.startX, activeGesture.paneWidth);
           activeGesture.lock = "vertical";
           return;
         }
@@ -10049,9 +10216,11 @@ function bindMobileSwipeGestureEngine() {
           hasActiveSession: Boolean(getActiveReturnSession()),
         });
         if (!mode) {
+          recordSwipeDiag("no-mode", axis, activeGesture.startX, activeGesture.paneWidth);
           activeGesture.lock = "vertical";
           return;
         }
+        if (typeof window !== "undefined") window.__lmcpLastSwipeBlock = null;
 
         const bodyEl = document.getElementById("cockpit-body");
         const detailPane = document.getElementById("detail-pane-region");

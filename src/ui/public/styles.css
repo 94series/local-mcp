@@ -8173,7 +8173,7 @@ html.dark .toast-item.is-error {
   }
 
   /* When inside a conversation on Phone, hide global topbar so chat header docks flush to top */
-  .cockpit-shell.is-mobile-detail:not(.is-swiping-master-detail) > .topbar {
+  .cockpit-shell.is-mobile-detail:not(.is-swiping-master-detail, .is-animating-master-detail) > .topbar {
     display: none !important;
   }
 
@@ -8890,7 +8890,7 @@ html.dark .toast-item.is-error {
     padding-bottom: 2px;
   }
 
-  .cockpit-shell.is-mobile-detail:not(.is-swiping-master-detail) > .topbar {
+  .cockpit-shell.is-mobile-detail:not(.is-swiping-master-detail, .is-animating-master-detail) > .topbar {
     display: none !important;
   }
 
@@ -12043,12 +12043,18 @@ html.dark .toast-item.is-error {
 }
 
 @media (max-width: 639px) {
-  .cockpit-shell.is-swiping-master-detail .topbar {
+  .cockpit-shell:is(.is-swiping-master-detail, .is-animating-master-detail) {
+    overflow: hidden;
+    overflow-x: clip;
+    contain: paint;
+  }
+
+  .cockpit-shell:is(.is-swiping-master-detail, .is-animating-master-detail) .topbar {
     display: flex;
     z-index: 42;
   }
 
-  .cockpit-shell.is-swiping-master-detail .cockpit-body .session-pane {
+  .cockpit-shell:is(.is-swiping-master-detail, .is-animating-master-detail) .cockpit-body .session-pane {
     display: flex;
     visibility: visible;
     pointer-events: auto;
@@ -12057,19 +12063,27 @@ html.dark .toast-item.is-error {
     z-index: 42;
   }
 
-  .cockpit-shell.is-swiping-master-detail .cockpit-body .detail-pane {
+  .cockpit-shell:is(.is-swiping-master-detail, .is-animating-master-detail) .mobile-bottom-nav {
+    z-index: 44;
+  }
+
+  .cockpit-shell:is(.is-swiping-master-detail, .is-animating-master-detail) .cockpit-body .detail-pane {
     display: flex;
     visibility: visible;
     pointer-events: auto;
     position: fixed;
-    top: var(--app-vtop, 0px);
+    top: 0;
     left: 0;
     right: 0;
-    height: var(--app-vh, 100dvh);
+    height: 100%;
     z-index: 48;
     background: var(--bg);
     box-shadow: var(--shadow-modal);
     will-change: transform;
+  }
+
+  .cockpit-shell.is-closing-master-detail:not(.is-swiping-master-detail) .cockpit-body .detail-pane {
+    pointer-events: none;
   }
 }
 

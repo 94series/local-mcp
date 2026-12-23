@@ -76,20 +76,20 @@ function runPythonAsync(bin, args, timeoutMs = 110000) {
   });
 }
 
-test("Strict axis lock (1.35x / |dy|>=|dx|), horizontal child boundary yielding, wheel containment & hidden-safe anchor capture", () => {
+test("Strict axis lock (1.18x / |dy|>=|dx|), horizontal child boundary yielding, wheel containment & hidden-safe anchor capture", () => {
   assert.ok(SWIPE_START_SLOP_PX >= 10 && SWIPE_START_SLOP_PX <= 14, `Expected slop in 10..14px, got ${SWIPE_START_SLOP_PX}`);
-  assert.equal(SWIPE_DIR_LOCK_RATIO, 1.35);
+  assert.equal(SWIPE_DIR_LOCK_RATIO, 1.18);
 
-  // Strict mutually-exclusive axis lock
+  // Strict mutually-exclusive axis lock (relaxed diagonal tolerance while keeping |dy|>=|dx| vertical)
   assert.equal(evaluateGestureAxisLock(8, 3), "pending");
   assert.equal(evaluateGestureAxisLock(10, 10), "vertical");
   assert.equal(evaluateGestureAxisLock(12, 18), "vertical");
   assert.equal(evaluateGestureAxisLock(-14, 15), "vertical");
-  assert.equal(evaluateGestureAxisLock(13, 10), "vertical"); // 13 <= 1.35 * 10
-  assert.equal(evaluateGestureAxisLock(14, 10), "right"); // 14 > 13.5
-  assert.equal(evaluateGestureAxisLock(-14, 10), "left");
-  assert.equal(evaluateSwipeDirectionLock(13, 10), "rejected");
-  assert.equal(evaluateSwipeDirectionLock(14, 10), "right");
+  assert.equal(evaluateGestureAxisLock(11, 10), "vertical"); // 11 <= 1.18 * 10
+  assert.equal(evaluateGestureAxisLock(12, 10), "right"); // 12 > 11.8
+  assert.equal(evaluateGestureAxisLock(-12, 10), "left");
+  assert.equal(evaluateSwipeDirectionLock(11, 10), "rejected");
+  assert.equal(evaluateSwipeDirectionLock(12, 10), "right");
 
   // Boundary-aware horizontal child scroller inside right drawer
   const makeScroller = ({ scrollWidth = 800, clientWidth = 320, scrollLeft = 0, insideRight = true } = {}) => {

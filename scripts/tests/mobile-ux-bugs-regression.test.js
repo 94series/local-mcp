@@ -874,6 +874,7 @@ with sync_playwright() as p:
     page.click('.mobile-quick-add-popover [data-action="open-create"]')
     page.wait_for_selector('.draft-session-stage', timeout=5000)
     page.wait_for_selector('#composer-input', timeout=5000)
+    page.wait_for_function("() => !document.getElementById('cockpit-shell')?.classList.contains('is-animating-master-detail')", timeout=1500)
     assert page.locator('#create-session-form').count() == 0, "open-create must enter inline draft chat instead of modal"
     assert_draft_composer_visible(page, 390, 844, "draft-open-390x844")
 
